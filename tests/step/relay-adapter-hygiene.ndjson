@@ -1,0 +1,5 @@
+{"kind":"warn","message":"adapter: a line was not forwarded: not JSON (expected ident at line 1 column 2)","phase":"work","seq":1,"t":"2026-11-30T10:38:27.170Z"}
+{"kind":"warn","message":"adapter: a line was not forwarded: not a JSON object","phase":"work","seq":2,"t":"2026-11-30T10:38:27.170Z"}
+{"kind":"warn","message":"adapter: a line was not forwarded: no \"jsonrpc\": \"2.0\"","phase":"work","seq":3,"t":"2026-11-30T10:38:27.170Z"}
+{"kind":"warn","message":"adapter: a line was not forwarded: not UTF-8","phase":"work","seq":4,"t":"2026-11-30T10:38:27.170Z"}
+{"kind":"acp","msg":{"id":0,"jsonrpc":"2.0","result":{"method":"initialize"}},"phase":"work","seq":5,"t":"2026-11-30T10:38:27.171Z"}

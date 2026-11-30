@@ -1,0 +1,9 @@
+# syntax=docker/sandbox-kit:3
+# The ACP kit for OpenCode: a headless-only v3 mixin that only `aisbx step` uses, its image built
+# from opencode-acp.dockerfile. See docs/step-protocol.md, *ACP kits*.
+# The adapter is built into the workload's OpenCode (`opencode acp`): the kit only adds the
+# launcher. No hooks, no network and no settings of its own.
+schemaVersion: "3"
+kind: mixin
+displayName: OpenCode over ACP (opencode acp)
+description: The Agent Client Protocol server built into the workload's OpenCode (opencode acp), for opencode-local and opencode-litellm. aisbx step starts it as /usr/local/bin/aisbx-acp; the caller is the ACP client.

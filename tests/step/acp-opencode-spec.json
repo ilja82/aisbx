@@ -1,0 +1,2 @@
+{"name": "sf-step-12", "backend": "opencode-local", "kits": ["opencode-acp"], "workspace": "/private/tmp/sf-step/12/ws",
+ "allow_hosts": ["localhost:11434"], "work": {"agent": {}}, "timeout_seconds": 400}

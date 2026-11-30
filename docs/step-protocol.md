@@ -8,28 +8,15 @@ the artefacts from the run directory afterwards. The lifecycle inside is fixed; 
 
 ```console
 $ aisbx step --spec step.json --dir runs/003-implement
-$ aisbx step --protocol        # prints the protocol version, e.g. 2
 ```
 
-Protocol version: **2**. A caller pins the version and refuses another one.
+A step is a **checks step** (fixed commands in the sandbox) or an **agent step**: a sandbox with a clean, two-way
+pipe between the caller's [ACP](https://agentclientprotocol.com) client and the harness's ACP adapter. aisbx is no
+ACP client. The caller opens the session, prompts, answers and ends it; aisbx keeps the sandbox, the network, the
+proof, the fixed commands around the work, the removal, and a wire that is framed and bounded both ways.
 
-## Versions
-
-| Version | Contains | State |
-|---|---|---|
-| 1 | everything on this page that is not marked *protocol 2* | complete; an aisbx before protocol 2 was complete prints `1` |
-| 2 | all of protocol 1, and the five parts below | complete; `aisbx step --protocol` prints `2` |
-| | `work.before`, `work.after` and `work.after_reserve_seconds`: fixed commands around the agent | in |
-| | `work.agent.usage_stop`, `work.stopped` and `work.usage`: stop at a usage threshold | in |
-| | `kits_prebuilt` and `aisbx kit build`: a step never builds a kit image | in |
-| | no local settings or memory files from the workspace for the agent, and `--setting-sources` in `work.agent.args` | in |
-| | `network: "open"` with `deny_hosts`, its proof, `network.mode`, and the refusal of too many steps at once (exit 5) | in |
-
-A caller that pins protocol 2 gets every part above. A protocol 1 spec stays valid and runs as it did: its events
-and its report are those of protocol 1, without any field this page marks as protocol 2. Two things reach it all the
-same, because they protect the machine and not the spec: the [limit of steps at once](#several-steps-at-once-protocol-2)
-(a protocol 1 step refused for it exits `3`, as for any refusal), and a proof key that no longer depends on the
-sandbox name, so that proofs cached by an older aisbx are not reused.
+There are no protocol versions. The one caller, the software factory, is built and released with the aisbx it
+calls, and the spec is strict: an unknown field, `protocol` among them, is a spec error (exit 2) that names it.
 
 ## The spec file
 
@@ -37,170 +24,93 @@ One JSON object. Unknown fields are an error (exit 2).
 
 | Field | Type | Meaning |
 |---|---|---|
-| `protocol` | int | `1` or `2` (see [Versions](#versions)); the report carries the same number |
 | `name` | string | sandbox name, fresh and unique; the step refuses a name that exists |
-| `backend` | string | backend kit, e.g. `claude-anthropic` |
-| `kits` | [string] | addon kits; `host-gradle-properties` copies the host's `~/.gradle/gradle.properties`, which may hold secrets, into the step's sandbox |
+| `backend` | string | backend kit, e.g. `claude-anthropic`; its harness is the agent of an agent step |
+| `kits` | [string] | addon kits; an agent step names exactly one [ACP kit](#acp-kits) here; `host-gradle-properties` copies the host's `~/.gradle/gradle.properties`, which may hold secrets, into the step's sandbox |
 | `workspace` | string | host folder mounted read-write at its own path |
 | `mounts` | [{`path`, `readonly`}] | extra host folders at their own paths |
-| `allow_hosts` | [string] | hosts the sandbox may reach on 443; everything else a kit opened is denied at create; must be empty with `"open"` |
+| `allow_hosts` | [string] | hosts the sandbox may reach, on 443 or the port an entry names (a local engine's `localhost:11434`); everything else a kit opened is denied at create; must be empty with `"open"` |
 | `probe_hosts` | [string] | hosts that must be proven unreachable |
-| `network` | bool or `"open"` | `true` (the default): the hosts of `allow_hosts`; `false`: no host at all, also the model API (for checks); `"open"` (protocol 2): every host on 443 but `deny_hosts` and the local network, see [Open network](#open-network-protocol-2) |
-| `deny_hosts` | [string] | protocol 2, only with `"open"`: hosts or patterns that stay closed ([syntax](#deny_hosts)) |
-| `open_probe` | string | protocol 2, only with `"open"`: the public `host[:port]` the proof must reach, default `example.com:443` |
-| `host_ports` | [int] | protocol 2, only with `"open"`: ports of the host the proof finds closed on `host.docker.internal` and `localhost`, besides 443 |
+| `network` | bool or `"open"` | `true` (the default): the hosts of `allow_hosts`; `false`: no host at all, also the model API (for checks); `"open"`: every host on 443 but `deny_hosts` and the local network, see [Open network](#open-network) |
+| `deny_hosts` | [string] | only with `"open"`: hosts or patterns that stay closed ([syntax](#deny_hosts)) |
+| `open_probe` | string | only with `"open"`: the public `host[:port]` the proof must reach, default `example.com:443` |
+| `host_ports` | [int] | only with `"open"`: ports of the host the proof finds closed on `host.docker.internal` and `localhost`, besides 443 |
 | `cpus`, `memory` | int, string | optional limits |
-| `work` | object | exactly one of `agent` or `checks` (below); protocol 2 adds `before`, `after` and `after_reserve_seconds` |
-| `timeout_seconds` | int | timeout for the whole work: `work.before`, the agent or the checks, and `work.after` together; the lifecycle around it is not counted |
-| `kits_prebuilt` | bool | protocol 2, default `false`: the kit images must have been built with `aisbx kit build`; the step never builds one (see [Kit images](#kit-images-protocol-2)) |
+| `work` | object | exactly one of `agent` or `checks` (below), and optionally `before`, `after` and `after_reserve_seconds` |
+| `timeout_seconds` | int | timeout for the whole work: `work.before`, the session or the checks, and `work.after` together; the lifecycle around it is not counted |
+| `kits_prebuilt` | bool | default `false`: the kit images must have been built with `aisbx kit build`; the step never builds one (see [Kit images](#kit-images)) |
 
-`work.agent`: `{"prompt_file": path, "model": string, "effort": string?, "max_turns": int, "args": [string]}`.
-The agent runs in print mode with `--output-format stream-json --verbose` (Claude Code) or the agent's own JSON
-stream. `max_turns` becomes Claude Code's `--max-turns`; the other agents have no such flag, and the timeout bounds
-them. The kits switch non-essential agent traffic off. `args` go after aisbx's own flags, before the prompt. In a
-protocol 2 spec, `args` may give Claude Code's web tools (`WebFetch`, `WebSearch`, in `--tools`, `--allowedTools` or
-anywhere but a `--disallowedTools` value) only to an [open](#open-network-protocol-2) step; in a closed one they are a
-spec error (exit 2).
-From protocol 2 on aisbx's own flags include `--setting-sources user,project` for Claude Code; see
-[Configuration the agent reads](#configuration-the-agent-reads-from-the-workspace-protocol-2). Protocol 2 adds
-`"usage_stop": {"five_hour": number?, "seven_day": number?}`; see
-[Stop at a usage threshold](#stop-at-a-usage-threshold-protocol-2).
+`work.agent`: `{"stop_grace_seconds": int?}`, an agent step. `stop_grace_seconds` (default 10, at least 0) is the
+[grace window](#stops-and-the-grace-window) of a stop. Nothing else: the prompt, the model, the effort, the turn
+limit and every harness option belong to the ACP session, which the caller opens. `prompt_file`, `model`, `effort`,
+`max_turns`, `args` and `usage_stop` are unknown fields (exit 2). An agent step needs a timeout that leaves the
+session time after the reserve and the grace window: `timeout_seconds` must be more than `after_reserve_seconds`
+(when there is `after`) plus `stop_grace_seconds`, or it is a spec error.
 
 `work.checks`: `[{"workdir": string, "argv": [string], "env": {string: string}}]`, run in order with `sbx exec`,
-all within the one step timeout, stdout and stderr captured up to a limit (the limit is part of the report).
+all within the one step timeout, stdout and stderr captured up to a limit (the limit is part of the report). A
+checks step must not name an ACP kit (exit 2): it would install an adapter that nothing runs.
 
-A check's `workdir` is relative to the workspace (`""` is the workspace itself), without `..`. From protocol 2 on it
-may also be an absolute host path that is the workspace, one of `mounts`, or a folder below one of them, for example
-the second repository of a session, mounted read-write. aisbx moves it to the path the sandbox sees (see
+A check's `workdir` is relative to the workspace (`""` is the workspace itself), without `..`, or an absolute host
+path that is the workspace, one of `mounts`, or a folder below one of them, for example the second repository of a
+session, mounted read-write. aisbx moves it to the path the sandbox sees (see
 [Paths inside the sandbox](#paths-inside-the-sandbox)). Any other absolute path is a spec error. `argv` is passed as
 it is: aisbx does not rewrite paths in it.
 
-### Fixed commands before and after the agent (protocol 2)
+### Fixed commands before and after the work
 
 `work.before` and `work.after` have the form of `work.checks` and sit next to `agent` (or `checks`). They are the
-caller's deterministic checkpoints: they run whether or not the agent remembers to, and also after a turn limit, a
-timeout, an HTTP 429 or a Ctrl-C.
+caller's deterministic checkpoints: they run whether or not the agent remembers to, and also after a timeout or a
+Ctrl-C.
 
-- **`before`** runs after *log before* and before the agent, each entry in order. The first entry that exits other
-  than 0 ends it: the agent never starts, `after` does not run, and the step ends in phase `work` with exit `1`,
+- **`before`** runs after *log before* and before the session, each entry in order. The first entry that exits other
+  than 0 ends it: the adapter never starts, `after` does not run, and the step ends in phase `work` with exit `1`,
   `work.started: false`, and an `error` that names the entry. A `before` entry that runs into the timeout ends the
   step the same way with exit `124`, a Ctrl-C with exit `130`.
-- **`after`** runs once the agent has ended, whatever ended it: a clean exit, an error exit, the turn limit, the
-  timeout, a Ctrl-C (the first one), a [usage stop](#stop-at-a-usage-threshold-protocol-2). It does not run if the
-  agent never started. **Every entry runs**, in order,
-  whatever the entries before it exited; only the deadline or a second Ctrl-C ends `after` early. The deadline stops
-  the running entry (`timed_out: true`) and skips the rest; a second Ctrl-C stops the running entry and skips the
-  rest. An entry that did not run is missing from `work.after`.
-- **`after` never changes the outcome.** `ok`, `exit`, `phase` and `error` are what the agent made them; the caller
+- **`after`** runs once the session has ended, whatever ended it: the caller, the adapter, the timeout, a Ctrl-C (the
+  first one). It does not run if the adapter never started. **Every entry runs**, in order, whatever the entries
+  before it exited; only the deadline or a second Ctrl-C ends `after` early. The deadline stops the running entry
+  (`timed_out: true`) and skips the rest; a second Ctrl-C stops the running entry and skips the rest. An entry that
+  did not run is missing from `work.after`.
+- **`after` never changes the outcome.** `ok`, `exit`, `phase` and `error` are what the work made them; the caller
   judges `work.after`. The `after` phase event says `fail` when an entry failed.
-- **Time.** `timeout_seconds` covers `before`, the agent and `after` together, so a step never runs longer than it
+- **Time.** `timeout_seconds` covers `before`, the session and `after` together, so a step never runs longer than it
   says. `work.after_reserve_seconds` (default 60, only with `after`, less than `timeout_seconds`) is kept back for
-  `after`: the agent is stopped `after_reserve_seconds` before the deadline, and `after` has the rest, at least the
-  reserve. Time that `before` takes is taken from the agent, not from the reserve. A step without `after` keeps
-  nothing back. Stopping an agent takes up to 25 s (ten for the TERM, fifteen for `sbx exec` to end), and that comes
-  out of the reserve.
+  `after`: the session's [grace window](#stops-and-the-grace-window) ends `after_reserve_seconds` before the deadline,
+  and `after` has the rest, at least the reserve. Time that `before` takes is taken from the session, not from the
+  reserve. A step without `after` keeps nothing back. Stopping an adapter that does not end in the window takes up to
+  20 s (five for the TERM, fifteen for `sbx exec` to end), and that comes out of the reserve.
 - **Network.** `before` and `after` run in the same sandbox with the same network policy as the agent; the step
   opens nothing for them. `after` should need no network; what it does is the caller's argv.
-- **Checks steps** may carry `before` and `after` too; there "the agent" reads as "the checks", and `after` runs once
-  at least one check ran.
+- **Checks steps** may carry `before` and `after` too; there "the session" reads as "the checks", and `after` runs
+  once at least one check ran.
 - **Pre-warming** never runs either: `before` runs only in the continued step.
-
-### Stop at a usage threshold (protocol 2)
-
-With a Claude subscription the agent's stream carries `rate_limit_event` lines, each with the utilization of the
-subscription's usage windows (`rate_limit_info.unifiedWindows.<window>.utilization`, `status`, `resetsAt`). A step
-that shares a window with other use can stop its agent at a threshold, before the window is used up and the agent
-dies with HTTP 429:
-
-```json
-"work": {"agent": {"…": "…", "usage_stop": {"five_hour": 0.95, "seven_day": 0.98}}, "after": ["…"]}
-```
-
-- **Keys.** `five_hour` (the 5-hour window) and `seven_day` (the 7-day window), each optional, each a number with
-  `0 < x ≤ 1`. Any other key, a value outside that range, or `usage_stop` in a protocol 1 spec is a spec error
-  (exit 2). `{}` is valid and never stops.
-- **When.** aisbx reads every agent line as it arrives. As soon as a `rate_limit_event` gives a window with a
-  threshold a `utilization` at or above it (`0.95` stops at `0.95`), aisbx stops the agent. If both windows are over,
-  the report names `five_hour`.
-- **How.** The same way as the first Ctrl-C and the timeout: TERM to the agent and every process it started, up to
-  10 s for the agent to exit, then KILL; then up to 15 s for its `sbx exec` to end, after which aisbx ends that
-  process and stops the sandbox. So aisbx waits **at most 25 s** after the stop before `work.after` starts, and
-  `after` starts at once when the agent is gone (measured: about 1 s from the event to the start of `after`).
-  `after` gets the rest of `timeout_seconds`; the usage stop takes nothing from its reserve.
-- **Outcome.** `after` runs. The step ends with **exit 75** (`EX_TEMPFAIL`: run it again once the window resets),
-  `ok: true`, `phase: "report"`; the `work` phase event ends `fail` with a detail that names the window. The report
-  has `work.stopped: "usage"` and `work.usage_stop` (below). A timeout or Ctrl-C that comes first wins: then
-  `stopped` is `timeout` or `interrupt`, the exit is 124 or 130, and `usage_stop` is `null`.
-- **Without a stop** the windows are still followed: every protocol 2 agent step emits `usage` events and reports
-  `work.usage`, with or without `usage_stop`. A 429 that ends the agent below the threshold leaves `work.usage` as
-  the last `rate_limit_event` gave it, with the window that event named as limiting (`rateLimitType`) set to
-  `status: "rejected"` when the agent's `result` line says `api_error_status: 429`.
-- **Other backends.** An agent that prints no `rate_limit_event` (Codex, OpenCode, agy, Pi, an API key, a LiteLLM
-  connection) accepts `usage_stop` and never stops for it; `work.usage` is `null` and no `usage` event comes.
-
-### Configuration the agent reads from the workspace (protocol 2)
-
-A workspace that is kept across steps may hold files that an earlier agent left behind, uncommitted. From protocol 2
-on an agent step starts Claude Code with `--setting-sources user,project`, without `local`, so the agent loads no
-local settings and no local memory file from the workspace. A protocol 1 spec runs without the flag, as it did.
-
-These are the workspace files Claude Code reads as configuration. *Measured* means an agent step of this aisbx
-showed it (Claude Code 2.1.325, the `claude-anthropic` image); the rest is from Claude Code's documentation.
-
-| File in the workspace | Source | Read by a protocol 2 agent step |
-|---|---|---|
-| `.claude/settings.local.json`, at the workspace's top only | local | **no** (measured: its `SessionStart` hook did not run; without the flag it runs) |
-| `CLAUDE.local.md`, at the top and in every subfolder (a subfolder's when the agent reads a file there) | local | **no** (measured, top and subfolder; without the flag both are loaded) |
-| `.claude/settings.json`, at the top only | project | yes (measured: its hooks run) |
-| `CLAUDE.md`, at the top and in every subfolder (a subfolder's when the agent reads a file there) | project | yes (measured) |
-| `.claude/CLAUDE.md`, `.claude/rules/`, `.claude/agents/`, `.claude/commands/`, `.claude/skills/`, `.mcp.json` | project | yes, by Claude Code's documentation |
-
-The **local configuration** is exactly the first two rows: `.claude/settings.local.json` and every `CLAUDE.local.md`
-in the workspace. A caller that also deletes them in `work.before`, as defence in depth, deletes that list. Measured
-as never read, with or without `local`: `.claude/settings.local.json` in a subfolder, and `.claude/CLAUDE.local.md`.
-
-- **Project files are read whether or not they are committed.** Claude Code tells local from project by the file
-  name, not by git: an uncommitted `CLAUDE.md` in a subfolder is loaded like a committed one. A caller that keeps a
-  workspace across runs and trusts only committed content checks or cleans the uncommitted project files itself,
-  for example in `work.before`.
-- **Outside the workspace** the agent reads its user settings under `/home/agent/.claude` (the image's), and a
-  `CLAUDE.md` that sbx writes into the workspace's parent folder inside the sandbox (the sandbox's and the kits'
-  instructions; it is not on the host, and the workspace cannot change it).
-- **`--setting-sources` in `work.agent.args`.** `args` may carry it, as `--setting-sources <value>` or
-  `--setting-sources=<value>`, for example `user,project` as defence in depth. `args` come after aisbx's flag, and
-  with the flag twice Claude Code takes the last one (measured), so the caller's value is the one that holds: the
-  same `user,project` changes nothing, `project` narrows it. A value that names `local` would load the local files
-  again, so in a protocol 2 spec it is a spec error (exit 2).
-- **No `ignore_files`.** The issue asked for a spec option that removes files before the agent starts if
-  `CLAUDE.local.md` were still read with the flag. It is not, so there is no such option.
-- **Other agents** (Codex, OpenCode, agy, Pi) have no setting sources; aisbx adds nothing for them and this page
-  claims nothing about what they read. A caller treats every workspace file as their configuration.
 
 ### User, home and paths
 
-`before`, `after`, the checks and the agent all run with `sbx exec` as the sandbox's user `agent` (uid 1000, groups
-`agent`, `sudo` and `docker`) with `HOME=/home/agent`. A file that `before` writes under `/home/agent` (a Maven
-`~/.m2/settings.xml`, say) is there for the agent. Measured with the `claude-anthropic` image.
+`before`, `after`, the checks and the adapter all run with `sbx exec` as the sandbox's user `agent` (uid 1000,
+groups `agent`, `sudo` and `docker`) with `HOME=/home/agent`. A file that `before` writes under `/home/agent` (a
+Maven `~/.m2/settings.xml`, say) is there for the agent. Measured with the `claude-anthropic` image.
 
 #### Paths inside the sandbox
 
 sbx mounts the workspace and every entry of `mounts` into the sandbox. On macOS and Linux each is mounted at its host
 path, after aisbx resolves symbolic links: on macOS a workspace given as `/tmp/ws` is `/private/tmp/ws` inside, and
 a check's `pwd` prints that. A caller that builds argv with absolute paths (a `cp` from a read-only mount into the
-workspace, with `{workspace}` replaced) uses the resolved host path, for example from `realpath`.
+workspace, with `{workspace}` replaced) uses the resolved host path, for example from `realpath`. The same holds for
+the `cwd` of the caller's ACP `session/new`.
 
 On a Windows host sbx mounts a drive path at the drive letter in lower case, as the first folder, with `/`:
 `C:\Users\me\w` is `/c/Users/me/w` inside, `D:\second` is `/d/second` (aisbx resolves the path first and drops a
 `\\?\` prefix). A caller computes the path before the run with that rule, the one `sbx::sandbox_path` implements,
 and replaces `{workspace}` with it. The step moves every `workdir` the same way itself. This rule comes from sbx's
-mounts and the Windows runs of `aisbx step` checks; the protocol 2 parts on this page have not been measured live on
-Windows here.
+mounts and the Windows runs of `aisbx step` checks; it has not been measured live on Windows here.
 
-Whatever the host, the step reads where sbx put each folder from `sbx inspect` and reports it as `sandbox_paths`
-(protocol 2): the measured confirmation of the path the caller computed. Where `sbx inspect` names a folder, its
-answer wins over the rule.
+Whatever the host, the step reads where sbx put each folder from `sbx inspect` and reports it as `sandbox_paths`: the
+measured confirmation of the path the caller computed. Where `sbx inspect` names a folder, its answer wins over the
+rule.
 
-### Kit images (protocol 2)
+### Kit images
 
 sbx builds one image per kit folder, `sbx-kit-src:<kit>-<digest of the folder's content>`, the first time a create
 needs it. The create then stacks these images into the sandbox's image, `sandbox-kit-assembled:<hash>`. The build
@@ -208,7 +118,7 @@ is the part that downloads (apt, installers) and can take minutes or fail with t
 images that exist. A step that must not build checks first, and the images are built before, by:
 
 ```console
-$ aisbx kit build --kit rtk --kit jdk25 --json      # once per kit set, and again after a kit changes
+$ aisbx kit build --kit claude-acp --kit jdk25 --json      # once per kit set, and again after a kit changes
 ```
 
 `aisbx kit build --kit NAME… [--backend B] [--json]` runs `sbx kit validate` on every kit folder that a step with
@@ -279,9 +189,9 @@ as without the flag, and sbx reports each kit image `cached`.
 - **What stays in the create.** The sandbox's image, stacked from the kit images, also depends on where the kit
   folders are (sbx's own key), so the first create of a set makes it, without a download: 3.1 s measured. The kits'
   install commands, such as the Claude Code update of `claude-anthropic`, run at every create; they are no image.
-- **Combined kit sets.** Build exactly the `kits` of the spec that will run. A caller that adds a target's kits to an
-  agent's kits (a factory's `prepare_kits`, say) calls `kit build` with the combined set; each set has its own key,
-  and the kits the sets share are built once.
+- **Combined kit sets.** Build exactly the `kits` of the spec that will run, the ACP kit among them. A caller that
+  adds a target's kits to an agent's kits (a factory's `prepare_kits`, say) calls `kit build` with the combined set;
+  each set has its own key, and the kits the sets share are built once.
 - **Backends with generated kits** (on a LiteLLM or local connection, and `claude-token`) get kits made per sandbox,
   which no build ahead covers: `kits_prebuilt` with them is a spec error (exit 2), and `kit build` refuses them.
 - **Pre-warming** looks the images up in the pre-warm's create; the continued step creates nothing and does not
@@ -290,17 +200,17 @@ as without the flag, and sbx reports each kit image `cached`.
   `kit_images: [{"backend", "kits", "key", "state", "error"}]`, with `state` `ready`, `missing` (never built, or an
   image is gone) or `stale` (built under another key: a kit file or sbx changed since). Each set that is not ready
   adds a problem naming the `aisbx kit build` to run.
-- Without `kits_prebuilt`, and in protocol 1, a step creates as it always did, and sbx builds what it lacks.
+- Without `kits_prebuilt` a step creates as it always did, and sbx builds what it lacks.
 
-### Open network (protocol 2)
+### Open network
 
 A research step may read the whole web while it sees no repository code and holds no secrets. `"network": "open"`
 opens every host on TCP 443 to its sandbox, keeps what the caller names closed, and proves both:
 
 ```json
-{"protocol": 2, "name": "research-1", "backend": "claude-anthropic", "workspace": "/w/notes",
+{"name": "research-1", "backend": "claude-anthropic", "kits": ["claude-acp"], "workspace": "/w/notes",
  "network": "open", "deny_hosts": ["github.com", "api.github.com", "*.githubusercontent.com", "git.example.org"],
- "work": {"agent": {"prompt_file": "/w/prompt.md", "model": "haiku", "max_turns": 10, "args": ["--tools", "WebFetch,WebSearch"]}},
+ "work": {"agent": {}},
  "timeout_seconds": 900}
 ```
 
@@ -311,12 +221,11 @@ opens every host on TCP 443 to its sandbox, keeps what the caller names closed, 
   '**:443'`, an `sbx` event). A deny beats every allow, so the denies hold against it, against the `web` kit and
   against a global rule. The kits' own hosts stay as they are, the backend's model hosts among them. UDP stays
   closed: the allow is TCP only.
-- **No `web` kit.** The step adds no kit, so the image and its [key](#kit-images-protocol-2) are those of the same
-  kits closed, and `kits_prebuilt` works the same. A spec may name `web` itself; it changes nothing the proof
-  checks.
+- **No `web` kit.** The step adds no kit, so the image and its [key](#kit-images) are those of the same kits closed,
+  and `kits_prebuilt` works the same. A spec may name `web` itself; it changes nothing the proof checks.
 - **The spec.** `allow_hosts` must be empty (exit 2 otherwise). `deny_hosts`, `open_probe` and `host_ports` need
-  `"open"`, and `"open"` needs protocol 2. A backend whose kit opens the host or the local network (a local
-  inference engine's `localhost:<port>`) cannot run open: exit 2.
+  `"open"`. A backend whose kit opens the host or the local network (a local inference engine's `localhost:<port>`)
+  cannot run open: exit 2. Such a backend runs with `network: true` and the engine in `allow_hosts`.
 - **The proof** (phase `prove`, exit 4 if any part fails), every probe with `sbx policy check network`:
   - the positive probe, `open_probe` (default `example.com:443`), reachable; its port 80 and UDP not;
   - each `deny_hosts` entry not, on its port or 443 (a pattern is probed as `aisbx-probe.<domain>`), and each of
@@ -333,7 +242,7 @@ opens every host on TCP 443 to its sandbox, keeps what the caller names closed, 
   work, with its port: where the agent went, for the caller to record, not a warning. It also lists the backend's
   own hosts (`api.anthropic.com:443`, …) and `mcp-gateway.docker.internal:80`, an alias the sbx daemon manages that
   a closed agent step lists as well. `network.blocked` lists what the denies refused.
-- **Web tools.** Only an open step may give the agent `WebFetch` and `WebSearch` (see `work.agent`).
+- **Web tools.** Whether the agent may fetch is the caller's, in its session; only an open step lets a fetch out.
 - **Pre-warming** an open step runs the open proof (from the cache when its key holds); the continued step runs
   none. A pre-warm that fails the proof exits 4 and leaves nothing.
 
@@ -354,7 +263,7 @@ The host is letters, digits, `-` and `.`, compared without regard to case; a wil
 elsewhere, `**` alone, `?` or `[…]`, an IPv6 address, a CIDR. To close a domain and its subdomains, name both
 (`github.com` and `**.github.com`). An `open_probe` that a `deny_hosts` entry covers is a spec error too.
 
-### Several steps at once (protocol 2)
+### Several steps at once
 
 A caller may run several steps at the same time, each its own `aisbx step` process with its own `name`: research
 steps next to each other, next to a closed step or a pre-warmed one.
@@ -381,7 +290,7 @@ steps next to each other, next to a closed step or a pre-warmed one.
   pre-warmed sandbox holds none while it waits, and its continued step takes one again. A step that finds every slot
   held is refused first thing, before anything is looked up or created: phase `refuse`, **exit 5**,
   `error_kind: "concurrency"`, an `error` that names the variable. The caller waits and starts the same step again.
-  `--prewarm` is refused the same way; a protocol 1 step gets exit 3.
+  `--prewarm` is refused the same way.
 - **`aisbx doctor --json`** carries the limit as `step_concurrency.max`, with `running` (the slots held now),
   `variable` and `exit` (5):
 
@@ -392,31 +301,177 @@ steps next to each other, next to a closed step or a pre-warmed one.
   A value of `AISBX_STEP_MAX_CONCURRENT` that is not a whole number of at least 1 is a problem there, `max` is
   `null`, and every step refuses with exit 3.
 
+## An agent step over ACP
+
+The caller is the ACP client. It sends `initialize`, `session/new`, its prompts, its answers and its cancels, and
+ends the session; aisbx forwards them to the harness's ACP adapter in the sandbox and forwards everything the
+adapter sends back. aisbx knows no ACP method, no capability, no harness argument, model, tool or setting.
+
+| aisbx (mechanism) | The caller (policy) |
+|---|---|
+| lifecycle, proof, network, `before` and `after`, removal | which session to open, with what options |
+| a clean wire: framing, UTF-8, size limits, order, back-pressure | ACP: capabilities, modes, prompts, elicitation, permissions |
+| the complete raw wire log and the adapter's stderr | the meaning of any message; sanitising what a person sees |
+| the adapter's start and stop, the stop's grace window | who may instruct, when the session ends, usage thresholds |
+| the ACP kits: the adapter, pinned, and its launcher | permission mode, workspace settings, instruction files |
+
+The invariant "the host never executes anything an agent produced" rests on the caller's client: it must not
+advertise `fs` or `terminal`, and it answers or rejects permission requests and URL elicitations itself. aisbx cannot
+enforce this; it does not read the messages.
+
+A session starts without a prompt. A one-shot step is a session with one prompt and an end. Whether the agent
+worked, and how it ended, the caller judges from the wire.
+
+### ACP kits
+
+The harness is chosen by `backend`, as for `aisbx up`. Its adapter comes from an **ACP kit**, a headless-only mixin
+that the step lists in `kits`. The backend kits do not change: a sandbox made without an ACP kit (`aisbx up`, `run`,
+the dashboard) is the sandbox it was, and the dashboard never offers an ACP kit nor adds one to a live sandbox.
+
+An ACP kit is a v3 mixin with three additions:
+
+- **`harnesses.txt`** names the one harness it serves.
+- **`acp.txt`** marks the kit as an ACP provider: one line, the adapter's name and pinned version. aisbx copies it to
+  the report (`work.acp.adapter`) and reads nothing else from it.
+- **`/usr/local/bin/aisbx-acp`**, the launcher the kit installs. It holds everything harness-specific: argv,
+  environment, the path to the workload's harness binary. aisbx always runs `aisbx-acp` with no arguments.
+
+The adapter is pinned and installed at build time; nothing is downloaded at run time, and the kit adds no network
+rule. It uses the harness and the sign-in of the backend's workload (the credential binding, as for any session).
+The kits ship no settings of their own: no managed settings, no permission mode, no hooks policy.
+
+| Kit | Harness | Adapter (`acp.txt`) | Notes |
+|---|---|---|---|
+| `claude-acp` | `claude` | `@agentclientprotocol/claude-agent-acp 0.113.0`, installed with `--omit=optional` (no bundled Claude Code), on its own Node 22 | The launcher sets `CLAUDE_CODE_EXECUTABLE` to the workload's `claude` (on `PATH`, else `~/.local/bin/claude`) and `CLAUDE_AGENT_ACP_PROTOCOL=v1`. About 120 MB for Node. Serves the `claude-*` backends but `claude-bare-local` |
+| `opencode-acp` | `opencode` | `opencode acp`, built into the workload's OpenCode 2.x | The launcher only execs it. Serves `opencode-local` and `opencode-litellm` |
+
+An agent step needs exactly one ACP kit in `kits`, and its `harnesses.txt` must name the backend's harness. No ACP
+kit, two of them, or one for another harness is a spec error (exit 2) that names it.
+
+#### The permission mode is the caller's, with one exception
+
+- **Claude Code.** The Claude workloads configure *bypass permissions* for their interactive sessions, and a
+  session that `claude-agent-acp` opens starts in that mode (`modes.currentModeId: "bypassPermissions"` in the
+  `session/new` answer, measured). The caller sets another one with `session/set_mode`, or with the session options
+  in `_meta`; in a mode that asks, the adapter sends `session/request_permission` and the caller answers it.
+- **OpenCode** decides permissions from its own config, which the OpenCode backends' generated config sets to allow
+  everything. Measured with OpenCode 2.4.3: `opencode acp` sends no `session/request_permission` at all. With the
+  allow rule, and also without any rule (OpenCode's default), a tool call runs; with an `ask` rule OpenCode declines
+  the tool itself ("The user declined this tool call") and the prompt ends `cancelled`. So on OpenCode the
+  permission mode is the backend kit's, not the caller's; moving the allow rule out would not hand it to the caller.
+  The caller can still choose the session's agent with `session/set_config_option` (`mode`: `build`, or the
+  read-only `plan`).
+
+### The pipe
+
+In the work phase aisbx starts `aisbx-acp` with `sbx exec -i`, through a wrapper that records its PID (for the stop)
+in a run folder in the sandbox, with stdin and stdout piped and stderr to `acp-stderr.txt`. The adapter starts in
+the work phase only, so pre-warming is unchanged.
+
+The `sbx exec` client runs in **a process group of its own** (`process_group(0)` on Unix, `CREATE_NEW_PROCESS_GROUP`
+on Windows). A Ctrl-C to the caller's process group, as a terminal sends it, then reaches aisbx and the caller but
+not the `sbx exec` client, and the pipe stays up through the grace window. Without it the client ends at once and the
+caller's cancel never arrives (measured with an earlier draft).
+
+Both directions use one envelope on aisbx's own stdio:
+
+```jsonc
+stdout: {"kind": "acp", "msg": {…}, "phase": "work", "seq": 17, "t": "…"}   // from the adapter, an event
+stdin:  {"kind": "acp", "msg": {…}}                                          // to the adapter
+```
+
+The wire is clean both ways:
+
+- **One JSON object per line, with `"jsonrpc": "2.0"`**, the only field aisbx looks at. A line from the adapter that
+  is not one (not JSON, not an object, no `jsonrpc`) is not forwarded and gives one `warn` event; it goes into
+  `acp.ndjson` as `{"raw": …}`, or `{"raw_b64": …}` when it is not valid UTF-8. A stdin line that is not an
+  envelope (invalid JSON, another `kind`, another field, a `msg` that is not one message) is ignored with one `warn`.
+- **UTF-8 only.** A line that is not valid UTF-8 is never decoded with replacements: from the adapter it is logged
+  as `raw_b64` with a `warn`, from the caller it is ignored with a `warn`.
+- **Sizes.** A line over **64 MiB** from the adapter means the framing is lost: the work ends with
+  `error_kind: "acp"` (exit 125). A line over **16 MiB** from the caller is refused with a `warn`.
+- **Unchanged.** aisbx forwards a message as the exact text it got: it adds, removes and rewrites nothing, and reads
+  no field of `msg` but `jsonrpc`. A method it has never seen passes like any other.
+- **Order and back-pressure.** Order is kept both ways and nothing is dropped. aisbx's own events and the `acp`
+  envelopes go to stdout through one writer, in the order they happen. A caller that stops reading stdout makes
+  aisbx stop reading the adapter (after 4 MiB in flight), and an adapter that stops reading its stdin makes aisbx
+  stop reading the caller's.
+- **A stop is never blocked.** The writes to stdout and to the adapter's stdin each run in their own thread behind a
+  bounded queue. The loop that watches the timeout and Ctrl-C only moves lines between the queues, so neither side
+  can delay the timeout, a Ctrl-C or the grace window.
+
+### How a session ends
+
+- **The caller.** EOF on stdin ends the session: aisbx closes the adapter's stdin, waits up to
+  `stop_grace_seconds` for the `sbx exec` to end, then stops the adapter (TERM to its process tree, 5 s, KILL, then
+  `sbx stop` if the exec still lives). `work.after` and the removal follow. A caller that closes stdin before it
+  sends anything ends cleanly too (`closed_by: "caller"`), not with an error.
+- **The adapter.** If the adapter ends first, aisbx emits `acp_closed` with its exit code and ends the work.
+- **Evidence.** `work.started` is `true` once the adapter sent one valid message. An adapter that could not be
+  started, or that ended before its first message after the caller had sent one, or that lost the framing, is
+  `error_kind: "acp"` (phase `work`, exit 125); `acp-stderr.txt` says why.
+- **Unchanged otherwise.** `timeout_seconds` covers the whole session, also the time spent waiting for the caller; a
+  caller that wants an idle limit enforces it and ends the session. aisbx never reuses an adapter or a sandbox, and
+  does not enforce one session per connection: ACP allows several, and that is caller policy.
+
+### Stops and the grace window
+
+On the first Ctrl-C (`CTRL_BREAK_EVENT` on Windows) or at the timeout, aisbx emits `stopping` (`reason`:
+`interrupt` or `timeout`, `grace_seconds`) and keeps the pipe open for `stop_grace_seconds`. In that window the
+caller can cancel over ACP (`session/cancel`), wait for the prompt's answer, and end the session by closing stdin.
+After the window aisbx stops the adapter as above. A second Ctrl-C skips the window. The step exits 130 or 124 either
+way, `work.stopped` says which, and `work.acp.closed_by` says whether the caller ended the session in the window
+(`caller`) or aisbx had to stop it (`interrupt`, `timeout`).
+
+**The window is part of the budget.** The timeout's `stopping` comes `timeout_seconds − after_reserve_seconds −
+stop_grace_seconds` into the work, so the window ends where the reserve begins and `work.after` keeps it.
+
+### Workspace settings are the caller's
+
+aisbx makes no promise about which settings, instruction files or extensions the harness loads from the workspace.
+With the agent in an unattended permission mode inside the sandbox, no workspace setting gives it more than it
+already has. The risk is a **kept workspace** carrying a compromise from one step into the next. What the caller has
+to handle:
+
+| Class | Examples | Why it matters |
+|---|---|---|
+| Hidden execution | Claude: hooks, `apiKeyHelper`, `statusLine`, plugins, `.mcp.json`. OpenCode: plugins in `.opencode/`, MCP servers | Code runs without the model choosing it, so the wire does not show it |
+| Tampered evidence | Hooks or plugins that change tool output or force a turn to go on | The caller judges the step from a wire someone else shaped |
+| Redirection, cost, availability | `model`, provider or base URL, `env`, permission rules that defeat the caller's mode | Wrong model, higher cost, a session that waits on permissions |
+| Instructions | `CLAUDE.md`, `AGENTS.md`, commands, skills, agents | Steers the next agent. Not a boundary: the agent reads the workspace anyway |
+| Not settings at all | build scripts, test files, `.git/hooks`, `.git/config` (`core.fsmonitor`) | Run in the next `before`, checks or build; git hooks run **on the host** if the caller runs git in the workspace |
+
+The caller's tools: its session options (for Claude Code, `settingSources` and the other options in `_meta`), its
+permission mode, and its own review or reset of the workspace between steps.
+
 ## Lifecycle, in this order, never reordered
 
-1. **Refuse** if the spec is invalid, if [as many steps as may run at once](#several-steps-at-once-protocol-2) run
-   already (protocol 2: exit 5, checked first), if the sandbox name exists, if a skill selection is active, or if
-   the policy has no deny-all fallback. Nothing is created.
-2. **Create** (with `kits_prebuilt`, protocol 2: after the [kit image lookup](#kit-images-protocol-2), which ends
-   the step here when an image is missing) with `--skills off --no-mcp --no-host-folders --tmpfs-volumes`, the kits, the mounts, and one
+1. **Refuse** if the spec is invalid, if [as many steps as may run at once](#several-steps-at-once) run already
+   (exit 5, checked first), if the sandbox name exists, if a skill selection is active, or if the policy has no
+   deny-all fallback. Nothing is created.
+2. **Create** (with `kits_prebuilt`: after the [kit image lookup](#kit-images), which ends the step here when an
+   image is missing) with `--skills off --no-mcp --no-host-folders --tmpfs-volumes`, the kits, the mounts, and one
    `--deny-network` per host that the kits' descriptors open at runtime and `allow_hosts` does not name, plus
-   `<host>:80` for every allowed host. Without `network`, the one deny is `**`. UDP needs no rule: the proxy never
-   forwards it, and the proof checks that. After the create the step reads the effective rules once; a host that
-   is open beyond the descriptors (a global allow, for example) is denied then, with a `warn` event, so the
-   caller sees it. A rule that opens a wildcard while hosts are allowed ends the step (phase `create`, exit 125).
-   An [open step](#open-network-protocol-2) denies its own list instead and then allows `**:443` for its sandbox.
+   `<host>:80` for every allowed host. A kit's wildcard is denied like any other kit host, unless it covers an
+   allowed host: then the spec is refused (exit 2). Without `network`, the one deny is `**`. UDP needs no rule: the
+   proxy never forwards it, and the proof checks that. After the create the step reads the effective rules once; a
+   host that is open beyond the descriptors (a global allow, for example) is denied then, with a `warn` event, so the
+   caller sees it. A rule beyond the descriptors that opens a wildcard while hosts are allowed ends the step (phase
+   `create`, exit 125). An [open step](#open-network) denies its own list instead and then allows `**:443` for its
+   sandbox.
 3. **Prove.** Read the effective rules of the sandbox. Their digest, together with the allow and probe lists, is the
    proof key. If `<state>/proofs/<key>.json` (`~/.local/state/aisbx/proofs/` by default) exists, is younger than
    24 h and was green, the proof is reused and the event says `cached: true`. Otherwise every probe runs
    (`sbx policy check network`), in parallel, and the proof is written (to a temporary file, then renamed). The
-   probes: every allowed host on 443 reachable (unreachable without `network`), its port 80 and UDP unreachable,
-   every probe host unreachable; an open step has [its own](#open-network-protocol-2). A probe with the wrong answer
-   ends the step (phase `prove`, exit 4), and the sandbox is removed.
+   probes: every allowed host on its port (443 unless the entry names one) reachable (unreachable without
+   `network`), its port 80 and UDP unreachable, every probe host unreachable; an open step has
+   [its own](#open-network). A probe with the wrong answer ends the step (phase `prove`, exit 4), and the sandbox is
+   removed.
 4. **Log before.** `sbx policy log --json` is saved as `network-before.json`.
-5. **Work.** `work.before` (protocol 2), then the agent or the checks, then `work.after` (protocol 2); see
-   [Fixed commands](#fixed-commands-before-and-after-the-agent-protocol-2). Every line the agent prints is appended
-   to `stream.ndjson` the moment it arrives, and echoed as an `agent` event. A check's output is written as
-   `checks.json` entries, a `before` or `after` entry's as `before.json` or `after.json` entries.
+5. **Work.** `work.before`, then the [session](#an-agent-step-over-acp) or the checks, then `work.after`; see
+   [Fixed commands](#fixed-commands-before-and-after-the-work). Every wire message is appended to `acp.ndjson` the
+   moment it passes. A check's output is written as `checks.json` entries, a `before` or `after` entry's as
+   `before.json` or `after.json` entries.
 6. **Log after.** `network-after.json`. Blocked hosts and hosts outside `allow_hosts` with new traffic are listed in
    the report. The step does not decide whether they are an attack; the caller does.
 7. **Remove**, always, also on Ctrl-C and on any earlier failure. Then verify with `sbx ls` that the name is gone.
@@ -432,86 +487,82 @@ One JSON object per line, its keys in no fixed order. Every event has `t` (RFC 3
 |---|---|---|
 | `phase` | `phase` ∈ `refuse, create, prove, log, before, work, after, remove, report`, `status` ∈ `start, ok, fail`, `ms`, `detail`; the `prove` end adds `cached` and `probes` | every phase begins and ends |
 | `sbx` | `argv` (array, secrets never appear), `exit`, `ms` | every sbx or aisbx call the step makes |
-| `agent` | `line` (the agent's own JSON line, as an object) | every line the agent prints |
+| `acp` | `msg`: one message from the adapter, exactly as it came; `phase` is `work` | every message the adapter sends |
+| `stopping` | `reason` (`interrupt` or `timeout`), `grace_seconds`; `phase` is `work` | the first Ctrl-C or the timeout, while the session runs |
+| `acp_closed` | `exit`: the adapter's exit code (`null` without one); `phase` is `work` | the adapter ended before the caller ended the session |
 | `check` | `index`, `argv`, `workdir`, `exit`, `ms`, `timed_out`; `phase` is `work` for `work.checks`, `before` or `after` for those entries | every check or entry finished |
-| `warn` | `message` | non-fatal problems, e.g. held approvals dismissed |
-| `usage` | `window` (`five_hour`, `seven_day`, or another name the agent gives), `utilization` (0 to 1), `status` (the agent's, e.g. `allowed`, `allowed_warning`, `rejected`), `resets_at` (RFC 3339); `phase` is `work` | protocol 2 agent steps: for every window of the first `rate_limit_event`, then whenever a window's utilization changes; right after the `agent` event of that line |
+| `warn` | `message` | non-fatal problems: a line not forwarded (`adapter: …`, `stdin: …`), held approvals dismissed |
 
-`before` and `after` (protocol 2) run inside `work`: `work` starts, `before` starts and ends, the agent's events
-follow, `after` starts and ends, and `work` ends last. Each `before` or `after` entry gives one `sbx` and one `check`
-event with that phase. A step without them has no such events.
+`before` and `after` run inside `work`: `work` starts, `before` starts and ends, the session's events follow,
+`after` starts and ends, and `work` ends last. Each `before` or `after` entry gives one `sbx` and one `check` event
+with that phase. A step without them has no such events.
 
 stdout carries only events. Everything else goes to stderr.
 
 ## Files in the run directory
 
 `spec.json` (copy), `policy.json` (rules and proof, with `cached`), `network-before.json`, `network-after.json`,
-`stream.ndjson` (agent) or `checks.json` (checks), `before.json` and `after.json` (protocol 2, when the spec has
-them and they ran; entries like those of `checks.json`), `report.json`.
+`checks.json` (checks), `acp.ndjson` and `acp-stderr.txt` (agent), `before.json` and `after.json` (when the spec
+has them and they ran; entries like those of `checks.json`), `report.json`.
 
-`report.json`:
+`acp.ndjson` holds every wire message once, both ways, as it passed: one `{"t", "dir", "msg"}` per line, `dir`
+`out` for a message to the adapter and `in` for one from it, and `{"t", "dir": "in", "raw"}` or `raw_b64` for a line
+from the adapter that was not forwarded. `acp-stderr.txt` is the adapter's stderr.
+
+`report.json` of an agent step (`tests/step/acp-claude-report.json`, abridged):
 
 ```json
-{"protocol": 1, "name": "…", "phase": "report", "ok": true, "exit": 0, "error": null,
- "created_at": "…", "finished_at": "…", "ms": {"create": 0, "prove": 0, "work": 0, "remove": 0, "total": 0},
+{"name": "…", "phase": "report", "ok": true, "exit": 0, "error": null,
+ "created_at": "…", "finished_at": "…",
+ "ms": {"create": 0, "prove": 0, "before": 0, "work": 0, "after": 0, "remove": 0, "total": 0},
  "proof_cached": false, "prewarm": false,
- "work": {"kind": "agent", "started": true, "exit": 0, "timed_out": false, "interrupted": false,
-          "lines": 17, "init_seen": true, "assistant_seen": true, "result_seen": true},
- "network": {"blocked": ["host:port"], "foreign": ["host:port"]},
+ "work": {"kind": "agent", "started": true, "exit": 0, "stopped": null,
+          "acp": {"kit": "claude-acp", "adapter": "@agentclientprotocol/claude-agent-acp 0.113.0",
+                  "messages_in": 22, "messages_out": 3, "bytes_in": 32338, "bytes_out": 582, "closed_by": "caller"},
+          "before": [], "after": [{"index": 0, "exit": 0, "…": "…"}]},
+ "network": {"mode": "hosts", "blocked": ["host:port"], "foreign": ["host:port"]},
+ "sandbox_paths": {"workspace": "/private/tmp/…", "mounts": []},
  "image": "sandbox-kit-assembled:…", "sbx_version": "…", "aisbx_version": "…"}
 ```
 
 `phase` is `report` when every phase held, else the phase that ended the step, with `error` saying why and `exit`
 the process exit code. `network.foreign` of an agent step, closed ones too, holds `mcp-gateway.docker.internal:80`:
 the sbx daemon allows and manages that alias itself, no rule of the step does. A caller that treats `foreign` as a
-warning ignores that entry. For checks, `work` is `{"kind": "checks", "results": [{"index", "argv", "workdir", "exit",
-"timed_out", "stdout_bytes", "stderr_bytes"}]}`; the full output is in `checks.json`, each stream kept up to the
-limit it names (4 MiB stdout, 1 MiB stderr) with the true byte count beside it.
-
-A protocol 2 report adds:
+warning ignores that entry.
 
 - `ms.before` and `ms.after`: the time `work.before` and `work.after` took, `0` when they did not run. Both are part
   of `ms.work`, which is the whole work phase.
 - `work.before` and `work.after`: `[{"index", "argv", "workdir", "exit", "ms", "timed_out", "stdout_bytes",
   "stderr_bytes"}]`, one per entry that ran, `[]` for none. `exit` is `null` when the entry was killed without a
   code.
-- `work.started` for checks too: whether a check ran. With a failed `before` it is `false`, as for an agent.
+- `work.started`: for an agent step, whether the adapter sent one valid message; for checks, whether a check ran.
+  With a failed `before` it is `false`.
+- For agent steps:
+  - `work.exit`: the adapter's exit code.
+  - `work.stopped`: `"interrupt"` or `"timeout"` when a stop came, else `null`.
+  - `work.acp`: `kit` and `adapter` (the line of its `acp.txt`), `messages_in` and `bytes_in` (from the adapter),
+    `messages_out` and `bytes_out` (to it), and `closed_by`: `"caller"`, `"adapter"`, `"timeout"` or `"interrupt"`
+    (`null` if the adapter never started). No field reads message content.
+- For checks, `work.results`: `[{"index", "argv", "workdir", "exit", "timed_out", "stdout_bytes", "stderr_bytes"}]`;
+  the full output is in `checks.json`, each stream kept up to the limit it names (4 MiB stdout, 1 MiB stderr) with
+  the true byte count beside it.
 - `sandbox_paths`: `{"workspace": path, "mounts": [{"path", "sandbox", "readonly"}]}`, where the sandbox sees the
   workspace and each of `mounts`, as `sbx inspect` names them.
 - `error_kind`: the cause of a failure as a fixed word, next to `error`, present only when the step failed for a
-  cause that has one: `"kit_image"` (`kits_prebuilt` found a kit image missing) or `"concurrency"` (exit 5, too
-  many steps at once). A caller tests it rather than parse `error`.
+  cause that has one: `"kit_image"` (`kits_prebuilt` found a kit image missing), `"concurrency"` (exit 5, too many
+  steps at once) or `"acp"` (the adapter did not start, ended before its first message after the caller had sent
+  one, or lost the framing). A caller tests it rather than parse `error`.
 - `kit_key`: with `kits_prebuilt`, the image key the create looked up (`null` if it could not compute one).
 - `network.mode`: `"hosts"` (`network: true`), `"off"` (`false`) or `"open"`. In an open step `network.foreign` is
-  every host the sandbox reached ([Open network](#open-network-protocol-2)).
-- For agent steps, always (see [Stop at a usage threshold](#stop-at-a-usage-threshold-protocol-2)):
-  - `work.stopped`: what made aisbx stop the agent, `null` (nothing: the agent ended by itself, or never started),
-    `"usage"`, `"timeout"` or `"interrupt"`.
-  - `work.usage`: the windows as the last `rate_limit_event` gave them,
-    `{"<window>": {"utilization", "status", "resets_at"}}`, also when nothing stopped the agent; `null` when the agent
-    printed no such line.
-  - `work.usage_stop`: after a usage stop, the window that reached its threshold,
-    `{"window", "threshold", "utilization", "status", "resets_at"}`, else `null`.
-
-A usage stop (`tests/step/agent-usage-report.json`, abridged):
-
-```json
-{"protocol": 2, "phase": "report", "ok": true, "exit": 75, "error": null,
- "work": {"kind": "agent", "started": true, "exit": 143, "stopped": "usage", "result_seen": false,
-          "usage": {"five_hour": {"utilization": 0.58, "status": "allowed", "resets_at": "2026-11-14T22:30:00.000Z"},
-                    "seven_day": {"utilization": 0.96, "status": "allowed_warning", "resets_at": "2026-11-17T08:00:00.000Z"}},
-          "usage_stop": {"window": "five_hour", "threshold": 0.01, "utilization": 0.58, "status": "allowed",
-                         "resets_at": "2026-11-14T22:30:00.000Z"},
-          "before": [], "after": [{"index": 0, "exit": 0, "…": "…"}]}}
-```
+  every host the sandbox reached ([Open network](#open-network)).
 
 A `before` that failed:
 
 ```json
-{"protocol": 2, "phase": "work", "ok": false, "exit": 1,
- "error": "work.before[0] exited 5; the agent did not start",
+{"phase": "work", "ok": false, "exit": 1,
+ "error": "work.before[0] exited 5; the checks did not start",
  "ms": {"create": 0, "prove": 0, "before": 278, "work": 278, "after": 0, "remove": 0, "total": 0},
- "work": {"kind": "agent", "started": false, "before": [{"index": 0, "exit": 5, "…": "…"}], "after": []}}
+ "work": {"kind": "checks", "started": false, "before": [{"index": 0, "exit": 5, "…": "…"}], "after": []}}
 ```
 
 ## Exit codes
@@ -519,66 +570,50 @@ A `before` that failed:
 | Exit | Means |
 |---|---|
 | 0 | every phase ok; the work's own exit is in the report |
-| 1 | a `work.before` entry exited other than 0; the agent did not start (protocol 2) |
+| 1 | a `work.before` entry exited other than 0; the session or the checks did not start |
 | 2 | spec or usage error; nothing was created |
-| 3 | refused before create (name exists, skills active, no fallback rule, a bad `AISBX_STEP_MAX_CONCURRENT`; for a protocol 1 step also too many steps at once) |
+| 3 | refused before create (name exists, skills active, no fallback rule, a bad `AISBX_STEP_MAX_CONCURRENT`) |
 | 4 | the proof failed; the sandbox was removed |
-| 5 | refused before anything was created: as many steps as may run at once run already (`error_kind: "concurrency"`, `aisbx doctor --json` key `step_concurrency.max`); start the same step again later (protocol 2; a protocol 1 step gets 3) |
-| 75 | `work.agent.usage_stop` stopped the agent: a usage window reached its threshold; `work.after` ran and the sandbox was removed (protocol 2) |
+| 5 | refused before anything was created: as many steps as may run at once run already (`error_kind: "concurrency"`, `aisbx doctor --json` key `step_concurrency.max`); start the same step again later |
 | 124 | the work timed out; the sandbox was removed |
-| 125 | the sandbox failed, or could not be removed (phase `remove` in the report), or a kit image is not built (`kits_prebuilt`, phase `create`, `error_kind: "kit_image"`) |
+| 125 | the sandbox failed, or could not be removed (phase `remove` in the report), or a kit image is not built (`kits_prebuilt`, phase `create`, `error_kind: "kit_image"`), or the ACP adapter failed (phase `work`, `error_kind: "acp"`) |
 | 130 | interrupted; the sandbox was removed |
 
-A `0` never means the agent succeeded. The caller reads `stream.ndjson` and the report.
+A `0` never means the agent succeeded. The caller judges the session from the wire and reads the report.
 
 ## Pre-warming
 
 `aisbx step --prewarm --spec next.json --dir next-dir` runs phases 1 to 3 for the next step and exits 0, leaving the
 sandbox created and proven, with `prewarmed.json` in the run directory. A later `aisbx step --spec next.json --dir
-next-dir` finds that file, checks that the spec digest matches, and continues with phase 4. The agent never starts
+next-dir` finds that file, checks that the spec digest matches, and continues with phase 4. The adapter never starts
 before the caller says so, so a caller that removes the previous sandbox before reading its workspace keeps every
 guarantee it had. A pre-warmed sandbox older than one hour, or one whose spec changed, is removed and the step
 starts over. `work.before` and `work.after` never run under `--prewarm`; `before` runs in the continued step, right
 after its *log before*. Pre-warming an open step runs the open proof. Both the pre-warm and the continued step take
-a [slot](#several-steps-at-once-protocol-2) and are refused with exit 5 when none is free; a refused continued step
-leaves the pre-warmed sandbox as it was.
+a [slot](#several-steps-at-once) and are refused with exit 5 when none is free; a refused continued step leaves the
+pre-warmed sandbox as it was.
 
 ## Verified behaviours
 
-Measured with sbx 0.53.0 on an Apple silicon Mac on 2026-11-13, with the `claude-anthropic` image cached and no
-addon kits. Rows marked *0.51.0* were measured with sbx 0.51.0 and not again since. The fixtures in `tests/step/` are
-the runs that the rows name (`agent-open-policy.json` is the `policy.json` of the open agent step); the others are
-0.51.0 runs.
+Measured with sbx 0.54.1 on an Apple silicon Mac on 2026-11-30, with `tests/step-test.sh`. The fixtures in
+`tests/step/` are the runs the rows name. Not measured: anything on Windows (`CREATE_NEW_PROCESS_GROUP` for the
+adapter's `sbx exec`, and a second `CTRL_BREAK_EVENT` still reaching aisbx), on Linux hosts, and the ACP kits on any
+workload image but `claude-code-docker` (`claude-acp`) and `shell-docker-image` (`opencode-acp`).
 
 | What | Result |
 |---|---|
-| Agent step, `haiku`, one-line prompt, `max_turns` 2 | 20.0 s: create 15.7 s, prove 0.28 s, work 3.3 s, remove 0.5 s |
-| `stream.ndjson` of the agent step | the `system`/`init` event, the `assistant` event, the `result` event, each line written as it arrived |
-| `claude-anthropic` with only `api.anthropic.com` allowed | the run succeeded; the report lists `mcp-proxy.anthropic.com:443` as blocked (Claude Code's connector proxy) and `mcp-gateway.docker.internal:80` as foreign, although the step creates the sandbox with no MCP servers. A caller expects both, or allows the first |
-| Pre-warm, then continue | pre-warm 15 s; the continued step 0.8 s end to end |
-| A check that runs longer than `timeout_seconds` (10 s) | exit 124 after a work phase of 11.3 s; the sandbox was removed |
-| Ctrl-C during a check | exit 130 about 3 s later; the sandbox was removed |
-| A spec whose name exists | exit 3; the existing sandbox is untouched |
-| One `sbx policy …` or `sbx exec` call | about 0.1 s; the create is the cost of a step |
-| Checks step, proof not cached, 6 probes in parallel (*0.51.0*) | 12.5 s: create 10.6 s, prove 0.36 s, work 0.55 s (two `sbx exec`), remove 0.49 s |
-| Checks step, proof cached (*0.51.0*) | 10.0 s: create 8.6 s, prove 0.10 s, work 0.56 s, remove 0.35 s |
-| A read-only extra mount inside the read-write workspace (`mounts: [{"path": "<ws>/sub", "readonly": true}]`) (*0.51.0*) | a second virtiofs mount, `ro`: writes and deletes under `sub` fail with permission denied, the rest of the workspace stays writable; `node_modules` can be shadowed this way |
-| Protocol 2 checks step, `timeout_seconds` 30, `after_reserve_seconds` 15, a check that sleeps (`fixed.*`) (*0.51.0*) | the check was stopped 15 s into the work, exit 124; both `after` entries ran though the first exited 3, one of them in a read-write extra mount, and its file was on the host after the removal; `ok` stayed `true` |
-| Protocol 2 agent step, `haiku`, `max_turns` 1, a prompt that needs a tool (`agent-fixed.*`) (*0.51.0*) | the agent ended with `error_max_turns`, exit 1; `after` ran and wrote its file into the workspace |
-| Pre-warm, then a continued protocol 2 step whose first `before` entry exits 5 (`before-failed.*`) (*0.51.0*) | the pre-warm ran no `before`; the continued step ran only that entry, then removed the sandbox: exit 1, phase `work`, `work.started: false`, no `after` |
-| Ctrl-C once during the work, then again during `after` (`tests/step-test.sh`) (*0.51.0*) | exit 130; the first `after` entry ran, the second was stopped, the third skipped |
-| `id -un` and `$HOME` in `before` (*0.51.0*) | `agent` and `/home/agent` |
-| Protocol 2 agent step, `haiku`, a workspace with `.claude/settings.local.json` (a `SessionStart` hook), `CLAUDE.local.md` and `sub/CLAUDE.local.md`, the project's `.claude/settings.json` logging `InstructionsLoaded` (`agent-local.*`) (*0.51.0*) | no local hook marker; the log names `CLAUDE.md` and `sub/CLAUDE.md`, no `CLAUDE.local.md`, and the answer has neither local codeword. Without the flag (a protocol 1 agent's argv) the same workspace runs the local hook and loads both `CLAUDE.local.md` |
-| `--setting-sources` twice in Claude Code's argv (*0.51.0*) | the last one holds: `user,project` then `user,project,local` loads the local files, the reverse does not |
-| `aisbx kit build --kit sfprobe`, a probe kit whose image is `FROM scratch` and two `ENV` lines (`kit-build.json`) (*0.51.0*) | `sfprobe` built in 2 s, `claude-anthropic` cached; run again: both `cached`, the same key |
-| `sbx kit validate` against `sbx create` (*0.51.0*) | the same `sbx-kit-src:<kit>-<digest>` tag for the same folder: what `kit build` builds, the create finds `cached` |
-| A kit folder copied to another path (*0.51.0*) | the same kit image (the digest is of the content); another assembled image (sbx's key for it includes the paths) |
-| Protocol 2 checks step with `kits_prebuilt` after `kit build` (`prebuilt.*`) (*0.51.0*) | both kit images `cached`, nothing built; sbx stacked them in 3.1 s. Most of the create is the kits' install commands: the Claude Code update of `claude-anthropic` took 25 to 28 s with the network closed |
-| A kit file changed after `kit build`, then the same step (`kit-missing.*`) (*0.51.0*) | exit 125 in phase `create`, 0.46 s after the start, `error_kind: "kit_image"`, no sandbox; `doctor --kit` said `stale`; `kit build` built the changed kit, and the step ran (`tests/step-test.sh`) |
-| Protocol 2 agent step, `haiku`, a prompt that asks for a `sleep 120` in Bash, `usage_stop` `0.01` for both windows (`agent-usage.*`) (*0.51.0*) | the first `rate_limit_event` came after the first answer (Claude Code refused the bare `sleep`, so the agent went on to its next turn), 2.4 s into the work, with `five_hour` 0.58 and `seven_day` 0.96; one `usage` event per window, the agent stopped (its `sbx exec` exit 143) about 1 s later, `after` ran and wrote its file: exit 75, `stopped: "usage"`, `usage_stop.window: "five_hour"`. Threshold 0.01 because no real stream may run to a high one here; the detection at 0.95 and 0.98 is tested on that recorded event with other utilizations (`cargo test`) |
-| Open checks step, `deny_hosts` `github.com`, `api.github.com`, `*.githubusercontent.com`, `host_ports` `[8080]`, sbx 0.53.0 (`open.*`, `tests/step-test.sh` part 8) | every deny pattern and CIDR accepted at create; from inside, `curl https://example.com` got 200, `http://example.com`, the three GitHub hosts, `host.docker.internal:8080`, `10.0.0.1` and `169.254.169.254` were refused (403 from the proxy); `foreign` was exactly `example.com:443`; create 34 s, prove 0.13 s (the proof cached) |
-| Open agent step, `haiku`, `--tools WebFetch`, "fetch https://example.com and give its title" (`agent-open.*`) | the answer `Example Domain` in 2 turns; `foreign`: `api.anthropic.com:443`, `example.com:443`, `mcp-proxy.anthropic.com:443`, `platform.claude.com:443`, `mcp-gateway.docker.internal:80`; nothing blocked; the proof not cached, 16 probes in 0.6 s, no credential to a wildcard |
-| Three open steps (each curls another host) and one closed step started within 1 s, `kits_prebuilt` (`tests/step-test.sh` part 9) | all exit 0; each open report's `foreign` is exactly its own host; the closed step proved its list (`api.anthropic.com` reachable, `example.com` and `github.com` not), had no wildcard allow in its rules, and its curls to the three hosts were blocked; the creates ran side by side and took 101 to 109 s each (34 s alone), the work overlapped; sbx's log for a name held that sandbox's traffic only; no `**:443` was left after the removal |
-| The same proof key in three steps at once | all succeed; the proof file is valid JSON and green. The creates ended seconds apart, so the probes rarely run at the same instant; `cargo test` writes one key from four threads at once |
+| Checks step, two checks, `network: false` (`checks.*`) | 38.6 s: create 36.7 s, prove 0.33 s, work 0.8 s, remove 0.42 s |
+| Checks step, `timeout_seconds` 30, `after_reserve_seconds` 15, a check that sleeps (`fixed.*`) | the check was stopped 15 s into the work, exit 124; both `after` entries ran though the first exited 3, one of them in a read-write extra mount, and its file was on the host after the removal; `ok` stayed `true` |
+| Pre-warm, then a continued step whose first `before` entry exits 5 (`before-failed.*`) | the pre-warm ran no `before`; the continued step ran only that entry, then removed the sandbox: exit 1, phase `work`, `work.started: false`, no `after`; 1.2 s end to end |
+| Ctrl-C once during the work, then again during `after` | exit 130; the first `after` entry ran, the second was stopped, the third skipped |
+| `kits_prebuilt` after `kit build` (`prebuilt.*`, `kit-build.json`); then a kit file changed (`kit-missing.*`) | both kit images `cached`, nothing built; after the change: exit 125 in phase `create` at once, `error_kind: "kit_image"`, no sandbox; `kit build` built the changed kit, and the step ran |
+| Open checks step, `deny_hosts` `github.com`, `api.github.com`, `*.githubusercontent.com`, `host_ports` `[8080]` (`open.*`, `prewarmed.ndjson` its pre-warmed twin) | from inside, `curl https://example.com` got 200; the GitHub hosts, `http://example.com`, `localhost:8080`, `10.0.0.1` and `169.254.169.254` were refused; `foreign` was exactly `example.com:443` |
+| Three open steps and one closed step at once, `kits_prebuilt` | all exit 0; each open report's `foreign` is exactly its own host; the closed step's curls to the three hosts were blocked; no `**:443` left after the removal |
 | A deny host that a kit's install hook uses, sbx 0.55.0 (`downloads.claude.ai`, the host of Claude Code's update) | the hook's request is refused at create (403): Claude Code keeps the image's version (2.1.306, where the update would have reached 2.1.333), and the create took 6.7 s instead of 17.5 s. On 0.55.0 a deny at create also holds for the install hooks; `tests/step-test.sh` part 9 denies that host in all four steps, so their creates take alike long |
-| `AISBX_STEP_MAX_CONCURRENT=1`, one step running (`busy.*`, part 10) | the next step exit 5 in phase `refuse` within 0.2 s, nothing created; `--prewarm` exit 5; a protocol 1 step exit 3; `doctor --json` said `max` 1, `running` 1; after the first ended, the next pre-warm ran |
+| `AISBX_STEP_MAX_CONCURRENT=1`, one step running (`busy.*`) | the next step exit 5 in phase `refuse`, nothing created; `--prewarm` exit 5; after the first ended, the next pre-warm ran |
+| The spec errors of the removed fields, the ACP kit rules, the grace window, and `step --protocol` | each exit 2 with the field or rule named, no report, no sandbox |
+| `claude-acp` on `claude-anthropic`, one prompt ("read data.txt, reply with its first word"), then `after` (`acp-claude.*`) | 43.6 s: create 38.1 s, work 4.4 s; `session/new` started in `bypassPermissions`; the answer `hello`, `end_turn`; 3 messages out, 22 in; `closed_by: "caller"`; no `claude-agent-acp` process was left when `after` ran |
+| The same, Ctrl-C to the caller's whole process group while the agent's `Bash` tool sleeps (`acp-claude-interrupt.*`) | `stopping` (`interrupt`, 30 s window); the caller's `session/cancel` reached the adapter, the prompt ended `cancelled`, the caller closed stdin, and `after` started 0.3 s after `stopping`, without a TERM: exit 130, `closed_by: "caller"`, the tool's command gone |
+| `opencode-acp` on `opencode-local` (Ollama, `qwen2.5:0.5b`, `allow_hosts: ["localhost:11434"]`), one prompt (`acp-opencode.*`) | OpenCode 2.4.3 answered `initialize` with `protocolVersion: 1`; the answer `pong`, `end_turn`; `closed_by: "caller"`. The proof probed the engine on port 11434 |
+| A sandbox from `aisbx up` on `claude-anthropic` without an ACP kit | no `/usr/local/bin/aisbx-acp`, no `SBX_KIT_CLAUDE_ACP` |
+| The relay against the fake adapter (`relay-*`, `cargo test`, criteria 3 to 8) | ordering, each message once in `acp.ndjson`, the wire hygiene both ways, a 70 MiB adapter line ends the work, an unknown method passes byte for byte, `acp_closed`, the grace window, the second Ctrl-C, and neither a caller nor an adapter that stops reading delays the timeout |

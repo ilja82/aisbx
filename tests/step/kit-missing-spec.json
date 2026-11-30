@@ -1,4 +1,4 @@
-{"protocol": 2, "name": "sf-step-kit-missing", "backend": "claude-anthropic", "kits": ["sfprobe"], "kits_prebuilt": true,
- "workspace": "/private/tmp/sf-step-ws", "network": false,
+{"name": "sf-step-7", "backend": "claude-anthropic", "kits": ["sfprobe"], "kits_prebuilt": true,
+ "workspace": "/private/tmp/sf-step/6/ws", "network": false,
  "work": {"checks": [{"workdir": "", "argv": ["sh", "-c", "echo $SFPROBE_MARK"]}]},
  "timeout_seconds": 120}

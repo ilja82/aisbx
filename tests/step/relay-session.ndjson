@@ -1,0 +1,6 @@
+{"kind":"acp","msg":{"id":0,"jsonrpc":"2.0","result":{"method":"initialize"}},"phase":"work","seq":1,"t":"2026-11-30T10:38:27.200Z"}
+{"kind":"acp","msg":{"id":1,"jsonrpc":"2.0","result":{"method":"session/new"}},"phase":"work","seq":2,"t":"2026-11-30T10:38:27.200Z"}
+{"kind":"acp","msg":{"jsonrpc":"2.0","method":"session/update","params":{"update":{"prompt":1,"sessionUpdate":"agent_message_chunk"}}},"phase":"work","seq":3,"t":"2026-11-30T10:38:27.212Z"}
+{"kind":"acp","msg":{"id":2,"jsonrpc":"2.0","result":{"method":"session/prompt"}},"phase":"work","seq":4,"t":"2026-11-30T10:38:27.213Z"}
+{"kind":"acp","msg":{"jsonrpc":"2.0","method":"session/update","params":{"update":{"prompt":2,"sessionUpdate":"agent_message_chunk"}}},"phase":"work","seq":5,"t":"2026-11-30T10:38:27.225Z"}
+{"kind":"acp","msg":{"id":3,"jsonrpc":"2.0","result":{"method":"session/prompt"}},"phase":"work","seq":6,"t":"2026-11-30T10:38:27.225Z"}

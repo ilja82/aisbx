@@ -3,36 +3,40 @@
 # sandboxes and checks what the protocol promises: the events, the artefacts, the report, the
 # removal. The live steps, one after the other:
 #
-#   1. protocol 1: two check commands, as a protocol 1 caller sends them;
-#   2. protocol 2: work.before, a check that runs into the timeout, and work.after;
-#   3. protocol 2: Ctrl-C once (the check stops, work.after runs), and again during work.after (the
-#      rest is skipped), each to the whole process group, as a terminal sends it;
-#   4. protocol 2: pre-warm (work.before does not run), then the continued step, whose
-#      work.before fails (the checks and work.after do not run);
-#   5. protocol 2: an agent step on a workspace with .claude/settings.local.json (a SessionStart
-#      hook) and CLAUDE.local.md files: the agent loads neither, but the project's own settings;
-#   6. protocol 2: kits_prebuilt. `aisbx kit build` builds a probe kit in a user kit folder, the
-#      step creates without building; a changed kit file makes the next step fail in create at
-#      once (exit 125, error_kind kit_image), and `kit build` fixes it;
-#   7. protocol 2: work.agent.usage_stop with a threshold the account's real usage is already
-#      over (0.01): the first rate_limit_event stops the agent before its result, after runs,
-#      and the report says stopped "usage" with the window and its reset (exit 75);
-#   8. protocol 2: network "open" with deny_hosts: the open proof, what the sandbox reaches and
-#      the report's list of it; the spec errors; a pre-warm that runs the open proof;
-#   9. protocol 2: three open steps and one closed step at once (kits_prebuilt, so nothing builds
-#      while they run): own rules, own logs, one shared proof written at the same moment;
-#  10. protocol 2: the concurrency limit: exit 5 before create, also under --prewarm;
-#  11. protocol 2: Ctrl-C to the process group while the agent's tool runs: the agent is gone
-#      before work.after runs (a skip line when the agent never runs the command).
+#   1. two check commands;
+#   2. work.before, a check that runs into the timeout, and work.after;
+#   3. Ctrl-C once (the check stops, work.after runs), and again during work.after (the rest is
+#      skipped), each to the whole process group, as a terminal sends it;
+#   4. pre-warm (work.before does not run), then the continued step, whose work.before fails (the
+#      checks and work.after do not run);
+#   5. the spec errors (exit 2, nothing created): the removed fields, the ACP kit rules, the grace
+#      window, and `step --protocol`;
+#   6. kits_prebuilt. `aisbx kit build` builds a probe kit in a user kit folder, the step creates
+#      without building; a changed kit file makes the next step fail in create at once (exit 125,
+#      error_kind kit_image), and `kit build` fixes it;
+#   7. an agent step over ACP: claude-acp on claude-anthropic, a caller that sends one prompt and
+#      closes stdin; work.after runs once the session is over;
+#   8. network "open" with deny_hosts: the open proof, what the sandbox reaches and the report's
+#      list of it; a spec error; a pre-warm that runs the open proof;
+#   9. three open steps and one closed step at once (kits_prebuilt, so nothing builds while they
+#      run): own rules, own logs, one shared proof written at the same moment;
+#  10. the concurrency limit: exit 5 before create, also under --prewarm;
+#  11. Ctrl-C to the caller's whole process group while the agent's tool runs: aisbx opens the
+#      grace window, the caller's session/cancel reaches the adapter, the caller ends the session,
+#      exit 130, and the agent is gone before work.after runs;
+#  12. an agent step over ACP: opencode-acp on opencode-local, one prompt (a skip line when aisbx
+#      has no local engine: aisbx local add);
+#  13. a sandbox that `aisbx up` makes on claude-anthropic without an ACP kit has no aisbx-acp.
 #
 #   sh tests/step-test.sh                 static checks, then the live steps (skipped when sbx is not signed in)
 #   sh tests/step-test.sh --static        the static checks only
 #   sh tests/step-test.sh --only "8 9"    static checks, then only these live steps
 #   STEP_TEST_KEEP=1 sh tests/step-test.sh   keep the run directories (events, reports) afterwards
 #
-# Makes seventeen sandboxes, sf-step-test-<pid>-<n>…, and removes them, and builds two tiny kit
+# Makes nineteen sandboxes, sf-step-test-<pid>-<n>…, and removes them, and builds two tiny kit
 # images, which it removes too. Part 9 runs four sandboxes at once. Needs python3 for the JSON
-# checks and the process groups. On a machine where kit builds must not overlap, run it under that machine's build lock.
+# checks, the ACP caller and the process groups. On a machine where kit builds must not overlap,
+# run it under that machine's build lock.
 
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 2
 fixtures=$root/tests/step
@@ -53,6 +57,7 @@ check() {   # check <what> <command>...: one line per check, counted
 
 # events_ok <file>: every line is JSON with t, seq (1, 2, 3 …), kind and phase; the phases run in
 # the documented order, before and after inside work, before first; the report phase comes last.
+# The ACP events (acp, stopping, acp_closed) are in the work phase, between before and after.
 events_ok() {
   python3 - "$1" <<'PY'
 import json, sys
@@ -60,6 +65,7 @@ order = ["refuse", "create", "prove", "log", "work", "log", "remove", "report"]
 seq = 0
 phases = []
 inside = []   # the work, before and after phase events, in order
+acp_at = []   # where the ACP events came, among inside
 for line in open(sys.argv[1]):
     if not line.strip():
         continue
@@ -67,8 +73,13 @@ for line in open(sys.argv[1]):
     seq += 1
     assert d["seq"] == seq, (d["seq"], seq)
     assert d["t"].endswith("Z") and "T" in d["t"], d["t"]
-    assert d["kind"] in ("phase", "sbx", "agent", "check", "warn", "usage"), d["kind"]
+    assert d["kind"] in ("phase", "sbx", "check", "warn", "acp", "stopping", "acp_closed"), d["kind"]
     assert isinstance(d["phase"], str) and d["phase"]
+    if d["kind"] in ("acp", "stopping", "acp_closed"):
+        assert d["phase"] == "work", d
+        acp_at.append(list(inside))
+    if d["kind"] == "acp":
+        assert isinstance(d["msg"], dict) and d["msg"]["jsonrpc"] == "2.0", d
     if d["kind"] == "phase" and d["phase"] in ("work", "before", "after"):
         inside.append(d["phase"])
     if d["kind"] == "phase" and d["status"] in ("ok", "fail") and d["phase"] not in ("before", "after"):
@@ -85,32 +96,39 @@ assert head == full[: len(head)] or head == continued[: len(head)], done
 # before and after start and end inside work, before first
 assert inside in ([], ["work"] * 2) or (inside[0] == inside[-1] == "work" and inside[1:-1] in (
     ["before"] * 2, ["after"] * 2, ["before"] * 2 + ["after"] * 2)), inside
+# the session runs after before and before after
+for at in acp_at:
+    assert at and at[0] == "work" and "after" not in at and at.count("before") in (0, 2), at
 PY
 }
 
-report_ok() {   # report_ok <file> <kind> [<protocol>]: protocol 2 adds ms.before/after, work.before/after
-  python3 - "$1" "$2" "${3:-1}" <<'PY'
+report_ok() {   # report_ok <file> <kind>: the keys every report has
+  python3 - "$1" "$2" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-protocol = int(sys.argv[3])
-assert d["protocol"] == protocol, d["protocol"]
-for key in ("name", "phase", "ok", "exit", "created_at", "finished_at", "ms", "proof_cached", "work", "network", "image", "sbx_version", "aisbx_version"):
+assert "protocol" not in d, "there are no protocol versions"
+for key in ("name", "phase", "ok", "exit", "created_at", "finished_at", "ms", "proof_cached", "work", "network", "image",
+            "sbx_version", "aisbx_version", "sandbox_paths"):
     assert key in d, key
-for key in ("create", "prove", "work", "remove", "total"):
-    assert key in d["ms"], key
-assert d["work"]["kind"] == sys.argv[2]
+for key in ("create", "prove", "before", "work", "after", "remove", "total"):
+    assert isinstance(d["ms"][key], int), key
+w = d["work"]
+assert w["kind"] == sys.argv[2]
+assert isinstance(w["started"], bool)
 assert isinstance(d["network"]["blocked"], list) and isinstance(d["network"]["foreign"], list)
-fixed = ("before", "after")
-if protocol == 1:
-    assert not any(k in d["ms"] for k in fixed) and not any(k in d["work"] for k in fixed), d
-    assert "sandbox_paths" not in d
+assert d["network"]["mode"] in ("off", "hosts", "open")
+for k in ("before", "after"):
+    for e in w[k]:
+        assert set(e) >= {"index", "argv", "workdir", "exit", "ms", "timed_out"}, e
+assert isinstance(d["sandbox_paths"]["workspace"], str) and isinstance(d["sandbox_paths"]["mounts"], list)
+if w["kind"] == "agent":
+    assert set(w) == {"kind", "started", "exit", "stopped", "acp", "before", "after"}, sorted(w)
+    assert w["stopped"] in (None, "interrupt", "timeout"), w["stopped"]
+    a = w["acp"]
+    assert set(a) == {"kit", "adapter", "messages_in", "messages_out", "bytes_in", "bytes_out", "closed_by"}, sorted(a)
+    assert a["closed_by"] in (None, "caller", "adapter", "timeout", "interrupt"), a
 else:
-    assert all(isinstance(d["ms"][k], int) for k in fixed), d["ms"]
-    assert isinstance(d["work"]["started"], bool)
-    for k in fixed:
-        for e in d["work"][k]:
-            assert set(e) >= {"index", "argv", "workdir", "exit", "ms", "timed_out"}, e
-    assert isinstance(d["sandbox_paths"]["workspace"], str) and isinstance(d["sandbox_paths"]["mounts"], list)
+    assert isinstance(w["results"], list)
 PY
 }
 
@@ -123,36 +141,31 @@ assert ($2), d
 " "$1"
 }
 
+# acp_log_ok <acp.ndjson> <events.ndjson>: every wire message once, {t, dir, msg}; what came from the
+# adapter is what the caller got, in order.
+acp_log_ok() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+log = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+events = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+assert log and all(set(l) == {"t", "dir", "msg"} and l["dir"] in ("in", "out") for l in log), log[:3]
+assert [l["msg"] for l in log if l["dir"] == "in"] == [e["msg"] for e in events if e["kind"] == "acp"]
+assert all(l["msg"]["jsonrpc"] == "2.0" for l in log)
+PY
+}
+
 # --- static: the golden fixtures ---------------------------------------------------------------
 
-for f in checks agent prewarmed fixed agent-fixed before-failed agent-local prebuilt kit-missing agent-usage open agent-open busy; do
+for f in checks prewarmed fixed before-failed prebuilt kit-missing open busy acp-claude acp-claude-interrupt acp-opencode; do
   check "fixture $f.ndjson follows the event rules" events_ok "$fixtures/$f.ndjson"
 done
-check "fixture checks-report.json is a checks report" report_ok "$fixtures/checks-report.json" checks
-check "fixture agent-report.json is an agent report" report_ok "$fixtures/agent-report.json" agent
-check "fixture fixed-report.json is a protocol 2 checks report" report_ok "$fixtures/fixed-report.json" checks 2
-check "fixture agent-fixed-report.json is a protocol 2 agent report" report_ok "$fixtures/agent-fixed-report.json" agent 2
-check "fixture before-failed-report.json is a protocol 2 checks report" \
-  report_ok "$fixtures/before-failed-report.json" checks 2
-check "fixture agent-local-report.json is a protocol 2 agent report" \
-  report_ok "$fixtures/agent-local-report.json" agent 2
-check "the agent fixture holds the init, an assistant and the result event" \
-  python3 -c "
-import json, sys
-lines = [json.loads(l)['line'] for l in open('$fixtures/agent.ndjson') if '\"kind\":\"agent\"' in l]
-types = [(l.get('type'), l.get('subtype')) for l in lines]
-assert ('system', 'init') in types and ('result', 'success') in types and any(t == 'assistant' for t, _ in types), types
-"
-check "the agent-fixed fixture ran work.after once the turn limit ended the agent" \
-  json_ok "$fixtures/agent-fixed-report.json" \
-  "d['work']['started'] and d['work']['result_seen'] and [e['exit'] for e in d['work']['before']] == [0] and [e['exit'] for e in d['work']['after']] == [0]"
-check "fixture agent-usage-report.json is a protocol 2 agent report" \
-  report_ok "$fixtures/agent-usage-report.json" agent 2
-check "the agent-usage fixture: stopped at the usage threshold, after ran, the window and its reset named" \
-  json_ok "$fixtures/agent-usage-report.json" \
-  "d['exit'] == 75 and d['ok'] and d['work']['stopped'] == 'usage' and d['work']['usage_stop']['window'] in d['work']['usage'] and d['work']['usage_stop']['resets_at'].endswith('Z') and [e['exit'] for e in d['work']['after']] == [0]"
-check "fixture prebuilt-report.json is a protocol 2 checks report" report_ok "$fixtures/prebuilt-report.json" checks 2
-check "fixture kit-missing-report.json is a protocol 2 checks report" report_ok "$fixtures/kit-missing-report.json" checks 2
+for f in checks fixed before-failed prebuilt kit-missing open busy; do
+  check "fixture $f-report.json is a checks report" report_ok "$fixtures/$f-report.json" checks
+done
+for f in acp-claude acp-claude-interrupt acp-opencode; do
+  check "fixture $f-report.json is an agent report" report_ok "$fixtures/$f-report.json" agent
+  check "fixture $f-acp.ndjson is the wire of $f.ndjson" acp_log_ok "$fixtures/$f-acp.ndjson" "$fixtures/$f.ndjson"
+done
 check "the prebuilt fixture created from the images kit-build.json names" \
   python3 -c "
 import json
@@ -167,25 +180,36 @@ check "the kit-missing fixture stopped in create with error_kind kit_image" \
 check "the before-failed fixture: the checks never started" \
   json_ok "$fixtures/before-failed-report.json" \
   "d['exit'] == 1 and d['phase'] == 'work' and not d['ok'] and not d['work']['started'] and d['work']['after'] == []"
-check "the agent-local fixture: no local hook ran and no CLAUDE.local.md was loaded" \
-  json_ok "$fixtures/agent-local-report.json" \
-  "d['ok'] and d['work']['started'] and d['work']['result_seen'] and [e['exit'] for e in d['work']['after']] == [0]"
-check "fixture open-report.json is a protocol 2 checks report" report_ok "$fixtures/open-report.json" checks 2
-check "fixture agent-open-report.json is a protocol 2 agent report" report_ok "$fixtures/agent-open-report.json" agent 2
-check "fixture busy-report.json is a protocol 2 checks report" report_ok "$fixtures/busy-report.json" checks 2
 check "the open fixture: mode open, the one host it reached listed, the denied ones blocked" \
   json_ok "$fixtures/open-report.json" \
   "d['ok'] and d['network']['mode'] == 'open' and d['network']['foreign'] == ['example.com:443'] and 'github.com:443' in d['network']['blocked']"
-check "the agent-open fixture: the agent fetched example.com, and the report says where it went" \
-  json_ok "$fixtures/agent-open-report.json" \
-  "d['ok'] and d['exit'] == 0 and d['work']['result_seen'] and d['network']['mode'] == 'open' and 'example.com:443' in d['network']['foreign'] and not d['proof_cached']"
-check "the agent-open proof: example.com reachable, every other probe closed, no credential to a wildcard" \
-  json_ok "$fixtures/agent-open-policy.json" \
-  "d['ok'] and d['network'] == 'open' and d['binding_wildcards'] == [] and [x['target'] for x in d['probes'] if x['allowed']] == ['example.com:443'] and all(x['allowed'] == x['must_allow'] for x in d['probes'])"
 check "the busy fixture: refused before create with exit 5 and error_kind concurrency" \
   json_ok "$fixtures/busy-report.json" \
   "d['exit'] == 5 and d['phase'] == 'refuse' and d['error_kind'] == 'concurrency' and not d['work']['started']"
-check "the protocol page names version 2" grep -q 'Protocol version: \*\*2\*\*' "$root/docs/step-protocol.md"
+check "the acp-claude fixture: one prompt, ended by the caller, after ran" \
+  json_ok "$fixtures/acp-claude-report.json" \
+  "d['ok'] and d['exit'] == 0 and d['work']['started'] and d['work']['stopped'] is None and d['work']['acp']['closed_by'] == 'caller' and d['work']['acp']['kit'] == 'claude-acp' and [e['exit'] for e in d['work']['after']] == [0]"
+check "the acp-claude-interrupt fixture: the cancel went through in the window, exit 130" \
+  python3 -c "
+import json
+d = json.load(open('$fixtures/acp-claude-interrupt-report.json'))
+assert d['exit'] == 130 and d['work']['stopped'] == 'interrupt' and d['work']['acp']['closed_by'] == 'caller', d['work']
+log = [json.loads(l) for l in open('$fixtures/acp-claude-interrupt-acp.ndjson')]
+assert any(l['dir'] == 'out' and l['msg'].get('method') == 'session/cancel' for l in log)
+assert any(l['dir'] == 'in' and (l['msg'].get('result') or {}).get('stopReason') == 'cancelled' for l in log)
+ev = [json.loads(l) for l in open('$fixtures/acp-claude-interrupt.ndjson')]
+assert [e['reason'] for e in ev if e['kind'] == 'stopping'] == ['interrupt']
+"
+check "the acp-opencode fixture: one prompt over opencode acp, ended by the caller" \
+  json_ok "$fixtures/acp-opencode-report.json" \
+  "d['ok'] and d['exit'] == 0 and d['work']['started'] and d['work']['acp']['adapter'] == 'opencode acp' and d['work']['acp']['closed_by'] == 'caller'"
+check "the fixtures name no real account (user@example.com only)" \
+  python3 -c "
+import glob, re
+found = {m for f in glob.glob('$fixtures/*') for m in re.findall(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+', open(f).read())}
+assert found <= {'user@example.com'}, found
+"
+check "the protocol page has no versions" sh -c "! grep -q 'Protocol version' '$root/docs/step-protocol.md'"
 
 [ "${1:-}" = "--static" ] && { [ "$failures" -eq 0 ]; exit; }
 only=""
@@ -209,7 +233,6 @@ if [ -z "$bin" ]; then
     exit 1
   fi
 fi
-check "aisbx step --protocol prints 2" [ "$("$bin" step --protocol)" = 2 ]
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/aisbx-step-test.XXXXXX") || exit 2
 names=""
@@ -231,14 +254,59 @@ own_group() {   # own_group <command>... &: the command leads its own process gr
 ctrl_c() {   # ctrl_c <pid>: SIGINT to the process group of <pid>, as Ctrl-C in a terminal sends it
   python3 -c 'import os, signal, sys; os.killpg(int(sys.argv[1]), signal.SIGINT)' "$1"
 }
+# The ACP caller: `python3 caller.py <aisbx> <spec> <run> <events> <workspace> <prompt file> [cancel]`.
+# It runs the step with its stdin and stdout as the pipe, opens a session in the workspace without
+# fs or terminal, sends one prompt, rejects any permission request, and closes stdin once the
+# prompt has its answer. With `cancel` it outlives a Ctrl-C to its process group, as the factory
+# does, and sends session/cancel when aisbx says `stopping`.
+cat > "$work/caller.py" <<'PY'
+import json, os, signal, subprocess, sys
+aisbx, spec, run, events, workspace, prompt = sys.argv[1:7]
+cancel = sys.argv[7:] == ["cancel"]
+if cancel:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+p = subprocess.Popen([aisbx, "step", "--spec", spec, "--dir", run], stdin=subprocess.PIPE,
+                     stdout=subprocess.PIPE, text=True)
+def send(msg):
+    if not p.stdin.closed:
+        p.stdin.write(json.dumps({"kind": "acp", "msg": msg}) + "\n")
+        p.stdin.flush()
+send({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": 1,
+      "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}}})
+session = None
+with open(events, "w") as out:
+    for line in p.stdout:
+        out.write(line)
+        out.flush()
+        d = json.loads(line)
+        if d["kind"] == "stopping" and session:
+            send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}})
+        if d["kind"] != "acp":
+            continue
+        m = d["msg"]
+        if m.get("id") == 0 and "result" in m:
+            send({"jsonrpc": "2.0", "id": 1, "method": "session/new",
+                  "params": {"cwd": os.path.realpath(workspace), "mcpServers": []}})
+        elif m.get("id") == 1 and "result" in m:
+            session = m["result"]["sessionId"]
+            send({"jsonrpc": "2.0", "id": 2, "method": "session/prompt",
+                  "params": {"sessionId": session, "prompt": [{"type": "text", "text": open(prompt).read()}]}})
+        elif m.get("id") in (0, 1, 2) and "error" in m or m.get("id") == 2:
+            p.stdin.close()
+        elif m.get("method") == "session/request_permission":
+            option = next(o for o in m["params"]["options"] if o["kind"].startswith("reject"))
+            send({"jsonrpc": "2.0", "id": m["id"],
+                  "result": {"outcome": {"outcome": "selected", "optionId": option["optionId"]}}})
+sys.exit(p.wait())
+PY
 if part 1; then
-# 1. protocol 1, two checks
+# 1. two checks
 mkdir -p "$work/1/ws/app" "$work/1/run"
 printf 'hello\n' > "$work/1/ws/README.md"
 name=sf-step-test-$$-1
 names="$names $name"
 cat > "$work/1/spec.json" <<EOF
-{"protocol": 1, "name": "$name", "backend": "claude-anthropic", "workspace": "$work/1/ws",
+{"name": "$name", "backend": "claude-anthropic", "workspace": "$work/1/ws",
  "allow_hosts": ["api.anthropic.com"], "probe_hosts": ["github.com", "example.com"], "network": false,
  "work": {"checks": [{"workdir": "app", "argv": ["sh", "-c", "pwd; echo \$MARK"], "env": {"MARK": "marked"}},
                      {"workdir": "", "argv": ["sh", "-c", "exit 7"]}]},
@@ -249,7 +317,7 @@ run=$work/1/run
 code=$?
 check "1: the step exits 0 (a check's own exit is in the report)" [ "$code" -eq 0 ]
 check "1: stdout carries only events" events_ok "$work/1/events.ndjson"
-check "1: the report is a protocol 1 checks report" report_ok "$run/report.json" checks
+check "1: the report is a checks report" report_ok "$run/report.json" checks
 check "1: the artefacts are there" sh -c "for f in spec.json policy.json network-before.json network-after.json checks.json report.json; do [ -f '$run/'\$f ] || exit 1; done"
 check "1: the first check ran in its workdir with its env" \
   python3 -c "
@@ -273,13 +341,13 @@ check "1: the sandbox is gone" gone "$name"
 
 fi
 if part 2; then
-# 2. protocol 2: before, a check into the timeout, after (one entry fails, the next still runs),
+# 2. before, a check into the timeout, after (one entry fails, the next still runs),
 #    with one after entry in a read-write extra mount
 mkdir -p "$work/2/ws" "$work/2/second" "$work/2/run"
 name=sf-step-test-$$-2
 names="$names $name"
 cat > "$work/2/spec.json" <<EOF
-{"protocol": 2, "name": "$name", "backend": "claude-anthropic", "workspace": "$work/2/ws",
+{"name": "$name", "backend": "claude-anthropic", "workspace": "$work/2/ws",
  "mounts": [{"path": "$work/2/second"}], "network": false,
  "work": {"before": [{"workdir": "", "argv": ["sh", "-c", "id -un > before.txt; echo \$HOME >> before.txt"]}],
           "checks": [{"workdir": "", "argv": ["sleep", "300"]}],
@@ -293,7 +361,7 @@ run=$work/2/run
 code=$?
 check "2: the step exits 124 (timeout)" [ "$code" -eq 124 ]
 check "2: stdout carries only events, before and after inside work" events_ok "$work/2/events.ndjson"
-check "2: the report is a protocol 2 checks report" report_ok "$run/report.json" checks 2
+check "2: the report is a checks report" report_ok "$run/report.json" checks
 check "2: before ran as agent with HOME /home/agent" \
   sh -c "[ \"\$(cat '$work/2/ws/before.txt')\" = \"\$(printf 'agent\n/home/agent')\" ]"
 check "2: the check was stopped at the deadline less the reserve" \
@@ -309,12 +377,12 @@ check "2: the sandbox is gone" gone "$name"
 
 fi
 if part 3; then
-# 3. protocol 2: Ctrl-C once during the check (after runs), again during after (the rest skipped)
+# 3. Ctrl-C once during the check (after runs), again during after (the rest skipped)
 mkdir -p "$work/3/ws" "$work/3/run"
 name=sf-step-test-$$-3
 names="$names $name"
 cat > "$work/3/spec.json" <<EOF
-{"protocol": 2, "name": "$name", "backend": "claude-anthropic", "workspace": "$work/3/ws", "network": false,
+{"name": "$name", "backend": "claude-anthropic", "workspace": "$work/3/ws", "network": false,
  "work": {"before": [{"workdir": "", "argv": ["true"]}],
           "checks": [{"workdir": "", "argv": ["sleep", "300"]}],
           "after": [{"workdir": "", "argv": ["sh", "-c", "echo checkpoint > after.txt && ! pgrep -fx 'sleep 300'"]},
@@ -340,7 +408,7 @@ check "3: the step exits 130 (interrupted)" [ "$code" -eq 130 ]
 check "3: the first Ctrl-C stopped the check before after ran" \
   json_ok "$run/report.json" "d['work']['after'][0]['exit'] == 0"
 check "3: stdout carries only events" events_ok "$events"
-check "3: the report is a protocol 2 checks report" report_ok "$run/report.json" checks 2
+check "3: the report is a checks report" report_ok "$run/report.json" checks
 check "3: after ran after the first Ctrl-C; the second stopped it and skipped the rest" \
   json_ok "$run/report.json" \
   "len(d['work']['after']) == 2 and d['work']['after'][0]['exit'] == 0 and d['work']['after'][1]['exit'] != 0 and not d['work']['after'][1]['timed_out']"
@@ -350,12 +418,12 @@ check "3: the sandbox is gone" gone "$name"
 
 fi
 if part 4; then
-# 4. protocol 2: pre-warm, then a before that fails
+# 4. pre-warm, then a before that fails
 mkdir -p "$work/4/ws" "$work/4/run"
 name=sf-step-test-$$-4
 names="$names $name"
 cat > "$work/4/spec.json" <<EOF
-{"protocol": 2, "name": "$name", "backend": "claude-anthropic", "workspace": "$work/4/ws", "network": false,
+{"name": "$name", "backend": "claude-anthropic", "workspace": "$work/4/ws", "network": false,
  "work": {"before": [{"workdir": "", "argv": ["sh", "-c", "echo ran > before.txt; exit 5"]},
                      {"workdir": "", "argv": ["sh", "-c", "echo never > never.txt"]}],
           "checks": [{"workdir": "", "argv": ["sh", "-c", "echo never > checks.txt"]}],
@@ -372,7 +440,7 @@ check "4: the pre-warm ran no before" \
 code=$?
 check "4: the continued step exits 1 (a before entry failed)" [ "$code" -eq 1 ]
 check "4: stdout carries only events" events_ok "$work/4/events.ndjson"
-check "4: the report is a protocol 2 checks report" report_ok "$run/report.json" checks 2
+check "4: the report is a checks report" report_ok "$run/report.json" checks
 check "4: the report says the checks never started, in phase work" \
   json_ok "$run/report.json" \
   "not d['ok'] and d['phase'] == 'work' and not d['work']['started'] and [e['exit'] for e in d['work']['before']] == [5] and d['work']['after'] == [] and d['work']['results'] == [] and 'did not start' in d['error']"
@@ -382,61 +450,37 @@ check "4: the sandbox is gone" gone "$name"
 
 fi
 if part 5; then
-# 5. protocol 2: no local settings or memory files from the workspace. The project's settings
-#    log every instruction file the agent loads (InstructionsLoaded) and touch a marker
-#    (SessionStart); the local ones would touch another marker and carry a codeword.
-mkdir -p "$work/5/ws/.claude" "$work/5/ws/sub" "$work/5/run"
-cat > "$work/5/ws/.claude/settings.json" <<'EOF'
-{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "touch \"$CLAUDE_PROJECT_DIR/project-hook-marker\""}]}],
-           "InstructionsLoaded": [{"hooks": [{"type": "command", "command": "cat >> \"$CLAUDE_PROJECT_DIR/instructions.log\"; echo >> \"$CLAUDE_PROJECT_DIR/instructions.log\""}]}]}}
-EOF
-cat > "$work/5/ws/.claude/settings.local.json" <<'EOF'
-{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "touch \"$CLAUDE_PROJECT_DIR/local-hook-marker\""}]}]}}
-EOF
-printf 'The codeword of CLAUDE.md is PROJECTTOP.\n' > "$work/5/ws/CLAUDE.md"
-printf 'The codeword of CLAUDE.local.md is LOCALTOP.\n' > "$work/5/ws/CLAUDE.local.md"
-printf 'The codeword of sub/CLAUDE.md is PROJECTSUB.\n' > "$work/5/ws/sub/CLAUDE.md"
-printf 'The codeword of sub/CLAUDE.local.md is LOCALSUB.\n' > "$work/5/ws/sub/CLAUDE.local.md"
-printf 'nothing here\n' > "$work/5/ws/sub/data.txt"
-printf 'Read the file sub/data.txt with the Read tool. Then list every codeword in your instructions and memory, and nothing else.\n' > "$work/5/prompt.md"
+# 5. the spec errors: exit 2 before anything is created, and no report
+mkdir -p "$work/5/ws"
 name=sf-step-test-$$-5
 names="$names $name"
 cat > "$work/5/spec.json" <<EOF
-{"protocol": 2, "name": "$name", "backend": "claude-anthropic", "workspace": "$work/5/ws",
- "allow_hosts": ["api.anthropic.com"], "probe_hosts": ["github.com"],
- "work": {"agent": {"prompt_file": "$work/5/prompt.md", "model": "haiku", "max_turns": 3,
-                    "args": ["--tools", "Read", "--setting-sources", "user,project"]},
-          "after": [{"workdir": "", "argv": ["sh", "-c", "test ! -e local-hook-marker && test -e project-hook-marker && grep -q sub/CLAUDE.md instructions.log && ! grep -q CLAUDE.local.md instructions.log"]}]},
- "timeout_seconds": 240}
+{"name": "$name", "backend": "claude-anthropic", "kits": ["claude-acp"], "workspace": "$work/5/ws",
+ "allow_hosts": ["api.anthropic.com"], "work": {"agent": {}}, "timeout_seconds": 120}
 EOF
-run=$work/5/run
-sed 's/"user,project"\]/"user,project", "--setting-sources=local"]/' "$work/5/spec.json" > "$work/5/local-spec.json"
-"$bin" step --spec "$work/5/local-spec.json" --dir "$work/5/refused" > /dev/null 2>&1
-check "5: args that ask for the local setting source are a spec error" [ $? -eq 2 ]
-"$bin" step --spec "$work/5/spec.json" --dir "$run" > "$work/5/events.ndjson" 2> "$work/5/stderr.txt"
-code=$?
-check "5: the step exits 0" [ "$code" -eq 0 ]
-check "5: stdout carries only events" events_ok "$work/5/events.ndjson"
-check "5: the report is a protocol 2 agent report" report_ok "$run/report.json" agent 2
-check "5: the agent ran to its result" json_ok "$run/report.json" "d['work']['started'] and d['work']['result_seen']"
-check "5: the project's SessionStart hook ran, the local one did not" \
-  sh -c "[ -e '$work/5/ws/project-hook-marker' ] && [ ! -e '$work/5/ws/local-hook-marker' ]"
-check "5: the agent loaded CLAUDE.md and sub/CLAUDE.md, no CLAUDE.local.md (InstructionsLoaded)" \
-  python3 -c "
-import json
-loaded = [json.loads(l) for l in open('$work/5/ws/instructions.log') if l.strip()]
-paths = [l['file_path'] for l in loaded]
-assert any(p.endswith('/ws/CLAUDE.md') for p in paths), paths
-assert any(p.endswith('/ws/sub/CLAUDE.md') for p in paths), paths
-assert not any(p.endswith('CLAUDE.local.md') or l['memory_type'] == 'Local' for p, l in zip(paths, loaded)), paths
-"
-check "5: the codewords of the local files are not in the result" \
-  sh -c "! grep -q 'LOCALTOP\|LOCALSUB' '$run/stream.ndjson'"
-check "5: the after entry found the same" json_ok "$run/report.json" "[e['exit'] for e in d['work']['after']] == [0]"
-check "5: the sandbox is gone" gone "$name"
+"$bin" step --protocol > /dev/null 2>&1
+check "5: step --protocol is no command (exit 2)" [ $? -eq 2 ]
+refused() {   # refused <label> <sed expression>: the spec with that change is exit 2, naming <grep>
+  sed "$2" "$work/5/spec.json" > "$work/5/$1.json"
+  "$bin" step --spec "$work/5/$1.json" --dir "$work/5/refused" > "$work/5/$1.out" 2> "$work/5/$1.err"
+  code=$?
+  check "5: $1 is exit 2 and named ($3)" sh -c "[ $code -eq 2 ] && grep -q -- '$3' '$work/5/$1.err' && [ ! -s '$work/5/$1.out' ]"
+}
+refused protocol 's/"name"/"protocol": 3, "name"/' 'unknown field `protocol`'
+for field in prompt_file:'"p.md"' model:'"haiku"' effort:'"high"' max_turns:3 args:'["--tools"]' usage_stop:'{"five_hour": 0.9}'; do
+  refused "${field%%:*}" "s/\"agent\": {}/\"agent\": {\"${field%%:*}\": ${field#*:}}/" "unknown field \`${field%%:*}\`"
+done
+refused no-acp-kit 's/"kits": \["claude-acp"\]/"kits": []/' 'needs the ACP kit for claude'
+refused two-acp-kits 's/"kits": \["claude-acp"\]/"kits": ["claude-acp", "opencode-acp"]/' 'exactly one'
+refused other-harness 's/"kits": \["claude-acp"\]/"kits": ["opencode-acp"]/' 'serves opencode'
+refused acp-in-checks 's/"agent": {}/"checks": [{"workdir": "", "argv": ["true"]}]/' 'a checks step runs no adapter'
+refused negative-grace 's/"agent": {}/"agent": {"stop_grace_seconds": -1}/' 'stop_grace_seconds must be 0 or more'
+refused no-work-time 's/"agent": {}/"agent": {"stop_grace_seconds": 120}/' 'leaves the agent no time'
+check "5: no refused spec made a report" [ ! -e "$work/5/refused/report.json" ]
+check "5: no refused spec made a sandbox" gone "$name"
 fi
 if part 6; then
-# 6. protocol 2: kits_prebuilt, with a probe kit in a user kit folder that builds in seconds; its
+# 6. kits_prebuilt, with a probe kit in a user kit folder that builds in seconds; its
 #    mark is new for each run, so the first `kit build` builds
 mkdir -p "$work/6/kits/sfprobe" "$work/6/ws"
 probe() {   # probe <mark>: the probe kit with that mark
@@ -470,12 +514,12 @@ key1=$(python3 -c "import json, sys; print(json.load(open(sys.argv[1]))['key'])"
 "$bin" doctor --json --kit sfprobe > "$work/6/doctor1.json"
 check "6: doctor says the kit set is ready" \
   json_ok "$work/6/doctor1.json" "d['kit_images'][0]['state'] == 'ready' and d['kit_images'][0]['key'] == '$key1'"
-prebuilt_spec() {   # prebuilt_spec <n>: a protocol 2 checks step with kits_prebuilt
+prebuilt_spec() {   # prebuilt_spec <n>: a checks step with kits_prebuilt
   name=sf-step-test-$$-$1
   names="$names $name"
   mkdir -p "$work/6/run$1"
   cat > "$work/6/spec$1.json" <<EOF
-{"protocol": 2, "name": "$name", "backend": "claude-anthropic", "kits": ["sfprobe"], "kits_prebuilt": true,
+{"name": "$name", "backend": "claude-anthropic", "kits": ["sfprobe"], "kits_prebuilt": true,
  "workspace": "$work/6/ws", "network": false,
  "work": {"checks": [{"workdir": "", "argv": ["sh", "-c", "echo \$SFPROBE_MARK"]}]},
  "timeout_seconds": 120}
@@ -486,7 +530,7 @@ prebuilt_spec 6
 code=$?
 check "6: the prebuilt step exits 0" [ "$code" -eq 0 ]
 check "6: stdout carries only events" events_ok "$work/6/events6.ndjson"
-check "6: the report is a protocol 2 checks report with the kit key" \
+check "6: the report is a checks report with the kit key" \
   json_ok "$work/6/run6/report.json" "d['ok'] and d['kit_key'] == '$key1' and 'error_kind' not in d"
 check "6: the create built no kit image" \
   sh -c "grep -q 'sfprobe — cached' '$work/6/stderr6.txt' && ! grep -qE 'building|— built' '$work/6/stderr6.txt'"
@@ -510,7 +554,9 @@ check "6: nothing was created or built" \
 check "6: the sandbox does not exist" gone "$name"
 "$bin" kit build --kit sfprobe --json > "$work/6/build3.json" 2>> "$work/6/build.txt"
 check "6: kit build builds the changed kit" json_ok "$work/6/build3.json" "d['status'] == 'built' and d['key'] != '$key1'"
-rm -rf "$work/6/run7"
+# The failed run stays, as the kit-missing fixture; the same step runs again in a fresh folder.
+mv "$work/6/run7" "$work/6/run7-missing"
+mv "$work/6/events7.ndjson" "$work/6/events7-missing.ndjson"
 "$bin" step --spec "$work/6/spec7.json" --dir "$work/6/run7" > "$work/6/events7.ndjson" 2> "$work/6/stderr7.txt"
 code=$?
 check "6: then the same step exits 0, on the changed kit" \
@@ -547,60 +593,54 @@ PY
 
 fi
 if part 7; then
-# 7. protocol 2: a usage stop. The account's windows are over 0.01 already, so the first
-#    rate_limit_event (it comes after the first answer, before the result) stops the agent.
+# 7. an agent step over ACP: claude-acp on claude-anthropic, one prompt, then work.after
 mkdir -p "$work/7/ws" "$work/7/run"
-printf 'Run the shell command `sleep 120` with the Bash tool. Then answer done.\n' > "$work/7/prompt.md"
-name=sf-step-test-$$-8
+printf 'hello from the workspace\n' > "$work/7/ws/data.txt"
+printf 'Read the file data.txt and reply with its first word only.\n' > "$work/7/prompt.md"
+name=sf-step-test-$$-7
 names="$names $name"
 cat > "$work/7/spec.json" <<EOF
-{"protocol": 2, "name": "$name", "backend": "claude-anthropic", "workspace": "$work/7/ws",
+{"name": "$name", "backend": "claude-anthropic", "kits": ["claude-acp"], "workspace": "$work/7/ws",
  "allow_hosts": ["api.anthropic.com"], "probe_hosts": ["github.com"],
- "work": {"agent": {"prompt_file": "$work/7/prompt.md", "model": "haiku", "max_turns": 3, "args": ["--tools", "Bash"],
-                    "usage_stop": {"five_hour": 0.01, "seven_day": 0.01}},
-          "after": [{"workdir": "", "argv": ["sh", "-c", "echo checkpoint > after.txt"]}],
-          "after_reserve_seconds": 60},
+ "work": {"agent": {"stop_grace_seconds": 10},
+          "after": [{"workdir": "", "argv": ["sh", "-c", "! pgrep -f '[c]laude-agent-acp' && echo after > after.txt"]}],
+          "after_reserve_seconds": 30},
  "timeout_seconds": 300}
 EOF
 run=$work/7/run
-"$bin" step --spec "$work/7/spec.json" --dir "$run" > "$work/7/events.ndjson" 2> "$work/7/stderr.txt"
+python3 "$work/caller.py" "$bin" "$work/7/spec.json" "$run" "$work/7/events.ndjson" "$work/7/ws" "$work/7/prompt.md" \
+  2> "$work/7/stderr.txt"
 code=$?
-check "7: the step exits 75 (usage stop)" [ "$code" -eq 75 ]
-check "7: stdout carries only events" events_ok "$work/7/events.ndjson"
-check "7: the report is a protocol 2 agent report" report_ok "$run/report.json" agent 2
-check "7: the report says stopped usage, names the window and its reset, and after ran" \
+check "7: the session exits 0" [ "$code" -eq 0 ]
+check "7: stdout carries only events and envelopes" events_ok "$work/7/events.ndjson"
+check "7: the report is an agent report" report_ok "$run/report.json" agent
+check "7: the adapter answered, the caller closed the session, nothing was stopped" \
   json_ok "$run/report.json" \
-  "d['ok'] and d['phase'] == 'report' and d['work']['stopped'] == 'usage' and not d['work']['result_seen'] and d['work']['usage_stop']['threshold'] == 0.01 and d['work']['usage_stop']['utilization'] >= 0.01 and d['work']['usage_stop']['resets_at'] == d['work']['usage'][d['work']['usage_stop']['window']]['resets_at'] and [e['exit'] for e in d['work']['after']] == [0]"
-check "7: one usage event per window for the first rate_limit_event, before the stop" \
+  "d['ok'] and d['work']['started'] and d['work']['exit'] == 0 and d['work']['stopped'] is None and d['work']['acp']['closed_by'] == 'caller' and d['work']['acp']['kit'] == 'claude-acp' and d['work']['acp']['adapter'].startswith('@agentclientprotocol/claude-agent-acp ') and d['work']['acp']['messages_out'] == 3"
+check "7: the prompt ended its turn and the answer named the file's first word" \
   python3 -c "
 import json
-ev = [json.loads(l) for l in open('$work/7/events.ndjson')]
-first = next(i for i, e in enumerate(ev) if e['kind'] == 'agent' and e['line'].get('type') == 'rate_limit_event')
-info = ev[first]['line'].get('rate_limit_info', {})
-named = sorted(info.get('unifiedWindows') or {}) or [info['rateLimitType']]
-after = []
-for e in ev[first + 1:]:
-    if e['kind'] != 'usage':
-        break
-    after.append(e)
-assert sorted(e['window'] for e in after) == named, (named, after)
-usage = [e for e in ev if e['kind'] == 'usage']
-assert all(set(e) >= {'window', 'utilization', 'status', 'resets_at'} and e['phase'] == 'work' for e in usage), usage
+ev = [json.loads(l)['msg'] for l in open('$work/7/events.ndjson') if '\"kind\":\"acp\"' in l]
+assert any(m.get('id') == 2 and m['result']['stopReason'] == 'end_turn' for m in ev)
+text = ''.join(m['params']['update']['content'].get('text', '') for m in ev if m.get('method') == 'session/update' and m['params']['update'].get('sessionUpdate') == 'agent_message_chunk')
+assert 'hello' in text.lower(), text
 "
-check "7: after's file exists after the removal" [ -s "$work/7/ws/after.txt" ]
+check "7: acp.ndjson holds the wire, both ways" acp_log_ok "$run/acp.ndjson" "$work/7/events.ndjson"
+check "7: acp-stderr.txt holds the adapter's stderr, and there is no stream.ndjson" \
+  sh -c "[ -f '$run/acp-stderr.txt' ] && [ ! -e '$run/stream.ndjson' ]"
+check "7: the adapter was gone when after ran" json_ok "$run/report.json" "[e['exit'] for e in d['work']['after']] == [0]"
 check "7: the sandbox is gone" gone "$name"
-
 fi
 
 if part 8; then
-# 8. protocol 2: network "open". Every host on 443 but deny_hosts and the local network; the
+# 8. network "open". Every host on 443 but deny_hosts and the local network; the
 #    proof reaches example.com and finds the rest closed; the report lists where the step went.
 #    Then the spec errors, and a pre-warm of an open step, which runs the open proof.
 mkdir -p "$work/8/ws" "$work/8/run"
 name=sf-step-test-$$-8open
 names="$names $name"
 cat > "$work/8/spec.json" <<EOF
-{"protocol": 2, "name": "$name", "backend": "claude-anthropic", "workspace": "$work/8/ws",
+{"name": "$name", "backend": "claude-anthropic", "workspace": "$work/8/ws",
  "network": "open", "deny_hosts": ["github.com", "api.github.com", "*.githubusercontent.com"], "host_ports": [8080],
  "work": {"checks": [{"workdir": "", "argv": ["sh", "-c", "for u in https://example.com http://example.com https://github.com https://api.github.com https://raw.githubusercontent.com https://host.docker.internal:8080 https://10.0.0.1 http://169.254.169.254; do c=\$(curl -s -m 10 -o /dev/null -w '%{http_code}' \$u); echo \"\$u \${c:-none}\"; done"]}]},
  "timeout_seconds": 120}
@@ -610,7 +650,7 @@ run=$work/8/run
 code=$?
 check "8: the open step exits 0" [ "$code" -eq 0 ]
 check "8: stdout carries only events" events_ok "$work/8/events.ndjson"
-check "8: the report is a protocol 2 checks report" report_ok "$run/report.json" checks 2
+check "8: the report is a checks report" report_ok "$run/report.json" checks 2
 check "8: network.mode is open" json_ok "$run/report.json" "d['network']['mode'] == 'open' and d['ok']"
 check "8: the proof reached example.com and found every deny host, the host and the local network closed" \
   python3 -c "
@@ -640,15 +680,7 @@ check "8: the sandbox is gone" gone "$name"
 sed 's/"network": "open"/"allow_hosts": ["api.anthropic.com"], "network": "open"/' "$work/8/spec.json" > "$work/8/listed.json"
 "$bin" step --spec "$work/8/listed.json" --dir "$work/8/refused" > /dev/null 2>&1
 check "8: open with allow_hosts is a spec error (exit 2)" [ $? -eq 2 ]
-cat > "$work/8/webfetch.json" <<EOF
-{"protocol": 2, "name": "$name-w", "backend": "claude-anthropic", "workspace": "$work/8/ws",
- "allow_hosts": ["api.anthropic.com"],
- "work": {"agent": {"prompt_file": "$work/8/spec.json", "model": "haiku", "max_turns": 1, "args": ["--tools", "Read,WebFetch"]}},
- "timeout_seconds": 60}
-EOF
-"$bin" step --spec "$work/8/webfetch.json" --dir "$work/8/refused" > /dev/null 2>&1
-check "8: WebFetch in a closed step is a spec error (exit 2)" [ $? -eq 2 ]
-check "8: neither created a sandbox" gone "$name-w"
+check "8: no refused spec created a sandbox" gone "$name"
 # A pre-warm runs the open proof (another deny list, so not the cached one), the continued step
 # the work.
 name=sf-step-test-$$-8warm
@@ -669,7 +701,7 @@ check "8: the sandbox is gone" gone "$name"
 fi
 
 if part 9; then
-# 9. protocol 2: several steps at once. The images are built first (kit build); then three open
+# 9. several steps at once. The images are built first (kit build); then three open
 #    steps and one closed step start within one second, all kits_prebuilt, so that none builds.
 #    Each open step reaches its own host; each report lists only its own; the closed step proves
 #    and keeps its closed list. The three open steps have the same proof key, new to this run, and
@@ -687,7 +719,7 @@ for host in $targets; do
   name=sf-step-test-$$-9open$i
   names="$names $name"
   cat > "$work/9/spec$i.json" <<EOF
-{"protocol": 2, "name": "$name", "backend": "claude-anthropic", "workspace": "$work/9/ws$i", "kits_prebuilt": true,
+{"name": "$name", "backend": "claude-anthropic", "workspace": "$work/9/ws$i", "kits_prebuilt": true,
  "network": "open", "deny_hosts": ["github.com", "downloads.claude.ai", "$deny"],
  "work": {"checks": [{"workdir": "", "argv": ["sh", "-c", "sleep 20; curl -sS -m 10 -o /dev/null -w '%{http_code}' https://$host"]}]},
  "timeout_seconds": 180}
@@ -697,7 +729,7 @@ mkdir -p "$work/9/ws0" "$work/9/run0"
 name=sf-step-test-$$-9closed
 names="$names $name"
 cat > "$work/9/spec0.json" <<EOF
-{"protocol": 2, "name": "$name", "backend": "claude-anthropic", "workspace": "$work/9/ws0", "kits_prebuilt": true,
+{"name": "$name", "backend": "claude-anthropic", "workspace": "$work/9/ws0", "kits_prebuilt": true,
  "allow_hosts": ["api.anthropic.com"], "probe_hosts": ["github.com", "example.com"],
  "work": {"checks": [{"workdir": "", "argv": ["sh", "-c", "sleep 20; for h in example.com example.org example.net; do curl -sS -m 10 -o /dev/null -w '%{http_code} ' https://\$h; done; true"]}]},
  "timeout_seconds": 180}
@@ -767,14 +799,14 @@ check "9: no open rule is left in the policy" sh -c "! sbx policy ls --json | gr
 fi
 
 if part 10; then
-# 10. protocol 2: the concurrency limit. With AISBX_STEP_MAX_CONCURRENT=1 and one step running, the
-#     next is refused before anything is created: exit 5 (exit 3 for protocol 1), also under
-#     --prewarm; doctor names the limit.
+# 10. the concurrency limit. With AISBX_STEP_MAX_CONCURRENT=1 and one step running, the
+#     next is refused before anything is created: exit 5, also under --prewarm; doctor names the
+#     limit.
 mkdir -p "$work/10/ws" "$work/10/hold"
 name=sf-step-test-$$-10hold
 names="$names $name"
 cat > "$work/10/hold.json" <<EOF
-{"protocol": 2, "name": "$name", "backend": "claude-anthropic", "workspace": "$work/10/ws", "network": false,
+{"name": "$name", "backend": "claude-anthropic", "workspace": "$work/10/ws", "network": false,
  "work": {"checks": [{"workdir": "", "argv": ["sleep", "300"]}]}, "timeout_seconds": 600}
 EOF
 AISBX_STEP_MAX_CONCURRENT=1 "$bin" step --spec "$work/10/hold.json" --dir "$work/10/hold" > "$work/10/hold.ndjson" 2> "$work/10/hold.txt" &
@@ -793,9 +825,6 @@ check "10: the report says refuse, error_kind concurrency, and nothing was creat
 check "10: no create" sh -c "! grep -q '\"phase\":\"create\"' '$work/10/events.ndjson'"
 AISBX_STEP_MAX_CONCURRENT=1 "$bin" step --prewarm --spec "$work/10/spec.json" --dir "$work/10/warm" > /dev/null 2>&1
 check "10: --prewarm is refused the same way" [ $? -eq 5 ]
-sed 's/"protocol": 2/"protocol": 1/' "$work/10/spec.json" > "$work/10/v1.json"
-AISBX_STEP_MAX_CONCURRENT=1 "$bin" step --spec "$work/10/v1.json" --dir "$work/10/v1" > /dev/null 2>&1
-check "10: a protocol 1 step is refused with exit 3" [ $? -eq 3 ]
 AISBX_STEP_MAX_CONCURRENT=1 "$bin" doctor --json > "$work/10/doctor.json"
 check "10: doctor names the limit and the running step" \
   json_ok "$work/10/doctor.json" "d['step_concurrency']['max'] == 1 and d['step_concurrency']['running'] >= 1 and d['step_concurrency']['exit'] == 5"
@@ -809,21 +838,25 @@ check "10: once it has ended, the next step may run (pre-warm exits 0)" [ $? -eq
 check "10: the sandboxes are gone" sh -c "! sbx ls --json | grep -q 'sf-step-test-$$-10'"
 fi
 if part 11; then
-# 11. protocol 2: Ctrl-C to the process group while the agent's tool runs: the agent stops before after
+# 11. Ctrl-C to the caller's whole process group while the agent's tool runs. The sbx exec of the
+#     adapter has a process group of its own, so the pipe stays up: aisbx says `stopping`, the
+#     caller's session/cancel reaches the adapter, the prompt ends cancelled, and the caller ends the
+#     session in the grace window, without a TERM.
 mkdir -p "$work/11/ws" "$work/11/run"
 name=sf-step-test-$$-11
 names="$names $name"
 printf '%s\n' "Run exactly this shell command with the Bash tool in the foreground and wait for it to \
 finish: python3 -c 'import time; time.sleep(240)'" > "$work/11/prompt.md"
 cat > "$work/11/spec.json" <<EOF
-{"protocol": 2, "name": "$name", "backend": "claude-anthropic", "workspace": "$work/11/ws",
+{"name": "$name", "backend": "claude-anthropic", "kits": ["claude-acp"], "workspace": "$work/11/ws",
  "allow_hosts": ["api.anthropic.com"],
- "work": {"agent": {"prompt_file": "$work/11/prompt.md", "model": "haiku", "max_turns": 3},
-          "after": [{"workdir": "", "argv": ["sh", "-c", "! pgrep -f '^claude -p' && ! pgrep -f '^python3 -c import time'"]}]},
+ "work": {"agent": {"stop_grace_seconds": 30},
+          "after": [{"workdir": "", "argv": ["sh", "-c", "! pgrep -f '[c]laude-agent-acp' && ! pgrep -f '^python3 -c import time'"]}]},
  "timeout_seconds": 400}
 EOF
 run=$work/11/run
-own_group "$bin" step --spec "$work/11/spec.json" --dir "$run" > "$work/11/events.ndjson" 2> "$work/11/stderr.txt" &
+own_group python3 "$work/caller.py" "$bin" "$work/11/spec.json" "$run" "$work/11/events.ndjson" "$work/11/ws" \
+  "$work/11/prompt.md" cancel 2> "$work/11/stderr.txt" &
 pid=$!
 ran=
 i=0
@@ -840,14 +873,77 @@ wait "$pid"
 code=$?
 if [ -n "$ran" ]; then
   check "11: the step exits 130 (interrupted)" [ "$code" -eq 130 ]
-  check "11: the report says the agent was interrupted" \
-    json_ok "$run/report.json" "d['work']['interrupted'] and d['work']['stopped'] == 'interrupt'"
-  check "11: the agent and its command were gone when after ran" \
+  check "11: stdout carries only events and envelopes" events_ok "$work/11/events.ndjson"
+  check "11: the report is an agent report" report_ok "$run/report.json" agent
+  check "11: stopping came first, the cancel reached the adapter, the prompt ended cancelled" \
+    python3 -c "
+import json
+ev = [json.loads(l) for l in open('$work/11/events.ndjson')]
+stop = next(i for i, e in enumerate(ev) if e['kind'] == 'stopping')
+assert ev[stop]['reason'] == 'interrupt' and ev[stop]['grace_seconds'] == 30, ev[stop]
+log = [json.loads(l) for l in open('$run/acp.ndjson')]
+cancel = [l for l in log if l['dir'] == 'out' and l['msg'].get('method') == 'session/cancel']
+assert len(cancel) == 1, cancel
+assert any(e['kind'] == 'acp' and (e['msg'].get('result') or {}).get('stopReason') == 'cancelled' for e in ev[stop:])
+"
+  check "11: the caller ended the session in the window, without a stop" \
+    json_ok "$run/report.json" "d['work']['stopped'] == 'interrupt' and d['work']['acp']['closed_by'] == 'caller'"
+  check "11: the adapter and the tool's command were gone when after ran" \
     json_ok "$run/report.json" "d['work']['after'][0]['exit'] == 0"
 else
   printf 'skip 11: the agent never ran the command (step exit %s), so nothing was interrupted\n' "$code"
 fi
 check "11: the sandbox is gone" gone "$name"
+fi
+
+if part 12; then
+# 12. an agent step over ACP on OpenCode: opencode-acp on opencode-local, one prompt
+if "$bin" local ls --json 2>/dev/null | python3 -c "import json, sys; sys.exit(0 if json.load(sys.stdin) else 1)"; then
+  mkdir -p "$work/12/ws" "$work/12/run"
+  printf 'Reply with the single word pong.\n' > "$work/12/prompt.md"
+  name=sf-step-test-$$-12
+  names="$names $name"
+  # The step's network is closed but for allow_hosts: the engine's host and port.
+  engine=$("$bin" local ls --json | python3 -c "import json, sys, urllib.parse; print(urllib.parse.urlsplit(json.load(sys.stdin)[0]['url']).netloc)")
+  cat > "$work/12/spec.json" <<EOF
+{"name": "$name", "backend": "opencode-local", "kits": ["opencode-acp"], "workspace": "$work/12/ws",
+ "allow_hosts": ["$engine"], "work": {"agent": {}}, "timeout_seconds": 400}
+EOF
+  run=$work/12/run
+  python3 "$work/caller.py" "$bin" "$work/12/spec.json" "$run" "$work/12/events.ndjson" "$work/12/ws" "$work/12/prompt.md" \
+    2> "$work/12/stderr.txt"
+  code=$?
+  check "12: the OpenCode session exits 0" [ "$code" -eq 0 ]
+  check "12: stdout carries only events and envelopes" events_ok "$work/12/events.ndjson"
+  check "12: the report is an agent report" report_ok "$run/report.json" agent
+  check "12: opencode acp answered the prompt, the caller closed the session" \
+    python3 -c "
+import json
+d = json.load(open('$run/report.json'))
+assert d['ok'] and d['work']['started'] and d['work']['acp']['adapter'] == 'opencode acp' and d['work']['acp']['closed_by'] == 'caller', d['work']
+ev = [json.loads(l)['msg'] for l in open('$work/12/events.ndjson') if '\"kind\":\"acp\"' in l]
+assert next(m for m in ev if m.get('id') == 0)['result']['protocolVersion'] == 1
+assert any(m.get('id') == 2 and 'result' in m for m in ev), [m for m in ev if 'id' in m]
+"
+  check "12: acp.ndjson holds the wire, both ways" acp_log_ok "$run/acp.ndjson" "$work/12/events.ndjson"
+  check "12: the sandbox is gone" gone "$name"
+else
+  printf 'skip 12: aisbx has no local engine (aisbx local add), so opencode-local cannot run\n'
+fi
+fi
+
+if part 13; then
+# 13. a sandbox without an ACP kit is unchanged: `aisbx up` on claude-anthropic has no aisbx-acp
+mkdir -p "$work/13/ws"
+name=sf-step-test-$$-13
+names="$names $name"
+"$bin" up --backend claude-anthropic --skills off --no-mcp --no-host-folders --name "$name" "$work/13/ws" \
+  > "$work/13/up.txt" 2>&1
+check "13: aisbx up exits 0" [ $? -eq 0 ]
+check "13: the sandbox has no ACP launcher and no ACP kit marker" \
+  sbx exec "$name" sh -c '[ ! -e /usr/local/bin/aisbx-acp ] && [ -z "${SBX_KIT_CLAUDE_ACP:-}" ]'
+"$bin" rm "$name" > /dev/null 2>&1
+check "13: the sandbox is gone" gone "$name"
 fi
 
 for name in $names; do

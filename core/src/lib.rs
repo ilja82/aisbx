@@ -36,6 +36,7 @@ pub mod startdir;
 pub mod state;
 pub mod stats;
 pub mod step;
+pub mod step_relay;
 pub mod store_skills;
 pub mod terminal;
 #[cfg(any(test, feature = "test-support"))]

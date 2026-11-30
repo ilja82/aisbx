@@ -44,6 +44,9 @@ pub struct Kit {
     /// The harnesses ([`Backend::harness`]) a mixin works with: the lines of its
     /// [`HARNESSES_FILE`]. Empty means every harness.
     pub harnesses: Vec<String>,
+    /// An ACP kit's adapter, the first line of its [`ACP_FILE`]: the kit gives `aisbx step` the
+    /// launcher [`crate::step::ACP_LAUNCHER`]. `None` for every other kit.
+    pub acp: Option<String>,
     /// The features the descriptor's `requires:` names, without versions ([`feature_name`]).
     pub requires: Vec<String>,
     /// The features the descriptor's `provides:` names, without versions ([`feature_name`]).
@@ -101,6 +104,11 @@ pub const CHANGES_FILE: &str = "changes.txt";
 /// ([`Backend::harness`]: `claude`, `opencode`, …); blank lines and `#` lines are skipped. Without
 /// the file the kit works with every harness. It describes the kit and is not part of its hash.
 pub const HARNESSES_FILE: &str = "harnesses.txt";
+
+/// The file that marks an ACP kit, beside its descriptor: one line, the adapter's name and pinned
+/// version (`@agentclientprotocol/claude-agent-acp 0.113.0`). `aisbx step` copies it to the report
+/// and reads nothing else from it. It describes the kit and is not part of its hash.
+pub const ACP_FILE: &str = "acp.txt";
 
 /// The changes a kit folder lists in its [`CHANGES_FILE`], newest first; none without one.
 pub fn read_changes(dir: &Path) -> Vec<String> {
@@ -913,8 +921,8 @@ impl Catalog {
 }
 
 /// Addons that need an explicit `aisbx up --mount` and do nothing useful, or harm, in a sandbox
-/// the dashboard creates.
-pub const HEADLESS_ONLY: [&str; 1] = ["pkg-cache"];
+/// the dashboard creates, and the ACP kits, which only `aisbx step` runs.
+pub const HEADLESS_ONLY: [&str; 3] = ["claude-acp", "opencode-acp", "pkg-cache"];
 
 /// The addon that links the host's skills into the sandbox before every session aisbx starts
 /// ([`crate::skill_source::SkillSource::HostFolder`]). Deprecated: `compat::host_skills_warning`.
@@ -989,6 +997,7 @@ impl Kit {
             is_workload: doc["kind"].as_str() == Some("workload"),
             changes: read_changes(dir),
             harnesses: read_lines(dir, HARNESSES_FILE),
+            acp: read_lines(dir, ACP_FILE).into_iter().next(),
             volumes: caps.iter().any(|c| c.kind == "volume@1"),
             skills: caps.iter().any(|c| c.kind == "agent-skills@1"),
             skill_dirs: store_link_dirs(&caps),
@@ -1151,25 +1160,6 @@ pub fn runtime_allows(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The agent flag that caps a headless run's turns, for an sbx agent name: Claude Code's
-/// `--max-turns`. The other agents have none; the step timeout bounds them.
-pub fn max_turns_args(agent: &str, turns: u32) -> Vec<String> {
-    match cli(agent) {
-        Some(Cli::Claude) => vec!["--max-turns".into(), turns.to_string()],
-        _ => Vec::new(),
-    }
-}
-
-/// The agent flags that keep a headless run from loading the workspace's local settings and
-/// memory files (`.claude/settings.local.json`, `CLAUDE.local.md`), for an sbx agent name:
-/// Claude Code's `--setting-sources user,project`. The other agents have no such flag.
-pub fn no_local_settings_args(agent: &str) -> Vec<String> {
-    match cli(agent) {
-        Some(Cli::Claude) => vec!["--setting-sources".into(), "user,project".into()],
-        _ => Vec::new(),
-    }
-}
-
 /// Why `sbx kit add` would not apply this kit to a live v3 sandbox, or `None` when it can be
 /// added.
 fn kit_add_blocker(caps: &[Capability]) -> Option<&'static str> {
@@ -1208,15 +1198,15 @@ fn kit_add_blocker(caps: &[Capability]) -> Option<&'static str> {
 
 /// Stable content hash of a directory tree: sorted `relpath\0sha256(content)` pairs, hashed,
 /// where the content of a descriptor, a Dockerfile or a shell script is [`without_comments`]. A
-/// Finder `.DS_Store`, the [`CHANGES_FILE`] and the [`HARNESSES_FILE`] are left out, so none
-/// marks the kit's sandboxes as drifted.
+/// Finder `.DS_Store`, the [`CHANGES_FILE`], the [`HARNESSES_FILE`] and the [`ACP_FILE`] are left
+/// out, so none marks the kit's sandboxes as drifted.
 fn hash_dir(dir: &Path) -> Result<String> {
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     collect(dir, dir, &mut files)?;
     files.sort();
     let mut h = Sha256::new();
     for (rel, path) in files {
-        if rel == CHANGES_FILE || rel == HARNESSES_FILE {
+        if rel == CHANGES_FILE || rel == HARNESSES_FILE || rel == ACP_FILE {
             continue;
         }
         h.update(rel.as_bytes());
@@ -2458,6 +2448,21 @@ mod tests {
             .collect();
         addable.sort_unstable();
         assert_eq!(addable, vec!["jdk25", "rtk", "statusline", "swiftlint"]);
+        // …and the headless-only ones are neither: the dashboard never offers them, so they are
+        // never added to a live sandbox. The ACP kits are for `aisbx step` alone.
+        let mut headless: Vec<&str> = catalog
+            .headless
+            .iter()
+            .map(|a| a.kit.name.as_str())
+            .collect();
+        headless.sort_unstable();
+        assert_eq!(headless, HEADLESS_ONLY);
+        let acp: Vec<&str> = catalog
+            .all_addons()
+            .filter(|a| a.kit.acp.is_some())
+            .map(|a| a.kit.name.as_str())
+            .collect();
+        assert_eq!(acp, ["claude-acp", "opencode-acp"]);
     }
 
     #[test]
@@ -2469,7 +2474,7 @@ mod tests {
             .find(|a| a.kit.name == "headroom")
             .expect("offered on the form and in the kits editor");
         assert!(catalog.headless.iter().all(|a| a.kit.name != "headroom"));
-        assert_eq!(HEADLESS_ONLY, ["pkg-cache"]);
+        assert_eq!(HEADLESS_ONLY, ["claude-acp", "opencode-acp", "pkg-cache"]);
         assert_eq!(addon.create_time_reason(), Some("network rules"));
         let recipe = dockerfile("headroom");
         for want in [
@@ -2744,7 +2749,7 @@ mod tests {
     #[test]
     fn the_host_package_cache_kits_are_create_time_dashboard_addons() {
         let Ok(catalog) = Catalog::load() else { return };
-        assert_eq!(HEADLESS_ONLY, ["pkg-cache"]);
+        assert_eq!(HEADLESS_ONLY, ["claude-acp", "opencode-acp", "pkg-cache"]);
         for (name, reason) in [
             ("host-gradle", "extra workspaces"),
             ("host-gradle-properties", "extra workspaces"),

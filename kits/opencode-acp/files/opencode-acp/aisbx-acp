@@ -1,0 +1,6 @@
+#!/bin/sh
+# aisbx-acp of the opencode-acp kit: what `aisbx step` runs, with no arguments, to speak ACP on
+# stdin and stdout. The workload's OpenCode: the one on PATH, or the one in the npm prefix the
+# OpenCode kits install it to.
+oc=$(command -v opencode 2>/dev/null) || oc="${NPM_CONFIG_PREFIX:-/usr/local/share/npm-global}/bin/opencode"
+exec "$oc" acp

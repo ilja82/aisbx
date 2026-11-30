@@ -293,6 +293,7 @@ Pick addons in the create wizard or with `e`. [Stackable kits](docs/addons.md) d
 | `headroom`                   | the [headroom](docs/addons.md#headroom-context-compression-proxy-unmeasured) compression proxy (an experiment, not measured) |
 | `statusline`                 | a Claude Code [status line](docs/addons.md#status-line-inside-the-sandbox) with the sandbox name, kits and usage |
 | `pkg-cache`                  | [prepared package caches](docs/addons.md#prepared-package-caches-npm-pip-uv--headless), headless only |
+| `claude-acp`, `opencode-acp` | the [ACP adapter](docs/addons.md#acp-adapters-claude-acp-opencode-acp--aisbx-step-only) of `aisbx step`'s agent steps, for Claude Code and OpenCode; step only |
 
 aisbx ships only addons that are useful in many projects. Keep a kit for one project in your own folder:
 [Your own kits](docs/kits.md#your-own-kits) appear beside these.

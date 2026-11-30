@@ -1,7 +1,6 @@
-{"protocol": 2, "name": "sf-step-before-failed", "backend": "claude-anthropic", "workspace": "/private/tmp/sf-step-ws",
- "allow_hosts": ["api.anthropic.com"], "probe_hosts": ["github.com", "example.com"], "network": false,
- "work": {"before": [{"workdir": "", "argv": ["sh", "-c", "echo restoring; exit 5"]},
-                     {"workdir": "", "argv": ["true"]}],
-          "checks": [{"workdir": "", "argv": ["true"]}],
-          "after": [{"workdir": "", "argv": ["true"]}]},
+{"name": "sf-step-4", "backend": "claude-anthropic", "workspace": "/private/tmp/sf-step/4/ws", "network": false,
+ "work": {"before": [{"workdir": "", "argv": ["sh", "-c", "echo ran > before.txt; exit 5"]},
+                     {"workdir": "", "argv": ["sh", "-c", "echo never > never.txt"]}],
+          "checks": [{"workdir": "", "argv": ["sh", "-c", "echo never > checks.txt"]}],
+          "after": [{"workdir": "", "argv": ["sh", "-c", "echo never > after.txt"]}]},
  "timeout_seconds": 120}

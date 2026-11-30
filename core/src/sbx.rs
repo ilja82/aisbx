@@ -1644,6 +1644,31 @@ pub fn headless_exec_argv(
     argv
 }
 
+/// The `sh` [`interactive_exec_argv`] runs in, inside the sandbox: make the run folder, record the
+/// PID (which `exec` keeps for the command) for [`headless_kill_argv`], and become the command.
+const INTERACTIVE_WRAPPER: &str = r#"d=$1; shift
+umask 077 && mkdir -p "$d" && echo $$ > "$d/pid" || exit 125
+exec "$@""#;
+
+/// Launch a command that talks over its stdin and stdout (`aisbx step`'s ACP adapter) with `-i`,
+/// so that the stdin reaches it, through [`INTERACTIVE_WRAPPER`]: the PID file, the started check
+/// and the stop work as for [`headless_exec_argv`].
+pub fn interactive_exec_argv(name: &str, run_dir: &str, command: &[String]) -> Vec<String> {
+    let mut argv = vec![
+        "sbx".to_string(),
+        "exec".into(),
+        "-i".into(),
+        name.to_string(),
+        "sh".into(),
+        "-c".into(),
+        INTERACTIVE_WRAPPER.into(),
+        "sh".into(),
+        run_dir.into(),
+    ];
+    argv.extend(command.iter().cloned());
+    argv
+}
+
 /// Did the agent start? The wrapper writes its PID before anything else, so a run whose
 /// `sbx exec` failed before reaching the sandbox leaves no PID file behind.
 pub fn headless_started_argv(name: &str, run_dir: &str) -> Vec<String> {
@@ -1658,19 +1683,29 @@ pub fn headless_started_argv(name: &str, run_dir: &str) -> Vec<String> {
 }
 
 /// The script [`headless_kill_argv`] runs: collect the agent's whole process tree *first* — leaves
-/// before parents — then TERM all of it, give the agent ten seconds, and KILL what is left of the
-/// same list. Collect first: a child is reparented the moment its parent dies. Always exits 0.
+/// before parents — then TERM all of it, give the agent ten seconds (or `$2`), and KILL what is
+/// left of the same list. Collect first: a child is reparented the moment its parent dies. Always
+/// exits 0.
 pub const HEADLESS_KILL: &str = r#"p=$(cat "$1/pid" 2>/dev/null) || exit 0
 tree() { for c in $(pgrep -P "$1" 2>/dev/null); do tree "$c"; done; echo "$1"; }
 pids=$(tree "$p")
 kill -TERM $pids 2>/dev/null
-i=0; while kill -0 "$p" 2>/dev/null && [ "$i" -lt 10 ]; do sleep 1; i=$((i + 1)); done
+i=0; while kill -0 "$p" 2>/dev/null && [ "$i" -lt "${2:-10}" ]; do sleep 1; i=$((i + 1)); done
 kill -KILL $pids 2>/dev/null
 exit 0"#;
 
 /// Stop a headless agent and everything it started, by the PID its launch recorded.
 pub fn headless_kill_argv(name: &str, run_dir: &str) -> Vec<String> {
-    vec![
+    headless_kill_argv_within(name, run_dir, None)
+}
+
+/// [`headless_kill_argv`] with `term_seconds` for the agent to end after TERM instead of ten.
+pub fn headless_kill_argv_within(
+    name: &str,
+    run_dir: &str,
+    term_seconds: Option<u64>,
+) -> Vec<String> {
+    let mut argv = vec![
         "sbx".into(),
         "exec".into(),
         name.into(),
@@ -1679,7 +1714,9 @@ pub fn headless_kill_argv(name: &str, run_dir: &str) -> Vec<String> {
         HEADLESS_KILL.into(),
         "sh".into(),
         run_dir.into(),
-    ]
+    ];
+    argv.extend(term_seconds.map(|s| s.to_string()));
+    argv
 }
 
 pub fn headless_cleanup_argv(name: &str, run_dir: &str) -> Vec<String> {

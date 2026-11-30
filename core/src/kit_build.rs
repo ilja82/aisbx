@@ -636,17 +636,12 @@ mod tests {
     }
 
     #[test]
-    fn kits_prebuilt_is_protocol_2_and_absent_from_a_spec_that_does_not_say_it() {
+    fn kits_prebuilt_is_absent_from_a_spec_that_does_not_say_it() {
         use crate::step::Spec;
-        let spec = r#"{"protocol": 2, "name": "sf-1", "backend": "claude-anthropic", "kits": ["rtk"],
+        let spec = r#"{"name": "sf-1", "backend": "claude-anthropic", "kits": ["rtk"],
           "workspace": "/w", "work": {"checks": [{"workdir": "", "argv": ["true"]}]},
           "timeout_seconds": 60, "kits_prebuilt": true}"#;
         assert!(Spec::parse(spec).unwrap().kits_prebuilt);
-        let one = spec.replacen("\"protocol\": 2", "\"protocol\": 1", 1);
-        assert_eq!(
-            Spec::parse(&one).unwrap_err(),
-            "kits_prebuilt needs protocol 2"
-        );
         let without = spec.replacen(", \"kits_prebuilt\": true", "", 1);
         let parsed = Spec::parse(&without).unwrap();
         assert!(!parsed.kits_prebuilt);
@@ -660,7 +655,7 @@ mod tests {
     #[test]
     fn doctor_text_names_each_kit_set_and_its_state() {
         let doc = serde_json::json!({
-            "aisbx_version": "0.51.0.6", "step_protocol": 1,
+            "aisbx_version": "0.51.0.6",
             "sbx": {"version": "v0.51.0", "required": "0.51.0", "ok": true, "signed_in": true},
             "policy": {"fallback_rule": true},
             "kits": {"user_dirs": [], "found": [], "skipped": []},

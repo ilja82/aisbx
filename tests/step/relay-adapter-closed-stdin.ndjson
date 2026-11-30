@@ -1,0 +1,1 @@
+{"kind": "acp", "msg": {"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}}
