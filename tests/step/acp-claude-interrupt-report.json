@@ -1,0 +1,68 @@
+{
+  "aisbx_version": "0.54.1.2",
+  "created_at": "2026-11-30T11:03:49.238Z",
+  "error": null,
+  "exit": 130,
+  "finished_at": "2026-11-30T11:04:37.082Z",
+  "image": "sandbox-kit-assembled:6f08f432c68be378",
+  "ms": {
+    "after": 406,
+    "before": 0,
+    "create": 43143,
+    "prove": 117,
+    "remove": 449,
+    "total": 47843,
+    "work": 3692
+  },
+  "name": "sf-step-11",
+  "network": {
+    "blocked": [
+      "mcp-proxy.anthropic.com:443"
+    ],
+    "foreign": [
+      "mcp-gateway.docker.internal:80"
+    ],
+    "mode": "hosts"
+  },
+  "ok": true,
+  "phase": "report",
+  "prewarm": false,
+  "proof_cached": true,
+  "sandbox_paths": {
+    "mounts": [],
+    "workspace": "/private/tmp/sf-step/11/ws"
+  },
+  "sbx_version": "v0.54.1",
+  "work": {
+    "acp": {
+      "adapter": "@agentclientprotocol/claude-agent-acp 0.113.0",
+      "bytes_in": 54265,
+      "bytes_out": 772,
+      "closed_by": "caller",
+      "kit": "claude-acp",
+      "messages_in": 22,
+      "messages_out": 4
+    },
+    "after": [
+      {
+        "argv": [
+          "sh",
+          "-c",
+          "! pgrep -f '[c]laude-agent-acp' && ! pgrep -f '^python3 -c import time'"
+        ],
+        "exit": 0,
+        "index": 0,
+        "ms": 405,
+        "stderr_bytes": 0,
+        "stdout_bytes": 0,
+        "timed_out": false,
+        "workdir": ""
+      }
+    ],
+    "before": [],
+    "exit": 0,
+    "kind": "agent",
+    "started": true,
+    "stopped": "interrupt"
+  }
+}

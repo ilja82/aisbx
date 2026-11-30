@@ -3,21 +3,21 @@
   "images": [
     {
       "dir": "/private/tmp/sf-step-state/aisbx/tmpfs/claude-anthropic",
-      "image": "sbx-kit-src:claude-anthropic-af90cd7af0ea",
+      "image": "sbx-kit-src:claude-anthropic-2f3172e41d64",
       "kit": "claude-anthropic",
       "status": "cached"
     },
     {
       "dir": "/private/tmp/sf-step-kits/sfprobe",
-      "image": "sbx-kit-src:sfprobe-b0ad549edac6",
+      "image": "sbx-kit-src:sfprobe-30204c9f04e7",
       "kit": "sfprobe",
       "status": "built"
     }
   ],
-  "key": "9b566ffa0a815e81",
+  "key": "07aa51a78d5426ce",
   "kits": [
     "sfprobe"
   ],
-  "sbx_version": "v0.51.0",
+  "sbx_version": "v0.54.1",
   "status": "built"
 }

@@ -1,0 +1,10 @@
+# syntax=docker/sandbox-kit:3
+# The ACP kit for Claude Code: a headless-only v3 mixin that only `aisbx step` uses, its image
+# built from claude-acp.dockerfile. See docs/step-protocol.md, *ACP kits*.
+# No hooks, no network and no settings on purpose: the adapter downloads nothing at run time, runs
+# the workload's own Claude Code (CLAUDE_CODE_EXECUTABLE), and the session's permission mode and
+# setting sources are the caller's.
+schemaVersion: "3"
+kind: mixin
+displayName: Claude Code over ACP (claude-agent-acp)
+description: The Agent Client Protocol adapter for Claude Code (claude-agent-acp), pinned, with its own Node, running the workload's Claude Code. aisbx step starts it as /usr/local/bin/aisbx-acp; the caller is the ACP client.

@@ -1,5 +1,5 @@
 //! `aisbx step`: one unit of work in a fresh sandbox, in one process — docs/step-protocol.md is
-//! the contract (protocol [`PROTOCOL`]). The lifecycle here is fixed and security-relevant:
+//! the contract. The lifecycle here is fixed and security-relevant:
 //! refuse, create, prove, log, work, log, remove, report, in that order, the removal in every
 //! path. A caller chooses parameters through the spec file and reads NDJSON events from stdout.
 //!
@@ -7,10 +7,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,27 +19,18 @@ use sha2::{Digest, Sha256};
 
 use crate::headless::{self, Args, Fail, Outcome};
 use crate::kit_build::{self, KitSet};
-use crate::kits::{self, Catalog, HeadlessRun, OutputFormat};
-use crate::{bindings, sbx, skill_select, state};
-
-/// The step protocol `aisbx step --protocol` prints and a caller pins: every part of it is in
-/// this binary. It bumps on any incompatible change to the spec, the events or the report.
-pub const PROTOCOL: u32 = 2;
-/// The spec versions this binary runs. A protocol 1 spec runs as it always did.
-pub const SPEC_PROTOCOLS: [u32; 2] = [1, PROTOCOL];
+use crate::kits::{self, Catalog};
+use crate::{bindings, sbx, skill_select, state, step_relay};
 
 /// A `work.before` entry failed: the agent did not start.
 pub const EXIT_BEFORE: u8 = 1;
-/// `work.agent.usage_stop` stopped the agent: a usage window reached its threshold. 75 is
-/// `EX_TEMPFAIL`: the same step can run again once the window resets.
-pub const EXIT_USAGE_STOP: u8 = 75;
 
 /// Refused before anything was created: the name exists, skills are selected, no fallback rule.
 pub const EXIT_REFUSED: u8 = 3;
 /// The network proof failed; the sandbox was removed.
 pub const EXIT_PROOF: u8 = 4;
-/// Protocol 2: refused before anything was created because [`max_concurrent`] steps run already.
-/// The caller waits and starts the step again. A protocol 1 step gets [`EXIT_REFUSED`] instead.
+/// Refused before anything was created because [`max_concurrent`] steps run already. The caller
+/// waits and starts the step again.
 pub const EXIT_BUSY: u8 = 5;
 
 /// How many steps may run at once on this machine, unless `AISBX_STEP_MAX_CONCURRENT` says.
@@ -58,6 +49,8 @@ const CHECK_STDERR_LIMIT: usize = 1 << 20;
 const LOG_LIMIT: u32 = 1000;
 /// What `work.after` keeps back from `timeout_seconds` when the spec does not say.
 const AFTER_RESERVE_SECONDS: u64 = 60;
+/// The grace window of a stop when `work.agent.stop_grace_seconds` does not say.
+const STOP_GRACE_SECONDS: u64 = 10;
 
 // --- the spec --------------------------------------------------------------------------------------
 
@@ -65,7 +58,6 @@ const AFTER_RESERVE_SECONDS: u64 = 60;
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
-    pub protocol: u32,
     pub name: String,
     pub backend: String,
     #[serde(default)]
@@ -79,14 +71,14 @@ pub struct Spec {
     pub probe_hosts: Vec<String>,
     #[serde(default)]
     pub network: Network,
-    /// Protocol 2, with `network: "open"`: hosts or patterns that stay closed.
+    /// With `network: "open"`: hosts or patterns that stay closed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deny_hosts: Vec<String>,
-    /// Protocol 2, with `network: "open"`: the public `host[:port]` the proof must reach,
+    /// With `network: "open"`: the public `host[:port]` the proof must reach,
     /// [`OPEN_PROBE`] when not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_probe: Option<String>,
-    /// Protocol 2, with `network: "open"`: ports of the host the proof checks as closed, on
+    /// With `network: "open"`: ports of the host the proof checks as closed, on
     /// `host.docker.internal` and `localhost`, besides 443.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub host_ports: Vec<u16>,
@@ -96,12 +88,12 @@ pub struct Spec {
     pub memory: Option<String>,
     pub work: Work,
     pub timeout_seconds: u64,
-    /// Protocol 2: the kit images must exist (`aisbx kit build`); the step never builds one.
+    /// The kit images must exist (`aisbx kit build`); the step never builds one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kits_prebuilt: bool,
 }
 
-/// `network` of the spec: `false`, `true` or (protocol 2) `"open"`.
+/// `network` of the spec: `false`, `true` or `"open"`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Network {
     /// `false`: no host at all, also the model API.
@@ -176,45 +168,6 @@ pub const OPEN_DENIES: [&str; 12] = [
     "fc00::/7",
     "fe80::/10",
 ];
-
-/// The agent's flags after aisbx's own: the turn limit, from protocol 2 on no local settings,
-/// then the caller's `args`, which may narrow the setting sources again (the last one wins).
-fn agent_flags(protocol: u32, agent_name: &str, agent: &AgentWork) -> Vec<String> {
-    let mut flags = kits::max_turns_args(agent_name, agent.max_turns);
-    if protocol >= 2 {
-        flags.extend(kits::no_local_settings_args(agent_name));
-    }
-    flags.extend(agent.args.iter().cloned());
-    flags
-}
-
-/// The first of Claude Code's web tools (`WebFetch`, `WebSearch`) that agent args give the agent,
-/// in `--tools`, `--allowedTools` or anywhere else; a value of `--disallowedTools` takes one away
-/// and does not count.
-fn web_tool(args: &[String]) -> Option<String> {
-    let mut denying = false;
-    for arg in args {
-        let value = match arg.strip_prefix("--") {
-            Some(flag) => {
-                let (name, value) = flag.split_once('=').unwrap_or((flag, ""));
-                denying = matches!(name, "disallowedTools" | "disallowed-tools");
-                value
-            }
-            None => arg.as_str(),
-        };
-        if denying {
-            continue;
-        }
-        let tool = value
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .map(str::trim)
-            .find(|t| t.starts_with("WebFetch") || t.starts_with("WebSearch"));
-        if let Some(tool) = tool {
-            return Some(tool.to_string());
-        }
-    }
-    None
-}
 
 /// One entry of `deny_hosts` (or the `open_probe`), parsed: an optional leading wildcard label,
 /// a host name or IPv4 address, an optional port.
@@ -304,19 +257,6 @@ pub fn is_local(host: &str) -> bool {
     }
 }
 
-/// Whether agent args ask Claude Code for its `local` setting source. A later
-/// `--setting-sources` overrides an earlier one, so the caller's would win over the step's.
-fn loads_local_settings(args: &[String]) -> bool {
-    args.iter().enumerate().any(|(i, arg)| {
-        let value = match arg.strip_prefix("--setting-sources") {
-            Some("") => args.get(i + 1).map(String::as_str),
-            Some(rest) => rest.strip_prefix('='),
-            None => None,
-        };
-        value.is_some_and(|v| v.split(',').any(|s| s.trim() == "local"))
-    })
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
@@ -325,7 +265,7 @@ pub struct Mount {
     pub readonly: bool,
 }
 
-/// Exactly one of `agent` or `checks`, and (protocol 2) the fixed commands around it.
+/// Exactly one of `agent` or `checks`, and the fixed commands around it.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Work {
@@ -344,142 +284,15 @@ pub struct Work {
     pub after_reserve_seconds: Option<u64>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct AgentWork {
-    pub prompt_file: PathBuf,
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    pub max_turns: u32,
-    #[serde(default)]
-    pub args: Vec<String>,
-    /// Protocol 2: stop the agent once a usage window reaches its threshold.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage_stop: Option<UsageStop>,
-}
-
-/// `work.agent.usage_stop`: a threshold per usage window of the subscription, `0 < x <= 1`, as
-/// the agent's `rate_limit_event` lines name them. Another window name is an error.
+/// `work.agent`: an agent step. What the agent does is the caller's, over ACP; the step knows
+/// only how long a stop waits for the caller to end the session.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct UsageStop {
+pub struct AgentWork {
+    /// The grace window of a stop, [`STOP_GRACE_SECONDS`] when not given. Signed, so that a
+    /// negative value is named rather than refused as a type error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub five_hour: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seven_day: Option<f64>,
-}
-
-impl UsageStop {
-    fn thresholds(&self) -> impl Iterator<Item = (&'static str, f64)> {
-        [("five_hour", self.five_hour), ("seven_day", self.seven_day)]
-            .into_iter()
-            .filter_map(|(window, x)| x.map(|x| (window, x)))
-    }
-
-    /// The first window whose last utilization reached its threshold, with that threshold.
-    fn crossed(&self, usage: &Usage) -> Option<(&'static str, f64)> {
-        self.thresholds().find(|(window, x)| {
-            usage
-                .windows
-                .get(*window)
-                .and_then(|w| w.utilization)
-                .is_some_and(|u| u >= *x)
-        })
-    }
-}
-
-/// One usage window as the last `rate_limit_event` gave it.
-#[derive(Debug, Clone, Default, PartialEq)]
-struct UsageWindow {
-    utilization: Option<f64>,
-    status: Option<String>,
-    /// Seconds since the epoch.
-    resets_at: Option<u64>,
-}
-
-impl UsageWindow {
-    fn report(&self) -> serde_json::Value {
-        serde_json::json!({
-            "utilization": self.utilization, "status": self.status,
-            "resets_at": self.resets_at.map(|s| rfc3339_ms(s, 0)),
-        })
-    }
-}
-
-/// What the agent's `rate_limit_event` lines said about the usage windows, the last word per
-/// window. Empty for an agent that prints no such lines.
-#[derive(Debug, Default)]
-struct Usage {
-    windows: BTreeMap<String, UsageWindow>,
-    /// The window the last event named as the one that limits (`rateLimitType`).
-    limiting: Option<String>,
-}
-
-impl Usage {
-    /// Take one agent line: a `rate_limit_event` updates the windows, a `result` with HTTP 429
-    /// marks the limiting window `rejected`. Returns the windows whose utilization is new or
-    /// changed, the ones a `usage` event goes out for.
-    fn take(&mut self, line: &serde_json::Value) -> Vec<String> {
-        match line["type"].as_str() {
-            Some("rate_limit_event") => {}
-            Some("result") => {
-                if line["api_error_status"] == 429 {
-                    let window = self.limiting.clone();
-                    if let Some(w) = window.and_then(|w| self.windows.get_mut(&w)) {
-                        w.status = Some("rejected".into());
-                    }
-                }
-                return Vec::new();
-            }
-            _ => return Vec::new(),
-        }
-        let info = &line["rate_limit_info"];
-        let window = |w: &serde_json::Value| UsageWindow {
-            utilization: w["utilization"].as_f64(),
-            status: w["status"].as_str().map(str::to_string),
-            resets_at: w["resetsAt"].as_u64(),
-        };
-        let mut seen: Vec<(String, UsageWindow)> = match info["unifiedWindows"].as_object() {
-            Some(windows) => windows
-                .iter()
-                .map(|(k, w)| (k.clone(), window(w)))
-                .collect(),
-            None => Vec::new(),
-        };
-        let limiting = info["rateLimitType"].as_str().map(str::to_string);
-        // An older stream names only the limiting window, at the top.
-        if seen.is_empty() {
-            if let Some(name) = &limiting {
-                seen.push((name.clone(), window(info)));
-            }
-        }
-        if limiting.is_some() {
-            self.limiting = limiting;
-        }
-        let mut changed = Vec::new();
-        for (name, w) in seen {
-            let before = self.windows.get(&name).map(|old| old.utilization);
-            if before != Some(w.utilization) {
-                changed.push(name.clone());
-            }
-            self.windows.insert(name, w);
-        }
-        changed
-    }
-
-    /// `work.usage`: `null` when the agent printed no `rate_limit_event`.
-    fn report(&self) -> serde_json::Value {
-        match self.windows.is_empty() {
-            true => serde_json::Value::Null,
-            false => self
-                .windows
-                .iter()
-                .map(|(k, w)| (k.clone(), w.report()))
-                .collect::<serde_json::Map<_, _>>()
-                .into(),
-        }
-    }
+    pub stop_grace_seconds: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -500,25 +313,7 @@ impl Spec {
     }
 
     fn validate(&self) -> Result<(), String> {
-        if !SPEC_PROTOCOLS.contains(&self.protocol) {
-            return Err(format!(
-                "protocol {} is not one this aisbx speaks ({SPEC_PROTOCOLS:?})",
-                self.protocol
-            ));
-        }
         let work = &self.work;
-        if self.protocol < 2
-            && (!work.before.is_empty()
-                || !work.after.is_empty()
-                || work.after_reserve_seconds.is_some())
-        {
-            return Err(
-                "work.before, work.after and work.after_reserve_seconds need protocol 2".into(),
-            );
-        }
-        if self.protocol < 2 && self.kits_prebuilt {
-            return Err("kits_prebuilt needs protocol 2".into());
-        }
         if !headless::valid_sandbox_name(&self.name) {
             return Err(format!(
                 "{:?} is not an sbx name: letters, digits, '.' and '-', at most 63",
@@ -538,36 +333,11 @@ impl Spec {
             (Some(_), Some(_)) => return Err("work has both agent and checks; pick one".into()),
             (None, None) => return Err("work needs agent or checks".into()),
         }
-        if let Some(agent) = &self.work.agent {
-            if agent.model.trim().is_empty() {
-                return Err("work.agent.model is empty".into());
-            }
-            if agent.max_turns == 0 {
-                return Err("work.agent.max_turns must be at least 1".into());
-            }
-            if let Some(stop) = &agent.usage_stop {
-                if self.protocol < 2 {
-                    return Err("work.agent.usage_stop needs protocol 2".into());
-                }
-                for (window, x) in stop.thresholds() {
-                    if !(x > 0.0 && x <= 1.0) {
-                        return Err(format!(
-                            "work.agent.usage_stop.{window} must be more than 0 and at most 1"
-                        ));
-                    }
-                }
-            }
-            if self.protocol >= 2 && self.network != Network::Open {
-                if let Some(tool) = web_tool(&agent.args) {
-                    return Err(format!(
-                        "work.agent.args: {tool} needs network \"open\"; this step's network is closed"
-                    ));
-                }
-            }
-            if self.protocol >= 2 && loads_local_settings(&agent.args) {
-                return Err(
-                    "work.agent.args: --setting-sources must not name local; the step keeps the workspace's local settings off".into(),
-                );
+        if let Some(grace) = self.work.agent.as_ref().and_then(|a| a.stop_grace_seconds) {
+            if grace < 0 {
+                return Err(format!(
+                    "work.agent.stop_grace_seconds must be 0 or more, not {grace}"
+                ));
             }
         }
         let entries = [
@@ -592,6 +362,16 @@ impl Spec {
                 self.after_reserve().as_secs()
             ));
         }
+        if self.is_agent()
+            && self.after_reserve().as_secs() + self.stop_grace().as_secs() >= self.timeout_seconds
+        {
+            return Err(format!(
+                "timeout_seconds ({}) leaves the agent no time after work.after_reserve_seconds ({}) and work.agent.stop_grace_seconds ({})",
+                self.timeout_seconds,
+                self.after_reserve().as_secs(),
+                self.stop_grace().as_secs()
+            ));
+        }
         for host in self.allow_hosts.iter().chain(&self.probe_hosts) {
             if host.trim().is_empty() || host.contains(char::is_whitespace) {
                 return Err(format!("{host:?} is not a host"));
@@ -600,12 +380,9 @@ impl Spec {
         self.validate_open()
     }
 
-    /// `network: "open"` and the fields that go with it, all protocol 2.
+    /// `network: "open"` and the fields that go with it.
     fn validate_open(&self) -> Result<(), String> {
         let open = self.network == Network::Open;
-        if open && self.protocol < 2 {
-            return Err("network \"open\" needs protocol 2".into());
-        }
         let with_open = [
             ("deny_hosts", !self.deny_hosts.is_empty()),
             ("open_probe", self.open_probe.is_some()),
@@ -658,8 +435,8 @@ impl Spec {
     }
 
     /// A `work.checks`, `work.before` or `work.after` entry. Its `workdir` is relative to the
-    /// workspace; from protocol 2 on it may also be an absolute host path in the workspace or in
-    /// one of `mounts` (the second repository of a session, say).
+    /// workspace, or an absolute host path in the workspace or in one of `mounts` (the second
+    /// repository of a session, say).
     fn validate_check(&self, at: &str, check: &Check) -> Result<(), String> {
         if check.argv.is_empty() {
             return Err(format!("{at}.argv is empty"));
@@ -673,13 +450,10 @@ impl Spec {
         let inside = std::iter::once(&self.workspace)
             .chain(self.mounts.iter().map(|m| &m.path))
             .any(|root| workdir.starts_with(root));
-        if up || (absolute && (self.protocol < 2 || !inside)) {
-            return Err(match self.protocol {
-                1 => format!("{at}.workdir must be relative to the workspace, without .."),
-                _ => format!(
-                    "{at}.workdir must be relative to the workspace, or a path in the workspace or a mount, without .."
-                ),
-            });
+        if up || (absolute && !inside) {
+            return Err(format!(
+                "{at}.workdir must be relative to the workspace, or a path in the workspace or a mount, without .."
+            ));
         }
         for key in check.env.keys() {
             if key.is_empty() || key.contains('=') {
@@ -709,6 +483,12 @@ impl Spec {
             }
             network => probes(&self.allow_hosts, &self.probe_hosts, network.reaches()),
         }
+    }
+
+    /// The grace window of a stop: how long the caller may still end the session over ACP.
+    pub fn stop_grace(&self) -> Duration {
+        let seconds = self.work.agent.as_ref().and_then(|a| a.stop_grace_seconds);
+        Duration::from_secs(seconds.map_or(STOP_GRACE_SECONDS, |s| s.max(0) as u64))
     }
 
     /// The time `work.after` gets at the end of `timeout_seconds`; none without `after`.
@@ -743,9 +523,23 @@ pub fn host_of(resource: &str) -> String {
     }
 }
 
+/// `api.example.com:8443` → `8443`; `None` without a port. Read as [`host_of`] reads the host.
+pub fn port_of(resource: &str) -> Option<u16> {
+    let host = resource
+        .split("://")
+        .last()
+        .unwrap_or(resource)
+        .split('/')
+        .next()
+        .unwrap_or(resource);
+    host.rsplit_once(':').and_then(|(_, p)| p.parse().ok())
+}
+
 /// What `--deny-network` gets at create: every host the kits open that the caller did not allow,
-/// port 80 of every allowed host, and `**` when the step has no network at all. A kit that opens
-/// a wildcard while hosts are allowed is an error: denying it would close the allowed hosts too.
+/// port 80 of every allowed host, and `**` when the step has no network at all. A kit's wildcard
+/// that covers an allowed host is an error: denying it would close that host too. A wildcard that
+/// covers none (`*.npmjs.org` beside a local engine's `localhost:11434`) is denied like any other
+/// kit host; the proof then checks that every allowed host is still reachable.
 ///
 /// An open step denies [`OPEN_DENIES`] and `deny_hosts` instead ([`open_denies`]).
 pub fn denies(
@@ -759,10 +553,12 @@ pub fn denies(
     let allowed: BTreeSet<String> = allow_hosts.iter().map(|h| host_of(h)).collect();
     let mut out: Vec<String> = Vec::new();
     for resource in kit_allows {
-        if resource.contains('*') && !allowed.is_empty() {
-            return Err(format!(
-                "a kit opens {resource:?}; a deny for it would also close the allowed hosts"
-            ));
+        if resource.contains('*') {
+            if let Some(host) = wildcard_covers(resource, allow_hosts) {
+                return Err(format!(
+                    "a kit opens {resource:?}; a deny for it would also close the allowed host {host}"
+                ));
+            }
         }
         if allowed.contains(&host_of(resource)) || out.contains(resource) {
             continue;
@@ -776,6 +572,18 @@ pub fn denies(
         }
     }
     Ok(out)
+}
+
+/// The first of `allow_hosts` that the kit's wildcard `resource` covers, if any; every one when
+/// the wildcard is not one [`deny_pattern`] reads (a bare `*` or `**`, say).
+fn wildcard_covers<'a>(resource: &str, allow_hosts: &'a [String]) -> Option<&'a str> {
+    let pattern = deny_pattern(resource).ok();
+    allow_hosts.iter().map(String::as_str).find(|allowed| {
+        let port = port_of(allowed).unwrap_or(443);
+        pattern
+            .as_ref()
+            .is_none_or(|p| p.matches(&host_of(allowed), port) || p.matches(&host_of(allowed), 443))
+    })
 }
 
 /// What `--deny-network` gets at create for an open step: `deny_hosts`, then [`OPEN_DENIES`].
@@ -805,18 +613,22 @@ pub struct Probe {
     pub must_allow: bool,
 }
 
-/// The probes for a spec: every allowed host on 443 reachable, its port 80 and UDP not, every
-/// probe host not. A step without network probes its allowed hosts as unreachable as well.
+/// The probes for a spec: every allowed host reachable on its port (443 unless the entry names
+/// one, as a local engine's `localhost:11434` does), its port 80 and UDP not, every probe host
+/// not. A step without network probes its allowed hosts as unreachable as well.
 pub fn probes(allow_hosts: &[String], probe_hosts: &[String], network: bool) -> Vec<Probe> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
-    for host in allow_hosts.iter().map(|h| host_of(h)) {
-        if !seen.insert(host.clone()) {
+    for entry in allow_hosts {
+        let host = host_of(entry);
+        let port = port_of(entry).filter(|p| *p != 80).unwrap_or(443);
+        if !seen.insert(format!("{host}:{port}")) {
             continue;
         }
+        seen.insert(host.clone());
         out.push(Probe {
             protocol: "tcp",
-            target: format!("{host}:443"),
+            target: format!("{host}:{port}"),
             must_allow: network,
         });
         out.push(Probe {
@@ -826,7 +638,7 @@ pub fn probes(allow_hosts: &[String], probe_hosts: &[String], network: bool) -> 
         });
         out.push(Probe {
             protocol: "udp",
-            target: format!("{host}:443"),
+            target: format!("{host}:{port}"),
             must_allow: false,
         });
     }
@@ -946,7 +758,7 @@ pub fn proof_key(
         .collect();
     facts.sort();
     let doc = serde_json::json!({
-        "protocol": PROTOCOL,
+        "protocol": PROOF_FORMAT,
         "network": network,
         "deny_hosts": deny_hosts,
         "rules": facts,
@@ -954,6 +766,10 @@ pub fn proof_key(
     });
     sha256_hex(doc.to_string().as_bytes())
 }
+
+/// The format of the proof key: the protocol version it carried while there were versions, kept so
+/// that the proofs cached since stay valid.
+const PROOF_FORMAT: u32 = 2;
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -1112,17 +928,47 @@ fn epoch_secs() -> u64 {
 }
 
 /// One event line on stdout, numbered. Every event has `t`, `seq`, `kind` and `phase`.
+///
+/// The lines go to stdout through one writer thread, in the order they are emitted, so that a
+/// caller that stops reading never blocks the step: [`Emitter::queued`] says how much waits, and
+/// the ACP relay stops pulling from the adapter while too much does. aisbx's own events always
+/// queue. [`Emitter::finish`] (or dropping the emitter) waits until every line is written.
 pub struct Emitter {
     seq: u64,
-    out: Box<dyn Write + Send>,
+    tx: Option<mpsc::Sender<String>>,
+    queued: Arc<AtomicUsize>,
+    writer: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Emitter {
-    pub fn stdout() -> Self {
+    /// Events to `out`, through a writer thread.
+    pub fn new(mut out: Box<dyn Write + Send>) -> Self {
+        let (tx, rx) = mpsc::channel::<String>();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let left = Arc::clone(&queued);
+        let writer = std::thread::spawn(move || {
+            // Once stdout is gone, the rest is dropped; the step goes on.
+            let mut broken = false;
+            while let Ok(first) = rx.recv() {
+                let mut next = Some(first);
+                while let Some(line) = next {
+                    broken = broken || out.write_all(line.as_bytes()).is_err();
+                    left.fetch_sub(line.len(), Ordering::SeqCst);
+                    next = rx.try_recv().ok();
+                }
+                broken = broken || out.flush().is_err();
+            }
+        });
         Self {
             seq: 0,
-            out: Box::new(std::io::stdout()),
+            tx: Some(tx),
+            queued,
+            writer: Some(writer),
         }
+    }
+
+    pub fn stdout() -> Self {
+        Self::new(Box::new(std::io::stdout()))
     }
 
     pub fn into_buffer(buffer: Arc<Mutex<Vec<u8>>>) -> Self {
@@ -1136,9 +982,29 @@ impl Emitter {
                 Ok(())
             }
         }
-        Self {
-            seq: 0,
-            out: Box::new(Sink(buffer)),
+        Self::new(Box::new(Sink(buffer)))
+    }
+
+    /// Bytes emitted that stdout has not taken yet.
+    pub fn queued(&self) -> usize {
+        self.queued.load(Ordering::SeqCst)
+    }
+
+    /// Wait until every event is written (or stdout is gone), then stop the writer.
+    pub fn finish(&mut self) {
+        self.tx = None;
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+    }
+
+    fn send(&mut self, mut line: String) {
+        line.push('\n');
+        if let Some(tx) = &self.tx {
+            self.queued.fetch_add(line.len(), Ordering::SeqCst);
+            if tx.send(line).is_err() {
+                self.queued.store(0, Ordering::SeqCst);
+            }
         }
     }
 
@@ -1155,9 +1021,19 @@ impl Emitter {
                 doc.insert(k, v);
             }
         }
-        let line = serde_json::Value::Object(doc).to_string();
-        let _ = writeln!(self.out, "{line}");
-        let _ = self.out.flush();
+        self.send(serde_json::Value::Object(doc).to_string());
+    }
+
+    /// The envelope of one message from the ACP adapter: an `acp` event whose `msg` is the
+    /// message's exact text, which aisbx checked is one JSON object.
+    pub fn acp(&mut self, msg: &str) {
+        self.seq += 1;
+        let t = serde_json::Value::from(now_rfc3339());
+        let seq = self.seq;
+        // The keys in the order of every other event (sorted).
+        self.send(format!(
+            r#"{{"kind":"acp","msg":{msg},"phase":"work","seq":{seq},"t":{t}}}"#
+        ));
     }
 
     pub fn phase(&mut self, phase: &str, status: &str, ms: u64, detail: &str) {
@@ -1182,6 +1058,12 @@ impl Emitter {
     }
 }
 
+impl Drop for Emitter {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
 // --- the lifecycle ---------------------------------------------------------------------------------
 
 /// Why a phase ended the step. The sandbox is removed before the code is returned.
@@ -1190,7 +1072,7 @@ struct Stop {
     phase: &'static str,
     code: u8,
     message: String,
-    /// Protocol 2: the report's `error_kind`, a cause the caller need not parse from `message`.
+    /// The report's `error_kind`, a cause the caller need not parse from `message`.
     kind: Option<&'static str>,
 }
 
@@ -1214,34 +1096,13 @@ impl Stop {
 struct Timings {
     create: u64,
     prove: u64,
-    /// Protocol 2: part of `work`, 0 when nothing ran.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    before: Option<u64>,
+    /// Part of `work`, 0 when nothing ran.
+    before: u64,
     work: u64,
-    /// Protocol 2: part of `work`, 0 when nothing ran.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    after: Option<u64>,
+    /// Part of `work`, 0 when nothing ran.
+    after: u64,
     remove: u64,
     total: u64,
-}
-
-#[derive(Debug, Default, Serialize)]
-struct AgentOutcome {
-    started: bool,
-    exit: Option<i32>,
-    timed_out: bool,
-    interrupted: bool,
-    lines: u64,
-    init_seen: bool,
-    result_seen: bool,
-    assistant_seen: bool,
-    /// Protocol 2: what stopped the agent (`usage`, `timeout`, `interrupt`), if aisbx did.
-    stopped: Option<&'static str>,
-    #[serde(skip)]
-    usage: Usage,
-    /// The window that reached its `usage_stop` threshold, and that threshold.
-    #[serde(skip)]
-    usage_crossed: Option<(&'static str, f64)>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -1291,14 +1152,14 @@ struct Run {
     created_at: String,
     ms: Timings,
     proof_cached: bool,
-    agent: Option<AgentOutcome>,
+    agent: Option<step_relay::Outcome>,
     checks: Vec<CheckOutcome>,
     before: Vec<CheckOutcome>,
     after: Vec<CheckOutcome>,
     paths: SandboxPaths,
     network: NetworkOutcome,
     image: String,
-    /// Protocol 2, with `kits_prebuilt`: the image key the create looked up.
+    /// With `kits_prebuilt`: the image key the create looked up.
     kit_key: Option<String>,
     created: bool,
     removed: bool,
@@ -1462,13 +1323,49 @@ pub fn running_steps(dir: &Path) -> usize {
     held_slots(dir).map_or(0, |held| held.len())
 }
 
+/// The ACP kit of a step, out of its addons: an agent step needs exactly one, for the backend's
+/// `harness`, and a checks step none. `(name, adapter)`, the adapter as the kit's
+/// [`kits::ACP_FILE`] names it.
+pub fn acp_kit(
+    agent: bool,
+    harness: &str,
+    addons: &[&kits::Kit],
+) -> Result<Option<(String, String)>, String> {
+    let acp: Vec<&&kits::Kit> = addons.iter().filter(|k| k.acp.is_some()).collect();
+    let names = || {
+        acp.iter()
+            .map(|k| k.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match (agent, acp.as_slice()) {
+        (false, []) => Ok(None),
+        (false, _) => Err(format!(
+            "kits: {} is an ACP kit; a checks step runs no adapter",
+            names()
+        )),
+        (true, []) => Err(format!(
+            "an agent step needs the ACP kit for {harness} in kits (claude-acp, opencode-acp)"
+        )),
+        (true, [kit]) if kit.harnesses.iter().any(|h| h == harness) => Ok(Some((
+            kit.name.clone(),
+            kit.acp.clone().unwrap_or_default(),
+        ))),
+        (true, [kit]) => Err(format!(
+            "kits: {} serves {}, not this backend's harness {harness}",
+            kit.name,
+            kit.harnesses.join(", ")
+        )),
+        (true, _) => Err(format!(
+            "kits: {} are ACP kits; an agent step takes exactly one",
+            names()
+        )),
+    }
+}
+
 /// `aisbx step` — the subcommand. Parses the flags, then runs [`Step::run`].
 pub(crate) fn main(raw: &[String]) -> Outcome {
-    let args = Args::parse(raw, &["prewarm", "protocol"], &["spec", "dir"])?;
-    if args.has("protocol") {
-        println!("{PROTOCOL}");
-        return Ok(0);
-    }
+    let args = Args::parse(raw, &["prewarm"], &["spec", "dir"])?;
     if let Some(extra) = args.positional.first().or(args.trailing.first()) {
         return Err(Fail::usage(format!("step takes no argument: {extra}")));
     }
@@ -1484,25 +1381,6 @@ pub(crate) fn main(raw: &[String]) -> Outcome {
     let dir = PathBuf::from(dir);
     fs::create_dir_all(&dir)
         .map_err(|e| Fail::usage(format!("creating {}: {e}", dir.display())))?;
-    let prompt = match &spec.work.agent {
-        Some(agent) => Some(
-            fs::read_to_string(&agent.prompt_file)
-                .map_err(|e| {
-                    Fail::usage(format!(
-                        "reading the prompt {}: {e}",
-                        agent.prompt_file.display()
-                    ))
-                })
-                .and_then(|p| {
-                    if p.trim().is_empty() {
-                        Err(Fail::usage("the prompt is empty"))
-                    } else {
-                        Ok(p)
-                    }
-                })?,
-        ),
-        None => None,
-    };
     let workspace = spec
         .workspace
         .canonicalize()
@@ -1513,12 +1391,16 @@ pub(crate) fn main(raw: &[String]) -> Outcome {
         .backend(&spec.backend)
         .ok_or_else(|| Fail::usage(format!("no backend kit {:?}", spec.backend)))?;
     let mut kit_dirs = vec![backend.kit.dir.clone()];
+    let mut addons = Vec::new();
     for kit in &spec.kits {
         let addon = catalog
             .addon(kit)
             .ok_or_else(|| Fail::usage(format!("no addon kit {kit:?}")))?;
         kit_dirs.push(addon.kit.dir.clone());
+        addons.push(&addon.kit);
     }
+    let acp = acp_kit(spec.is_agent(), backend.harness(), &addons)
+        .map_err(|e| Fail::usage(format!("{spec_path}: {e}")))?;
     let kit_allows: Vec<String> = kit_dirs
         .iter()
         .flat_map(|d| kits::runtime_allows(d))
@@ -1559,9 +1441,8 @@ pub(crate) fn main(raw: &[String]) -> Outcome {
     let mut step = Step {
         spec,
         spec_digest: sha256_hex(spec_doc.to_string().as_bytes()),
-        prompt,
         workspace,
-        agent: backend.agent.clone(),
+        acp,
         deny,
         kit_dirs,
         kit_set,
@@ -1579,10 +1460,9 @@ pub(crate) fn main(raw: &[String]) -> Outcome {
 struct Step {
     spec: Spec,
     spec_digest: String,
-    prompt: Option<String>,
     workspace: PathBuf,
-    /// The sbx agent name of the backend (`claude-anthropic`).
-    agent: String,
+    /// An agent step's ACP kit: its name and the adapter its [`kits::ACP_FILE`] names.
+    acp: Option<(String, String)>,
     deny: Vec<String>,
     /// The backend's and the addons' kit folders, for an open step's credential check.
     kit_dirs: Vec<PathBuf>,
@@ -1747,11 +1627,7 @@ impl Step {
                     "the most steps that may run at once run already ({max}, {MAX_CONCURRENT_VAR}); start this one again once one has ended"
                 );
                 self.emit.phase("refuse", "fail", ms(at), &message);
-                let code = match self.spec.protocol {
-                    1 => EXIT_REFUSED,
-                    _ => EXIT_BUSY,
-                };
-                return Err(Stop::new("refuse", code, message).kind("concurrency"));
+                return Err(Stop::new("refuse", EXIT_BUSY, message).kind("concurrency"));
             }
             Err(e) => {
                 let message = format!("the step slots cannot be used: {e}");
@@ -2173,14 +2049,10 @@ impl Step {
         }
         let deadline = at + Duration::from_secs(self.spec.timeout_seconds);
         let main_deadline = deadline - self.spec.after_reserve();
-        if self.spec.protocol >= 2 {
-            self.run.ms.before = Some(0);
-            self.run.ms.after = Some(0);
-        }
         if !self.spec.work.before.is_empty() {
             let t = Instant::now();
             let before = self.fixed("before", main_deadline);
-            self.run.ms.before = Some(ms(t));
+            self.run.ms.before = ms(t);
             let what = match self.spec.is_agent() {
                 true => "the agent",
                 false => "the checks",
@@ -2210,29 +2082,28 @@ impl Step {
             false => self.work_checks(main_deadline),
         };
         let started = match &self.run.agent {
-            Some(agent) => agent.started,
+            Some(agent) => agent.launched,
             None => !self.run.checks.is_empty(),
         };
         if started && !self.spec.work.after.is_empty() {
             // Whatever ended the work; what `after` does never changes the step's outcome.
             let t = Instant::now();
             let _ = self.fixed("after", deadline);
-            self.run.ms.after = Some(ms(t));
+            self.run.ms.after = ms(t);
         }
         self.run.ms.work = ms(at);
         match outcome {
             Ok(code) => {
                 let detail = match code {
-                    headless::EXIT_TIMEOUT => "timed out".to_string(),
-                    headless::EXIT_INTERRUPTED => "interrupted".to_string(),
-                    EXIT_USAGE_STOP => self.usage_stop_detail(),
-                    _ => String::new(),
+                    headless::EXIT_TIMEOUT => "timed out",
+                    headless::EXIT_INTERRUPTED => "interrupted",
+                    _ => "",
                 };
                 self.emit.phase(
                     "work",
                     if code == 0 { "ok" } else { "fail" },
                     ms(at),
-                    &detail,
+                    detail,
                 );
                 Ok(code)
             }
@@ -2240,18 +2111,6 @@ impl Step {
                 self.emit.phase("work", "fail", ms(at), &stop.message);
                 Err(stop)
             }
-        }
-    }
-
-    /// The `work` phase's detail after a usage stop: the window, its utilization and threshold.
-    fn usage_stop_detail(&self) -> String {
-        let agent = self.run.agent.as_ref();
-        match agent.and_then(|a| Some((a, a.usage_crossed?))) {
-            Some((a, (window, threshold))) => {
-                let used = a.usage.windows[window].utilization.unwrap_or_default();
-                format!("stopped at the usage threshold: {window} at {used}, threshold {threshold}")
-            }
-            None => "stopped at the usage threshold".into(),
         }
     }
 
@@ -2435,169 +2294,55 @@ impl Step {
         Ok((outcome, record))
     }
 
+    /// The agent: `aisbx-acp` in the sandbox, behind the relay to the caller on stdio. The
+    /// timeout's `stopping` comes at `deadline` less the grace window, so that the window ends at
+    /// `deadline` and `work.after` keeps its reserve.
     fn work_agent(&mut self, deadline: Instant) -> Result<u8, Stop> {
-        let agent = self.spec.work.agent.clone().expect("an agent step");
-        let prompt = self.prompt.clone().expect("the prompt was read");
         let name = self.spec.name.clone();
-        let sandbox = |m: String| Stop::new("work", headless::EXIT_SANDBOX, m);
-        let extra = agent_flags(self.spec.protocol, &self.agent, &agent);
-        let budget = deadline.saturating_duration_since(Instant::now());
-        let timeout_text = format!(
-            "{}s",
-            budget.as_secs() + u64::from(budget.subsec_nanos() > 0)
-        );
-        let argv = headless::agent_argv(
-            &name,
-            &self.agent,
-            &HeadlessRun {
-                model: Some(&agent.model),
-                effort: agent.effort.as_deref(),
-                format: OutputFormat::StreamJson,
-                print_timeout: &timeout_text,
-                extra: &extra,
-                system_prompt: None,
-                tools: kits::Tools::Default,
-                strict_mcp: false,
-                no_slash_commands: false,
-                no_session: false,
-            },
-        )
-        .map_err(|f| Stop::new("work", f.code, f.message))?;
         let run_dir = format!("/tmp/aisbx-step-{}-{}", epoch_secs(), std::process::id());
-        let t = Instant::now();
-        let upload = headless::upload_prompt(&name, &run_dir, &prompt, false);
-        self.emit.sbx(
-            "work",
-            &sbx::prompt_upload_argv(&name, &run_dir),
-            Some(if upload.is_ok() { 0 } else { 1 }),
-            ms(t),
-        );
-        upload.map_err(|f| sandbox(f.message))?;
-
-        let launch = sbx::headless_exec_argv(&name, None, &run_dir, &argv);
-        let stream_path = self.dir.join("stream.ndjson");
-        let mut stream = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&stream_path)
-            .map_err(|e| sandbox(format!("opening {}: {e}", stream_path.display())))?;
-        let started = Instant::now();
-        let mut child = headless::sbx_command(&launch, false)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|e| sandbox(format!("could not run sbx: {e}")))?;
-        let stdout = child.stdout.take().expect("piped");
-        let (tx, rx) = mpsc::channel::<String>();
-        let reader = std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut outcome = AgentOutcome::default();
-        let mut stopped = false;
-        let status: Option<ExitStatus> = loop {
-            while let Ok(line) = rx.try_recv() {
-                self.take_agent_line(&mut stream, &mut outcome, &line);
-            }
-            let ended = child.try_wait().ok().flatten();
-            let interrupted = self.interrupted()
-                || (ended.is_some() && headless::interrupt_follows(|| self.interrupted()));
-            if ended.is_some() && !interrupted {
-                break ended;
-            }
-            let timed_out = Instant::now() >= deadline;
-            let usage = outcome.usage_crossed.is_some();
-            if timed_out || interrupted || usage {
-                outcome.timed_out = timed_out && !interrupted;
-                outcome.interrupted = interrupted;
-                outcome.stopped = Some(match (interrupted, timed_out) {
-                    (true, _) => "interrupt",
-                    (false, true) => "timeout",
-                    (false, false) => "usage",
-                });
-                stopped = true;
-                break headless::stop_agent(&mut child, &name, &run_dir);
-            }
-            std::thread::sleep(Duration::from_millis(50));
+        let grace = self.spec.stop_grace();
+        let config = step_relay::Config {
+            stop_at: deadline.checked_sub(grace).unwrap_or(deadline),
+            grace,
+            log: self.dir.join("acp.ndjson"),
+            stderr: self.dir.join("acp-stderr.txt"),
         };
-        // The pipe closes when the agent and everything holding its stdout are gone.
-        while let Ok(line) = rx.recv_timeout(Duration::from_secs(2)) {
-            self.take_agent_line(&mut stream, &mut outcome, &line);
-        }
-        drop(rx);
-        let _ = reader.join();
-        self.emit.sbx(
-            "work",
-            &launch[..launch.len().min(4)],
-            status.and_then(|s| s.code()),
-            ms(started),
+        let mut adapter = SbxAdapter {
+            launch: sbx::interactive_exec_argv(&name, &run_dir, &[ACP_LAUNCHER.to_string()]),
+            name: name.clone(),
+            run_dir: run_dir.clone(),
+        };
+        let t = Instant::now();
+        let outcome = step_relay::relay(
+            &mut adapter,
+            Box::new(std::io::stdin()),
+            &mut self.emit,
+            &self.interrupts,
+            &config,
         );
-        outcome.started = stopped || headless::quiet(&sbx::headless_started_argv(&name, &run_dir));
-        if !stopped {
+        let launch = &adapter.launch;
+        self.emit
+            .sbx("work", &launch[..launch.len().min(4)], outcome.exit, ms(t));
+        if outcome.launched && !outcome.forced {
             headless::quiet(&sbx::headless_cleanup_argv(&name, &run_dir));
         }
-        outcome.exit = status.and_then(|s| s.code());
         for title in headless::held_requests(&name, true) {
             self.emit
                 .warn("work", &format!("held for approval and dismissed: {title}"));
         }
-        let code = if outcome.interrupted {
-            self.run.interrupted = true;
-            headless::EXIT_INTERRUPTED
-        } else if outcome.timed_out {
-            headless::EXIT_TIMEOUT
-        } else if !outcome.started {
-            self.run.agent = Some(outcome);
-            return Err(sandbox("the agent never started".into()));
-        } else if outcome.stopped == Some("usage") {
-            EXIT_USAGE_STOP
-        } else {
-            0
+        let code = match outcome.stopped {
+            Some("interrupt") => {
+                self.run.interrupted = true;
+                headless::EXIT_INTERRUPTED
+            }
+            Some(_) => headless::EXIT_TIMEOUT,
+            None => 0,
         };
+        let error = outcome.error.clone();
         self.run.agent = Some(outcome);
-        Ok(code)
-    }
-
-    fn take_agent_line(&mut self, stream: &mut File, outcome: &mut AgentOutcome, line: &str) {
-        if line.trim().is_empty() {
-            return;
-        }
-        outcome.lines += 1;
-        let _ = writeln!(stream, "{line}");
-        let _ = stream.flush();
-        let parsed: serde_json::Value = match serde_json::from_str(line) {
-            Ok(v) => v,
-            Err(_) => serde_json::json!({"raw": line}),
-        };
-        match (parsed["type"].as_str(), parsed["subtype"].as_str()) {
-            (Some("system"), Some("init")) => outcome.init_seen = true,
-            (Some("result"), _) => outcome.result_seen = true,
-            (Some("assistant"), _) => outcome.assistant_seen = true,
-            _ => {}
-        }
-        self.emit
-            .emit("agent", "work", serde_json::json!({"line": parsed}));
-        if self.spec.protocol < 2 {
-            return;
-        }
-        for window in outcome.usage.take(&parsed) {
-            let w = &outcome.usage.windows[&window];
-            let mut fields = w.report();
-            fields["window"] = window.into();
-            self.emit.emit("usage", "work", fields);
-        }
-        let stop = self
-            .spec
-            .work
-            .agent
-            .as_ref()
-            .and_then(|a| a.usage_stop.as_ref());
-        if outcome.usage_crossed.is_none() && outcome.stopped.is_none() {
-            outcome.usage_crossed = stop.and_then(|stop| stop.crossed(&outcome.usage));
+        match error {
+            Some(message) => Err(Stop::new("work", headless::EXIT_SANDBOX, message).kind("acp")),
+            None => Ok(code),
         }
     }
 
@@ -2688,21 +2433,33 @@ impl Step {
 
     /// Phase 8.
     fn report(&mut self, code: u8, failed: Option<&Stop>) {
-        let work = match (&self.run.agent, self.spec.is_agent()) {
-            (Some(agent), _) => serde_json::json!({
-                "kind": "agent", "started": agent.started, "exit": agent.exit,
-                "timed_out": agent.timed_out, "interrupted": agent.interrupted,
-                "lines": agent.lines, "init_seen": agent.init_seen,
-                "assistant_seen": agent.assistant_seen, "result_seen": agent.result_seen,
-            }),
-            (None, true) => serde_json::json!({"kind": "agent", "started": false}),
-            (None, false) => serde_json::json!({
+        let entries =
+            |list: &[CheckOutcome]| list.iter().map(|c| c.report(true)).collect::<Vec<_>>();
+        let work = match self.spec.is_agent() {
+            true => {
+                let agent = self.run.agent.clone().unwrap_or_default();
+                let (kit, adapter) = self.acp.clone().unwrap_or_default();
+                serde_json::json!({
+                    "kind": "agent", "started": agent.started, "exit": agent.exit,
+                    "stopped": agent.stopped,
+                    "acp": {
+                        "kit": kit, "adapter": adapter,
+                        "messages_in": agent.messages_in, "messages_out": agent.messages_out,
+                        "bytes_in": agent.bytes_in, "bytes_out": agent.bytes_out,
+                        "closed_by": agent.closed_by,
+                    },
+                    "before": entries(&self.run.before), "after": entries(&self.run.after),
+                })
+            }
+            false => serde_json::json!({
                 "kind": "checks",
+                "started": !self.run.checks.is_empty(),
                 "results": self.run.checks.iter().map(|c| c.report(false)).collect::<Vec<_>>(),
+                "before": entries(&self.run.before), "after": entries(&self.run.after),
             }),
         };
+        let paths = &self.run.paths;
         let mut doc = serde_json::json!({
-            "protocol": self.spec.protocol,
             "name": self.run.name,
             "phase": failed.map_or("report", |s| s.phase),
             "ok": failed.is_none(),
@@ -2714,51 +2471,25 @@ impl Step {
             "proof_cached": self.run.proof_cached,
             "prewarm": self.prewarm,
             "work": work,
-            "network": {"blocked": self.run.network.blocked, "foreign": self.run.network.foreign},
+            "network": {
+                "mode": self.spec.network.mode(),
+                "blocked": self.run.network.blocked, "foreign": self.run.network.foreign,
+            },
             "image": self.run.image,
             "sbx_version": sbx::version().unwrap_or_default(),
             "aisbx_version": crate::version(),
-        });
-        if self.spec.protocol >= 2 {
-            doc["network"]["mode"] = self.spec.network.mode().into();
-            let entries =
-                |list: &[CheckOutcome]| list.iter().map(|c| c.report(true)).collect::<Vec<_>>();
-            // Also when the step ended before the work: 0, as for a work without them.
-            doc["ms"]["before"] = self.run.ms.before.unwrap_or(0).into();
-            doc["ms"]["after"] = self.run.ms.after.unwrap_or(0).into();
-            doc["work"]["before"] = entries(&self.run.before).into();
-            doc["work"]["after"] = entries(&self.run.after).into();
-            if !self.spec.is_agent() {
-                doc["work"]["started"] = (!self.run.checks.is_empty()).into();
-            }
-            if let Some(kind) = failed.and_then(|s| s.kind) {
-                doc["error_kind"] = kind.into();
-            }
-            if self.spec.is_agent() {
-                let agent = self.run.agent.as_ref();
-                doc["work"]["stopped"] = agent.and_then(|a| a.stopped).into();
-                doc["work"]["usage"] = agent.map_or(serde_json::Value::Null, |a| a.usage.report());
-                doc["work"]["usage_stop"] = match agent {
-                    Some(a) if a.stopped == Some("usage") => {
-                        let (window, threshold) = a.usage_crossed.expect("a usage stop");
-                        let mut stop = a.usage.windows[window].report();
-                        stop["window"] = window.into();
-                        stop["threshold"] = threshold.into();
-                        stop
-                    }
-                    _ => serde_json::Value::Null,
-                };
-            }
-            if self.spec.kits_prebuilt {
-                doc["kit_key"] = self.run.kit_key.clone().into();
-            }
-            let paths = &self.run.paths;
-            doc["sandbox_paths"] = serde_json::json!({
+            "sandbox_paths": {
                 "workspace": paths.workspace,
                 "mounts": paths.mounts.iter().map(|(host, target, ro)| serde_json::json!({
                     "path": host, "sandbox": target, "readonly": ro,
                 })).collect::<Vec<_>>(),
-            });
+            },
+        });
+        if let Some(kind) = failed.and_then(|s| s.kind) {
+            doc["error_kind"] = kind.into();
+        }
+        if self.spec.kits_prebuilt {
+            doc["kit_key"] = self.run.kit_key.clone().into();
         }
         write_json(&self.dir.join("report.json"), &doc);
         self.emit.phase(
@@ -2797,6 +2528,36 @@ pub fn workdir_in_sandbox(roots: &[(PathBuf, String)], workspace: &str, workdir:
             }
         }
         None => sbx::sandbox_path(dir),
+    }
+}
+
+/// The launcher every ACP kit installs in the image. aisbx runs it with no arguments: everything
+/// harness-specific (argv, environment, the harness binary) is the kit's.
+pub const ACP_LAUNCHER: &str = "/usr/local/bin/aisbx-acp";
+
+/// How long the adapter gets between TERM and KILL once a stop's grace window has passed.
+const ACP_TERM_SECONDS: u64 = 5;
+
+/// The ACP adapter in the sandbox: [`ACP_LAUNCHER`] with `sbx exec -i`, in a process group of its
+/// own, stopped like a headless agent.
+struct SbxAdapter {
+    launch: Vec<String>,
+    name: String,
+    run_dir: String,
+}
+
+impl step_relay::Adapter for SbxAdapter {
+    fn spawn(&mut self) -> std::io::Result<std::process::Child> {
+        let mut command = headless::sbx_command(&self.launch, false);
+        step_relay::own_group(&mut command)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    }
+
+    fn stop(&mut self, child: &mut std::process::Child) -> Option<ExitStatus> {
+        headless::stop_agent_within(child, &self.name, &self.run_dir, Some(ACP_TERM_SECONDS))
     }
 }
 
@@ -2907,7 +2668,6 @@ pub fn doctor_json() -> serde_json::Value {
     let max = max_concurrent().map_err(|e| problems.push(e)).ok();
     serde_json::json!({
         "aisbx_version": crate::version(),
-        "step_protocol": PROTOCOL,
         "sbx": {"version": sbx_version, "required": sbx::REQUIRED_VERSION, "ok": sbx_ok, "signed_in": signed_in},
         "sbx_diagnose": diagnosis,
         "daemon_log": daemon_log,
@@ -3001,11 +2761,7 @@ fn daemon_log_line(line: &str) -> String {
 /// `aisbx doctor` without `--json`: one line per fact.
 pub fn doctor_text(doc: &serde_json::Value) -> String {
     let mut lines = vec![
-        format!(
-            "aisbx {}  step protocol {}",
-            doc["aisbx_version"].as_str().unwrap_or(""),
-            doc["step_protocol"]
-        ),
+        format!("aisbx {}", doc["aisbx_version"].as_str().unwrap_or("")),
         format!(
             "sbx {}  (needs {}+): {}",
             doc["sbx"]["version"].as_str().unwrap_or("missing"),
@@ -3135,69 +2891,61 @@ mod tests {
         }
     }
 
-    const SPEC: &str = r#"{"protocol": 1, "name": "sf-1", "backend": "claude-anthropic", "kits": ["jdk25"],
+    const SPEC: &str = r#"{"name": "sf-1", "backend": "claude-anthropic", "kits": ["claude-acp", "jdk25"],
       "workspace": "/w", "mounts": [{"path": "/w/node_modules", "readonly": true}],
       "allow_hosts": ["api.anthropic.com"], "probe_hosts": ["github.com", "example.com"],
-      "work": {"agent": {"prompt_file": "p.md", "model": "haiku", "max_turns": 3, "args": ["--tools", "Read"]}},
+      "work": {"agent": {}},
       "timeout_seconds": 60}"#;
 
     #[test]
     fn a_spec_parses_with_its_defaults() {
         let spec = Spec::parse(SPEC).unwrap();
-        assert_eq!(spec.protocol, 1);
         assert_eq!(spec.network, Network::Hosts);
-        assert_eq!(spec.kits, ["jdk25"]);
+        assert_eq!(spec.kits, ["claude-acp", "jdk25"]);
         assert!(spec.mounts[0].readonly);
-        assert_eq!(spec.work.agent.as_ref().unwrap().max_turns, 3);
         assert!(spec.is_agent());
+        assert_eq!(spec.stop_grace(), Duration::from_secs(STOP_GRACE_SECONDS));
+        assert_eq!(spec.after_reserve(), Duration::ZERO);
+        // Written back without the defaults, so the digest of a spec stays.
+        let doc = serde_json::to_value(&spec).unwrap();
+        assert_eq!(doc["work"]["agent"], serde_json::json!({}));
     }
 
     #[test]
-    fn a_protocol_2_agent_step_loads_no_local_settings() {
-        let spec = Spec::parse(SPEC).unwrap();
-        let agent = spec.work.agent.as_ref().unwrap();
-        let v1 = agent_flags(1, "claude-anthropic", agent);
-        assert_eq!(v1, strings(&["--max-turns", "3", "--tools", "Read"]));
-        let v2 = agent_flags(2, "claude-anthropic", agent);
-        let want = ["--max-turns", "3", "--setting-sources", "user,project"];
-        assert_eq!(v2, strings(&[&want[..], &["--tools", "Read"]].concat()));
-        assert_eq!(
-            agent_flags(2, "codex", agent),
-            strings(&["--tools", "Read"])
+    fn the_removed_fields_are_unknown_fields_and_named() {
+        let err = |text: &str| Spec::parse(text).unwrap_err();
+        let top = SPEC.replacen("\"name\"", "\"protocol\": 3, \"name\"", 1);
+        assert!(
+            err(&top).contains("unknown field `protocol`"),
+            "{}",
+            err(&top)
         );
-
-        let v2 = SPEC.replacen("\"protocol\": 1", "\"protocol\": 2", 1);
-        let with = |args: &str| v2.replacen(r#"["--tools", "Read"]"#, args, 1);
-        for ok in [
-            r#"["--setting-sources", "user,project"]"#,
-            r#"["--setting-sources=project"]"#,
-            r#"["--tools", "local"]"#,
+        for (field, value) in [
+            ("prompt_file", "\"p.md\""),
+            ("model", "\"haiku\""),
+            ("effort", "\"high\""),
+            ("max_turns", "3"),
+            ("args", "[\"--tools\", \"Read\"]"),
+            ("usage_stop", "{\"five_hour\": 0.9}"),
+            ("transport", "\"acp\""),
         ] {
-            assert!(Spec::parse(&with(ok)).is_ok(), "{ok}");
+            let text = SPEC.replacen(
+                "\"agent\": {}",
+                &format!("\"agent\": {{\"{field}\": {value}}}"),
+                1,
+            );
+            let e = err(&text);
+            assert!(
+                e.contains(&format!("unknown field `{field}`")),
+                "{field}: {e}"
+            );
         }
-        for bad in [
-            r#"["--setting-sources", "user,project,local"]"#,
-            r#"["--setting-sources=local"]"#,
-            r#"["--setting-sources", "user,project", "--setting-sources", "user, local"]"#,
-        ] {
-            let err = Spec::parse(&with(bad)).unwrap_err();
-            assert!(err.contains("must not name local"), "{bad}: {err}");
-        }
-        // protocol 1 runs as it did: its args are not read
-        let v1 = SPEC.replacen(
-            r#"["--tools", "Read"]"#,
-            r#"["--setting-sources=local"]"#,
-            1,
-        );
-        assert!(Spec::parse(&v1).is_ok());
     }
 
     #[test]
     fn unknown_and_bad_fields_are_refused() {
         let bad = SPEC.replacen("\"kits\"", "\"kit\"", 1);
         assert!(Spec::parse(&bad).unwrap_err().contains("not a step spec"));
-        let wrong = SPEC.replacen("\"protocol\": 1", "\"protocol\": 3", 1);
-        assert!(Spec::parse(&wrong).unwrap_err().contains("protocol 3"));
         let both = SPEC.replacen(
             "\"work\": {",
             "\"work\": {\"checks\": [{\"workdir\": \"\", \"argv\": [\"true\"]}], ",
@@ -3211,47 +2959,126 @@ mod tests {
     }
 
     #[test]
-    fn a_checks_spec_needs_relative_workdirs() {
-        let checks = r#"{"protocol": 1, "name": "c-1", "backend": "claude-anthropic", "workspace": "/w",
+    fn the_grace_window_is_part_of_the_budget() {
+        let with = |grace: &str, timeout: u64, after: bool| {
+            let mut text = SPEC
+                .replacen(
+                    "\"agent\": {}",
+                    &format!("\"agent\": {{\"stop_grace_seconds\": {grace}}}"),
+                    1,
+                )
+                .replacen(
+                    "\"timeout_seconds\": 60",
+                    &format!("\"timeout_seconds\": {timeout}"),
+                    1,
+                );
+            if after {
+                text = text.replacen(
+                    "\"work\": {",
+                    "\"work\": {\"after\": [{\"workdir\": \"\", \"argv\": [\"true\"]}], \"after_reserve_seconds\": 30, ",
+                    1,
+                );
+            }
+            Spec::parse(&text)
+        };
+        assert_eq!(
+            with("3", 60, false).unwrap().stop_grace(),
+            Duration::from_secs(3)
+        );
+        assert_eq!(with("0", 1, false).unwrap().stop_grace(), Duration::ZERO);
+        let negative = with("-1", 60, false).unwrap_err();
+        assert!(
+            negative.contains("stop_grace_seconds must be 0 or more"),
+            "{negative}"
+        );
+        assert!(with("10", 10, false)
+            .unwrap_err()
+            .contains("leaves the agent no time"));
+        assert!(with("10", 41, true).is_ok());
+        assert!(with("10", 40, true)
+            .unwrap_err()
+            .contains("leaves the agent no time"));
+        // The default grace counts too.
+        let short = SPEC.replacen("\"timeout_seconds\": 60", "\"timeout_seconds\": 10", 1);
+        assert!(Spec::parse(&short).is_err());
+    }
+
+    /// The ACP kit of a step, as `main` checks it against the shipped kits.
+    #[test]
+    fn an_agent_step_needs_exactly_one_acp_kit_for_its_harness() {
+        let Ok(catalog) = Catalog::load() else { return };
+        let kit = |name: &str| &catalog.addon(name).expect(name).kit;
+        let (claude, opencode, jdk) = (kit("claude-acp"), kit("opencode-acp"), kit("jdk25"));
+        let (kit_name, adapter) = acp_kit(true, "claude", &[jdk, claude]).unwrap().unwrap();
+        assert_eq!(kit_name, "claude-acp");
+        assert!(
+            adapter.starts_with("@agentclientprotocol/claude-agent-acp "),
+            "{adapter}"
+        );
+        assert_eq!(
+            acp_kit(true, "opencode", &[opencode]).unwrap().unwrap().1,
+            "opencode acp"
+        );
+        let err = |agent, harness, kits: &[&kits::Kit]| acp_kit(agent, harness, kits).unwrap_err();
+        assert!(err(true, "claude", &[jdk]).contains("needs the ACP kit for claude"));
+        assert!(err(true, "claude", &[opencode]).contains("serves opencode, not"));
+        assert!(err(true, "codex", &[claude]).contains("harness codex"));
+        assert!(err(true, "claude", &[claude, opencode]).contains("exactly one"));
+        assert!(err(false, "claude", &[claude]).contains("a checks step runs no adapter"));
+        assert_eq!(acp_kit(false, "claude", &[jdk]).unwrap(), None);
+        // The ACP kits are headless only: the dashboard never offers them.
+        for name in ["claude-acp", "opencode-acp"] {
+            assert!(
+                catalog.headless.iter().any(|a| a.kit.name == name),
+                "{name}"
+            );
+            assert!(catalog.addons.iter().all(|a| a.kit.name != name), "{name}");
+        }
+        assert!(catalog.all_addons().filter(|a| a.kit.acp.is_some()).count() == 2);
+    }
+
+    #[test]
+    fn a_checks_workdir_is_in_the_workspace_or_a_mount() {
+        let checks = r#"{"name": "c-1", "backend": "claude-anthropic", "workspace": "/w",
           "network": false, "work": {"checks": [{"workdir": "app", "argv": ["npm", "test"], "env": {"CI": "1"}}]},
           "timeout_seconds": 5}"#;
         let spec = Spec::parse(checks).unwrap();
         assert!(spec.network == Network::Off && !spec.is_agent());
         let abs = checks.replacen("\"app\"", "\"/app\"", 1);
         assert!(Spec::parse(&abs).unwrap_err().contains("relative"));
+        let in_ws = checks.replacen("\"app\"", "\"/w/app\"", 1);
+        assert!(Spec::parse(&in_ws).is_ok());
         let empty = checks.replacen("[\"npm\", \"test\"]", "[]", 1);
         assert!(Spec::parse(&empty).unwrap_err().contains("argv is empty"));
     }
 
-    const FIXED: &str = r#"{"protocol": 2, "name": "sf-2", "backend": "claude-anthropic", "workspace": "/w",
+    const FIXED: &str = r#"{"name": "sf-2", "backend": "claude-anthropic", "kits": ["claude-acp"], "workspace": "/w",
       "mounts": [{"path": "/second"}],
-      "work": {"agent": {"prompt_file": "p.md", "model": "haiku", "max_turns": 3},
+      "work": {"agent": {},
                "before": [{"workdir": "", "argv": ["git", "status"]}],
                "after": [{"workdir": "/second/repo", "argv": ["git", "bundle"]}, {"workdir": "app", "argv": ["true"]}]},
       "timeout_seconds": 600}"#;
 
     #[test]
-    fn before_and_after_are_protocol_2() {
+    fn before_and_after_and_their_reserve() {
         let spec = Spec::parse(FIXED).unwrap();
-        assert_eq!(spec.protocol, PROTOCOL);
         assert_eq!(spec.work.before.len(), 1);
         assert_eq!(spec.work.after.len(), 2);
         assert_eq!(
             spec.after_reserve(),
             Duration::from_secs(AFTER_RESERVE_SECONDS)
         );
-        let old = FIXED.replacen("\"protocol\": 2", "\"protocol\": 1", 1);
-        assert!(Spec::parse(&old).unwrap_err().contains("need protocol 2"));
-        // A protocol 1 spec is a protocol 1 spec still, and runs as it did.
-        assert_eq!(Spec::parse(SPEC).unwrap().after_reserve(), Duration::ZERO);
-        let v2 = SPEC.replacen("\"protocol\": 1", "\"protocol\": 2", 1);
-        assert_eq!(Spec::parse(&v2).unwrap().protocol, 2);
     }
 
     #[test]
-    fn the_after_reserve_must_leave_the_agent_time() {
+    fn the_after_reserve_must_leave_the_work_time() {
+        let checks = FIXED.replacen(
+            "\"agent\": {}",
+            "\"checks\": [{\"workdir\": \"\", \"argv\": [\"true\"]}]",
+            1,
+        );
         let reserve = |r: &str, t: &str| {
-            FIXED
+            checks
                 .replacen(
                     "\"timeout_seconds\": 600",
                     &format!("\"timeout_seconds\": {t}"),
@@ -3272,20 +3099,18 @@ mod tests {
             .unwrap_err()
             .contains("less than timeout_seconds"));
         // The default reserve of 60 s needs more than 60 s.
-        let short = FIXED.replacen("\"timeout_seconds\": 600", "\"timeout_seconds\": 60", 1);
+        let short = checks.replacen("\"timeout_seconds\": 600", "\"timeout_seconds\": 60", 1);
         assert!(Spec::parse(&short).is_err());
-        let lone = SPEC
-            .replacen("\"protocol\": 1", "\"protocol\": 2", 1)
-            .replacen(
-                "\"work\": {",
-                "\"work\": {\"after_reserve_seconds\": 5, ",
-                1,
-            );
+        let lone = SPEC.replacen(
+            "\"work\": {",
+            "\"work\": {\"after_reserve_seconds\": 5, ",
+            1,
+        );
         assert!(Spec::parse(&lone).unwrap_err().contains("needs work.after"));
     }
 
     #[test]
-    fn a_protocol_2_workdir_may_name_a_mount_but_nothing_outside() {
+    fn a_workdir_may_name_a_mount_but_nothing_outside() {
         let outside = FIXED.replacen("/second/repo", "/elsewhere", 1);
         assert!(Spec::parse(&outside)
             .unwrap_err()
@@ -3296,11 +3121,6 @@ mod tests {
         assert!(Spec::parse(&in_ws).is_ok());
         let prefix = FIXED.replacen("/second/repo", "/secondary", 1);
         assert!(Spec::parse(&prefix).is_err());
-        let checks = r#"{"protocol": 1, "name": "c-1", "backend": "claude-anthropic", "workspace": "/w",
-          "network": false, "work": {"checks": [{"workdir": "/w/app", "argv": ["true"]}]}, "timeout_seconds": 5}"#;
-        assert!(Spec::parse(checks).unwrap_err().contains("relative"));
-        let v2 = checks.replacen("\"protocol\": 1", "\"protocol\": 2", 1);
-        assert!(Spec::parse(&v2).is_ok());
     }
 
     #[test]
@@ -3358,17 +3178,29 @@ mod tests {
         );
         assert_eq!(denies(&kit, &[], false).unwrap(), strings(&["**"]));
         let wild = strings(&["*.example.com"]);
-        assert!(denies(&wild, &strings(&["api.anthropic.com"]), true).is_err());
+        let err = denies(&wild, &strings(&["api.example.com"]), true).unwrap_err();
+        assert!(err.contains("allowed host api.example.com"), "{err}");
+        assert!(denies(&strings(&["**"]), &strings(&["api.anthropic.com"]), true).is_err());
         assert_eq!(
             denies(&wild, &[], true).unwrap(),
             strings(&["*.example.com"])
         );
+        // A wildcard that covers no allowed host is denied: a local engine beside npm's hosts.
+        let engine = strings(&["*.npmjs.org", "registry.npmjs.org", "localhost:11434"]);
+        assert_eq!(
+            denies(&engine, &strings(&["localhost:11434"]), true).unwrap(),
+            strings(&["*.npmjs.org", "registry.npmjs.org", "localhost:80"])
+        );
+        assert_eq!(
+            denies(&wild, &strings(&["api.anthropic.com"]), true).unwrap(),
+            strings(&["*.example.com", "api.anthropic.com:80"])
+        );
     }
 
-    const OPEN: &str = r#"{"protocol": 2, "name": "sf-open", "backend": "claude-anthropic", "workspace": "/w",
+    const OPEN: &str = r#"{"name": "sf-open", "backend": "claude-anthropic", "kits": ["claude-acp"], "workspace": "/w",
       "network": "open", "deny_hosts": ["github.com", "api.github.com", "*.githubusercontent.com", "git.example.org:8443"],
       "host_ports": [8080],
-      "work": {"agent": {"prompt_file": "p.md", "model": "haiku", "max_turns": 3, "args": ["--tools", "Read,WebFetch,WebSearch"]}},
+      "work": {"agent": {}},
       "timeout_seconds": 60}"#;
 
     #[test]
@@ -3380,7 +3212,7 @@ mod tests {
         assert_eq!(doc["network"], "open");
         assert_eq!(doc["deny_hosts"].as_array().unwrap().len(), 4);
         assert!(doc.get("open_probe").is_none());
-        // `true` and `false` write back as they were, so a protocol 1 spec's digest stays.
+        // `true` and `false` write back as they were, so a spec's digest stays.
         let closed = serde_json::to_value(Spec::parse(SPEC).unwrap()).unwrap();
         assert_eq!(closed["network"], true);
         assert!(closed.get("deny_hosts").is_none() && closed.get("host_ports").is_none());
@@ -3400,7 +3232,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_spec_is_refused_with_allow_hosts_in_protocol_1_or_with_bad_fields() {
+    fn an_open_spec_is_refused_with_allow_hosts_or_with_bad_fields() {
         let err = |text: &str| Spec::parse(text).unwrap_err();
         let listed = OPEN.replacen(
             "\"network\"",
@@ -3408,8 +3240,6 @@ mod tests {
             1,
         );
         assert!(err(&listed).contains("allow_hosts must be empty"));
-        let v1 = OPEN.replacen("\"protocol\": 2", "\"protocol\": 1", 1);
-        assert!(err(&v1).contains("needs protocol 2"));
         for field in [
             r#""deny_hosts": ["github.com"]"#,
             r#""open_probe": "example.org""#,
@@ -3444,50 +3274,6 @@ mod tests {
         assert!(err(&probe("raw.githubusercontent.com")).contains("in deny_hosts"));
         let zero = OPEN.replacen("[8080]", "[0]", 1);
         assert!(err(&zero).contains("host_ports"));
-    }
-
-    #[test]
-    fn web_tools_need_an_open_step() {
-        assert_eq!(
-            web_tool(&strings(&["--tools", "Read,WebFetch"])).as_deref(),
-            Some("WebFetch")
-        );
-        assert_eq!(
-            web_tool(&strings(&["--allowedTools=WebSearch"])).as_deref(),
-            Some("WebSearch")
-        );
-        assert_eq!(
-            web_tool(&strings(&[
-                "--allowedTools",
-                "Read",
-                "WebFetch(domain:x.org)"
-            ]))
-            .as_deref(),
-            Some("WebFetch(domain:x.org)")
-        );
-        assert_eq!(
-            web_tool(&strings(&[
-                "--disallowedTools",
-                "WebFetch,WebSearch",
-                "--tools",
-                "Read"
-            ])),
-            None
-        );
-        assert_eq!(web_tool(&strings(&["--tools", "Read"])), None);
-        let closed = SPEC
-            .replacen("\"protocol\": 1", "\"protocol\": 2", 1)
-            .replacen(
-                r#"["--tools", "Read"]"#,
-                r#"["--tools", "Read,WebFetch"]"#,
-                1,
-            );
-        assert!(Spec::parse(&closed)
-            .unwrap_err()
-            .contains("WebFetch needs network \"open\""));
-        // protocol 1 runs as it did
-        let v1 = SPEC.replacen(r#"["--tools", "Read"]"#, r#"["--tools", "WebFetch"]"#, 1);
-        assert!(Spec::parse(&v1).is_ok());
     }
 
     #[test]
@@ -3660,6 +3446,21 @@ mod tests {
         );
         let offline = probes(&strings(&["api.anthropic.com"]), &[], false);
         assert!(offline.iter().all(|p| !p.must_allow));
+        // An entry with a port, a local engine's, is probed on that port.
+        let engine: Vec<String> = probes(&strings(&["localhost:11434"]), &[], true)
+            .iter()
+            .map(|p| format!("{} {} {}", p.protocol, p.target, p.must_allow))
+            .collect();
+        assert_eq!(
+            engine,
+            [
+                "tcp localhost:11434 true",
+                "tcp localhost:80 false",
+                "udp localhost:11434 false"
+            ]
+        );
+        assert_eq!(port_of("https://api.example.com:8443/v1"), Some(8443));
+        assert_eq!(port_of("api.example.com"), None);
     }
 
     fn rule(scope: &str, decision: &str, resources: &[&str]) -> sbx::PolicyRule {
@@ -3762,17 +3563,21 @@ mod tests {
         let mut emit = Emitter::into_buffer(Arc::clone(&buffer));
         emit.phase("create", "start", 0, "");
         emit.sbx("create", &strings(&["sbx", "create"]), Some(0), 12);
-        emit.emit(
-            "agent",
-            "work",
-            serde_json::json!({"line": {"type": "result"}}),
-        );
+        emit.acp(r#"{"jsonrpc": "2.0", "b": 1.50, "a": 2}"#);
+        emit.finish();
         let text = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
         let lines: Vec<serde_json::Value> = text
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
         assert_eq!(lines.len(), 3);
+        // The envelope carries the message as it came, not re-serialised.
+        assert!(
+            text.lines().nth(2).unwrap().starts_with(
+                r#"{"kind":"acp","msg":{"jsonrpc": "2.0", "b": 1.50, "a": 2},"phase":"work","seq":3,"t":""#
+            ),
+            "{text}"
+        );
         for (i, line) in lines.iter().enumerate() {
             assert_eq!(line["seq"], i as u64 + 1);
             assert!(line["t"].as_str().unwrap().ends_with('Z'));
@@ -3782,7 +3587,8 @@ mod tests {
         assert_eq!(lines[0]["status"], "start");
         assert_eq!(lines[1]["argv"], serde_json::json!(["sbx", "create"]));
         assert_eq!(lines[1]["ms"], 12);
-        assert_eq!(lines[2]["line"]["type"], "result");
+        assert_eq!(lines[2]["msg"]["b"], 1.5);
+        assert_eq!(lines[2]["seq"], 3);
     }
 
     #[test]
@@ -3868,7 +3674,11 @@ mod tests {
         assert!(headless::is_subcommand("doctor"));
         assert!(headless::HELP.contains("aisbx step --spec FILE --dir DIR"));
         assert!(headless::HELP.contains("aisbx doctor [--json]"));
-        assert_eq!(main(&strings(&["--protocol"])).unwrap(), 0);
+        // There are no protocol versions: `--protocol` is no flag of step.
+        assert_eq!(
+            main(&strings(&["--protocol"])).unwrap_err().code,
+            EXIT_USAGE
+        );
         assert_eq!(
             main(&strings(&["--dir", "x"])).unwrap_err().code,
             EXIT_USAGE
@@ -3884,7 +3694,7 @@ mod tests {
     #[test]
     fn doctor_text_lists_the_facts_and_problems() {
         let doc = serde_json::json!({
-            "aisbx_version": "0.51.0.3", "step_protocol": 1,
+            "aisbx_version": "0.51.0.3",
             "sbx": {"version": "v0.51.0", "required": "0.51.0", "ok": true, "signed_in": false},
             "sbx_diagnose": {"checks": 20, "findings": [
                 {"id": "disk-space", "status": "warn", "message": "1.2GiB free", "hint": ""},
@@ -3895,7 +3705,7 @@ mod tests {
             "ok": false, "problems": ["not signed in to Docker: run `sbx login`"],
         });
         let text = doctor_text(&doc);
-        assert!(text.contains("aisbx 0.51.0.3  step protocol 1"));
+        assert!(text.starts_with("aisbx 0.51.0.3\n"), "{text}");
         assert!(text.contains("signed in: no"));
         assert!(text.contains("sbx diagnose: 20 checks, 1 to look at"));
         assert!(
@@ -4011,131 +3821,6 @@ mod tests {
         assert!(!quiet.contains("daemon log"), "{quiet}");
     }
 
-    #[test]
-    fn usage_stop_is_protocol_2_with_known_windows_and_thresholds_up_to_1() {
-        let v2 = SPEC.replacen("\"protocol\": 1", "\"protocol\": 2", 1);
-        let with = |spec: &str, stop: &str| {
-            spec.replacen(
-                r#""args": ["--tools", "Read"]"#,
-                &format!(r#""args": ["--tools", "Read"], "usage_stop": {stop}"#),
-                1,
-            )
-        };
-        let spec = Spec::parse(&with(&v2, r#"{"five_hour": 0.95, "seven_day": 1}"#)).unwrap();
-        let stop = spec.work.agent.unwrap().usage_stop.unwrap();
-        assert_eq!((stop.five_hour, stop.seven_day), (Some(0.95), Some(1.0)));
-        assert!(Spec::parse(&with(&v2, "{}")).is_ok());
-        let err = |spec: &str| Spec::parse(spec).unwrap_err();
-        assert!(err(&with(SPEC, r#"{"five_hour": 0.9}"#)).contains("needs protocol 2"));
-        for bad in ["0", "-0.1", "1.01"] {
-            let e = err(&with(&v2, &format!(r#"{{"seven_day": {bad}}}"#)));
-            assert!(
-                e.contains("usage_stop.seven_day must be more than 0"),
-                "{bad}: {e}"
-            );
-        }
-        assert!(err(&with(&v2, r#"{"one_hour": 0.9}"#)).contains("unknown field `one_hour`"));
-    }
-
-    /// The `rate_limit_event` lines of a real agent step, as `take_agent_line` parses them.
-    fn rate_limit_events(name: &str) -> Vec<serde_json::Value> {
-        fixture(name)
-            .lines()
-            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-            .map(|d| d["line"].clone())
-            .filter(|l| l["type"] == "rate_limit_event")
-            .collect()
-    }
-
-    /// A recorded event with other utilizations for the two windows.
-    fn at(event: &serde_json::Value, five_hour: f64, seven_day: f64) -> serde_json::Value {
-        let mut e = event.clone();
-        e["rate_limit_info"]["unifiedWindows"]["five_hour"]["utilization"] = five_hour.into();
-        e["rate_limit_info"]["unifiedWindows"]["seven_day"]["utilization"] = seven_day.into();
-        e
-    }
-
-    #[test]
-    fn usage_follows_the_rate_limit_events_and_names_new_values_only() {
-        let event = &rate_limit_events("agent-fixed.ndjson")[0];
-        let mut usage = Usage::default();
-        assert_eq!(usage.report(), serde_json::Value::Null);
-        // The first event gives a start value for every window.
-        assert_eq!(usage.take(event), ["five_hour", "seven_day"]);
-        assert_eq!(
-            usage.report(),
-            serde_json::json!({
-                "five_hour": {"utilization": 0.07, "status": "allowed", "resets_at": "2026-11-14T17:30:00.000Z"},
-                "seven_day": {"utilization": 0.8, "status": "allowed_warning", "resets_at": "2026-11-17T08:00:00.000Z"},
-            })
-        );
-        assert!(usage.take(event).is_empty());
-        assert_eq!(usage.take(&at(event, 0.08, 0.8)), ["five_hour"]);
-        // Other lines change nothing; a 429 result rejects the window the last event named.
-        let ok = serde_json::json!({"type": "result", "api_error_status": null});
-        assert!(usage.take(&ok).is_empty());
-        assert!(usage
-            .take(&serde_json::json!({"type": "assistant"}))
-            .is_empty());
-        assert_eq!(
-            usage.windows["seven_day"].status.as_deref(),
-            Some("allowed_warning")
-        );
-        usage.take(&serde_json::json!({"type": "result", "api_error_status": 429}));
-        assert_eq!(
-            usage.windows["seven_day"].status.as_deref(),
-            Some("rejected")
-        );
-        assert_eq!(
-            usage.windows["five_hour"].status.as_deref(),
-            Some("allowed")
-        );
-        // An older stream with only the limiting window at the top.
-        let mut old = Usage::default();
-        let top = serde_json::json!({"type": "rate_limit_event", "rate_limit_info": {
-            "rateLimitType": "five_hour", "utilization": 0.5, "status": "allowed", "resetsAt": 1794677400}});
-        assert_eq!(old.take(&top), ["five_hour"]);
-        assert_eq!(old.windows["five_hour"].utilization, Some(0.5));
-    }
-
-    #[test]
-    fn a_recorded_stream_that_crosses_a_threshold_names_the_window() {
-        let event = &rate_limit_events("agent-fixed.ndjson")[0];
-        let stop = |five_hour, seven_day| UsageStop {
-            five_hour,
-            seven_day,
-        };
-        let crossed = |stop: &UsageStop, stream: &[(f64, f64)]| {
-            let mut usage = Usage::default();
-            stream.iter().find_map(|(f, s)| {
-                usage.take(&at(event, *f, *s));
-                stop.crossed(&usage)
-            })
-        };
-        let factory = stop(Some(0.95), Some(0.98));
-        let five = [
-            (0.55, 0.5),
-            (0.8, 0.5),
-            (0.94, 0.51),
-            (0.95, 0.51),
-            (0.99, 0.6),
-        ];
-        assert_eq!(crossed(&factory, &five), Some(("five_hour", 0.95)));
-        let seven = [(0.1, 0.97), (0.12, 0.979), (0.13, 0.98)];
-        assert_eq!(crossed(&factory, &seven), Some(("seven_day", 0.98)));
-        assert_eq!(crossed(&stop(Some(0.95), None), &seven), None);
-        assert_eq!(crossed(&UsageStop::default(), &five), None);
-        // The real events, with a low threshold, as the live test runs it.
-        let mut usage = Usage::default();
-        for e in rate_limit_events("agent-local.ndjson") {
-            usage.take(&e);
-        }
-        assert_eq!(
-            stop(Some(0.01), None).crossed(&usage),
-            Some(("five_hour", 0.01))
-        );
-    }
-
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
     }
@@ -4149,26 +3834,33 @@ mod tests {
         fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
     }
 
-    /// The golden fixtures are the contract another repository tests against: every line has
-    /// the four fixed fields, the phases run in the documented order (`before` and `after`
-    /// inside `work`), and the reports have the documented keys.
+    /// The golden fixtures are the contract the factory tests against: every line has the four
+    /// fixed fields, the phases run in the documented order (`before` and `after` inside `work`,
+    /// the session's events inside `work` too), and the reports have the documented keys.
     #[test]
     fn the_golden_fixtures_follow_the_protocol() {
         let order = [
             "refuse", "create", "prove", "log", "work", "log", "remove", "report",
         ];
+        let kinds = [
+            "phase",
+            "sbx",
+            "check",
+            "warn",
+            "acp",
+            "stopping",
+            "acp_closed",
+        ];
         for name in [
             "checks.ndjson",
-            "agent.ndjson",
             "prewarmed.ndjson",
             "fixed.ndjson",
-            "agent-fixed.ndjson",
             "before-failed.ndjson",
-            "agent-local.ndjson",
-            "agent-usage.ndjson",
             "open.ndjson",
-            "agent-open.ndjson",
             "busy.ndjson",
+            "acp-claude.ndjson",
+            "acp-claude-interrupt.ndjson",
+            "acp-opencode.ndjson",
         ] {
             let mut phases = Vec::new();
             let mut inside = Vec::new();
@@ -4179,13 +3871,15 @@ mod tests {
                     state::parse_rfc3339(d["t"].as_str().unwrap()).is_some(),
                     "{name}"
                 );
-                assert!(
-                    ["phase", "sbx", "agent", "check", "warn", "usage"]
-                        .contains(&d["kind"].as_str().unwrap()),
-                    "{name}: {line}"
-                );
+                let kind = d["kind"].as_str().unwrap();
+                assert!(kinds.contains(&kind), "{name}: {line}");
                 let phase = d["phase"].as_str().unwrap_or_default().to_string();
                 assert!(!phase.is_empty(), "{name}");
+                if ["acp", "stopping", "acp_closed"].contains(&kind) {
+                    assert_eq!(phase, "work", "{name}");
+                    assert_eq!(inside.first().map(String::as_str), Some("work start"));
+                    assert!(!inside.iter().any(|p| p.starts_with("after")), "{name}");
+                }
                 if d["kind"] != "phase" {
                     continue;
                 }
@@ -4213,46 +3907,40 @@ mod tests {
             };
             assert_eq!(done, expected, "{name}");
             let fixed: Vec<&str> = match name {
-                "fixed.ndjson" | "agent-fixed.ndjson" => vec![
+                "fixed.ndjson" => vec![
                     "work start",
                     "before start",
                     "before ok",
                     "after start",
-                    match name {
-                        // The first after entry exits 3; the second runs all the same.
-                        "fixed.ndjson" => "after fail",
-                        _ => "after ok",
-                    },
-                    match name {
-                        "fixed.ndjson" => "work fail",
-                        _ => "work ok",
-                    },
+                    // The first after entry exits 3; the second runs all the same.
+                    "after fail",
+                    "work fail",
                 ],
                 "before-failed.ndjson" => {
                     vec!["work start", "before start", "before fail", "work fail"]
                 }
-                "agent-local.ndjson" => vec!["work start", "after start", "after ok", "work ok"],
-                // The usage stop ends the work with exit 75; after runs all the same.
-                "agent-usage.ndjson" => vec!["work start", "after start", "after ok", "work fail"],
+                "acp-claude.ndjson" => vec!["work start", "after start", "after ok", "work ok"],
+                // Ctrl-C: the work ends `fail` (exit 130); after runs all the same.
+                "acp-claude-interrupt.ndjson" => {
+                    vec!["work start", "after start", "after ok", "work fail"]
+                }
                 "busy.ndjson" => vec![],
                 _ => vec!["work start", "work ok"],
             };
             assert_eq!(inside, fixed, "{name}");
         }
-        for (name, kind, protocol) in [
-            ("checks-report.json", "checks", 1),
-            ("agent-report.json", "agent", 1),
-            ("fixed-report.json", "checks", 2),
-            ("agent-fixed-report.json", "agent", 2),
-            ("before-failed-report.json", "checks", 2),
-            ("agent-local-report.json", "agent", 2),
-            ("agent-usage-report.json", "agent", 2),
-            ("open-report.json", "checks", 2),
-            ("agent-open-report.json", "agent", 2),
-            ("busy-report.json", "checks", 2),
+        for (name, kind) in [
+            ("checks-report.json", "checks"),
+            ("fixed-report.json", "checks"),
+            ("before-failed-report.json", "checks"),
+            ("open-report.json", "checks"),
+            ("busy-report.json", "checks"),
+            ("acp-claude-report.json", "agent"),
+            ("acp-claude-interrupt-report.json", "agent"),
+            ("acp-opencode-report.json", "agent"),
         ] {
             let d: serde_json::Value = serde_json::from_str(&fixture(name)).unwrap();
-            assert_eq!(d["protocol"], protocol, "{name}");
+            assert!(d.get("protocol").is_none(), "{name}: there are no versions");
             for key in [
                 "name",
                 "phase",
@@ -4269,111 +3957,147 @@ mod tests {
                 "image",
                 "sbx_version",
                 "aisbx_version",
+                "sandbox_paths",
             ] {
                 assert!(d.get(key).is_some(), "{name} lacks {key}");
             }
-            for key in ["create", "prove", "work", "remove", "total"] {
+            for key in [
+                "create", "prove", "before", "work", "after", "remove", "total",
+            ] {
                 assert!(d["ms"][key].is_u64(), "{name} ms lacks {key}");
             }
             assert_eq!(d["work"]["kind"], kind, "{name}");
-            let fixed = ["before", "after"];
-            match protocol {
-                1 => {
-                    assert!(fixed.iter().all(|k| d["ms"].get(k).is_none()), "{name}");
-                    assert!(fixed.iter().all(|k| d["work"].get(k).is_none()), "{name}");
-                    assert!(d.get("sandbox_paths").is_none(), "{name}");
+            assert!(d["work"]["started"].is_boolean(), "{name}");
+            assert!(d["network"]["mode"].is_string(), "{name}");
+            assert!(d["sandbox_paths"]["workspace"].is_string(), "{name}");
+            for entry in ["before", "after"]
+                .iter()
+                .flat_map(|k| d["work"][k].as_array().unwrap())
+            {
+                for key in ["index", "argv", "workdir", "exit", "ms", "timed_out"] {
+                    assert!(entry.get(key).is_some(), "{name}: an entry lacks {key}");
                 }
-                _ => {
-                    assert!(fixed.iter().all(|k| d["ms"][k].is_u64()), "{name}");
-                    assert!(d["work"]["started"].is_boolean(), "{name}");
-                    assert!(d["sandbox_paths"]["workspace"].is_string(), "{name}");
-                    for entry in fixed.iter().flat_map(|k| d["work"][k].as_array().unwrap()) {
-                        for key in ["index", "argv", "workdir", "exit", "ms", "timed_out"] {
-                            assert!(entry.get(key).is_some(), "{name}: an entry lacks {key}");
-                        }
-                    }
+            }
+            if kind == "agent" {
+                let acp = &d["work"]["acp"];
+                for key in [
+                    "kit",
+                    "adapter",
+                    "messages_in",
+                    "messages_out",
+                    "bytes_in",
+                    "bytes_out",
+                    "closed_by",
+                ] {
+                    assert!(acp.get(key).is_some(), "{name}: work.acp lacks {key}");
+                }
+                for gone in ["lines", "init_seen", "result_seen", "usage", "transport"] {
+                    assert!(d["work"].get(gone).is_none(), "{name}: {gone}");
                 }
             }
         }
-        let agent: serde_json::Value = serde_json::from_str(&fixture("agent-report.json")).unwrap();
-        assert!(
-            agent["work"]["init_seen"].as_bool().unwrap()
-                && agent["work"]["result_seen"].as_bool().unwrap()
-        );
         let failed: serde_json::Value =
             serde_json::from_str(&fixture("before-failed-report.json")).unwrap();
         assert_eq!(failed["exit"], EXIT_BEFORE);
         assert_eq!(failed["phase"], "work");
         assert_eq!(failed["work"]["started"], false);
         assert_eq!(failed["work"]["after"], serde_json::json!([]));
-        // The after entry found no local hook's marker and no CLAUDE.local.md loaded.
-        let local: serde_json::Value =
-            serde_json::from_str(&fixture("agent-local-report.json")).unwrap();
-        assert_eq!(local["work"]["after"][0]["exit"], 0);
-        // The usage stop: the window that reached its threshold, its reset, and after ran.
-        let usage: serde_json::Value =
-            serde_json::from_str(&fixture("agent-usage-report.json")).unwrap();
-        assert_eq!(usage["exit"], EXIT_USAGE_STOP);
-        assert_eq!(
-            (&usage["ok"], &usage["phase"]),
-            (&true.into(), &"report".into())
-        );
-        let work = &usage["work"];
-        assert_eq!(work["stopped"], "usage");
-        let window = work["usage_stop"]["window"].as_str().unwrap();
-        assert_eq!(work["usage_stop"]["threshold"], 0.01);
-        assert_eq!(
-            work["usage_stop"]["resets_at"],
-            work["usage"][window]["resets_at"]
-        );
-        assert!(
-            state::parse_rfc3339(work["usage"]["seven_day"]["resets_at"].as_str().unwrap())
-                .is_some()
-        );
-        assert_eq!(work["after"][0]["exit"], 0);
-        let events: Vec<serde_json::Value> = fixture("agent-usage.ndjson")
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        let windows: Vec<&str> = events
-            .iter()
-            .filter(|e| e["kind"] == "usage")
-            .map(|e| e["window"].as_str().unwrap())
-            .collect();
-        assert_eq!(windows, ["five_hour", "seven_day"]);
         let fixed: serde_json::Value = serde_json::from_str(&fixture("fixed-report.json")).unwrap();
         assert_eq!(fixed["exit"], headless::EXIT_TIMEOUT);
         assert_eq!(fixed["ok"], true);
         assert_eq!(fixed["work"]["after"][1]["exit"], 0);
+        // The sessions: ended by the caller; the interrupted one cancelled in the window.
+        let claude: serde_json::Value =
+            serde_json::from_str(&fixture("acp-claude-report.json")).unwrap();
+        assert_eq!(
+            (&claude["exit"], &claude["work"]["acp"]["closed_by"]),
+            (&0.into(), &"caller".into())
+        );
+        assert_eq!(claude["work"]["acp"]["kit"], "claude-acp");
+        let interrupted: serde_json::Value =
+            serde_json::from_str(&fixture("acp-claude-interrupt-report.json")).unwrap();
+        assert_eq!(interrupted["exit"], headless::EXIT_INTERRUPTED);
+        assert_eq!(interrupted["work"]["stopped"], "interrupt");
+        assert_eq!(interrupted["work"]["acp"]["closed_by"], "caller");
+        let opencode: serde_json::Value =
+            serde_json::from_str(&fixture("acp-opencode-report.json")).unwrap();
+        assert_eq!(opencode["work"]["acp"]["adapter"], "opencode acp");
         for name in [
             "checks-spec.json",
-            "agent-spec.json",
             "fixed-spec.json",
-            "agent-fixed-spec.json",
             "before-failed-spec.json",
-            "agent-local-spec.json",
-            "agent-usage-spec.json",
             "open-spec.json",
-            "agent-open-spec.json",
             "busy-spec.json",
+            "acp-claude-spec.json",
+            "acp-claude-interrupt-spec.json",
+            "acp-opencode-spec.json",
         ] {
             Spec::parse(&fixture(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
-        // An open step: the mode, where it went, and its proof.
-        for name in ["open-report.json", "agent-open-report.json"] {
-            let d: serde_json::Value = serde_json::from_str(&fixture(name)).unwrap();
-            assert_eq!(d["network"]["mode"], "open", "{name}");
-            assert!(
-                d["network"]["foreign"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&"example.com:443".into()),
-                "{name}"
-            );
+        // The wire logs: every message once, the adapter's in the order the caller got them.
+        for name in ["acp-claude", "acp-claude-interrupt", "acp-opencode"] {
+            let log: Vec<serde_json::Value> = fixture(&format!("{name}-acp.ndjson"))
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            let from_adapter: Vec<&serde_json::Value> = log
+                .iter()
+                .filter(|l| l["dir"] == "in")
+                .map(|l| &l["msg"])
+                .collect();
+            let events: Vec<serde_json::Value> = fixture(&format!("{name}.ndjson"))
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            let forwarded: Vec<&serde_json::Value> = events
+                .iter()
+                .filter(|e| e["kind"] == "acp")
+                .map(|e| &e["msg"])
+                .collect();
+            assert_eq!(from_adapter, forwarded, "{name}");
+            assert!(log.iter().any(|l| l["dir"] == "out"), "{name}");
         }
-        let spec = Spec::parse(&fixture("agent-open-spec.json")).unwrap();
-        let policy: serde_json::Value =
-            serde_json::from_str(&fixture("agent-open-policy.json")).unwrap();
+        // The relay against the fake adapter (core/tests/step_relay.rs writes these).
+        for name in [
+            "relay-session",
+            "relay-interrupt",
+            "relay-adapter-closed",
+            "relay-adapter-hygiene",
+        ] {
+            let events: Vec<serde_json::Value> = fixture(&format!("{name}.ndjson"))
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            for (i, e) in events.iter().enumerate() {
+                assert_eq!(e["seq"], i as u64 + 1, "{name}");
+                assert_eq!(e["phase"], "work", "{name}");
+                assert!(kinds.contains(&e["kind"].as_str().unwrap()), "{name}");
+            }
+            for line in fixture(&format!("{name}-stdin.ndjson")).lines() {
+                let d: serde_json::Value = serde_json::from_str(line).unwrap();
+                assert_eq!(d["kind"], "acp", "{name}");
+                assert_eq!(d["msg"]["jsonrpc"], "2.0", "{name}");
+            }
+            for line in fixture(&format!("{name}-acp.ndjson")).lines() {
+                let d: serde_json::Value = serde_json::from_str(line).unwrap();
+                assert!(
+                    ["in", "out"].contains(&d["dir"].as_str().unwrap()),
+                    "{name}"
+                );
+                assert!(
+                    d.get("msg").is_some() || d.get("raw").is_some() || d.get("raw_b64").is_some()
+                );
+            }
+        }
+        // An open step: the mode, where it went, and its proof.
+        let open: serde_json::Value = serde_json::from_str(&fixture("open-report.json")).unwrap();
+        assert_eq!(open["network"]["mode"], "open");
+        assert_eq!(
+            open["network"]["foreign"],
+            serde_json::json!(["example.com:443"])
+        );
+        let spec = Spec::parse(&fixture("open-spec.json")).unwrap();
+        let policy: serde_json::Value = serde_json::from_str(&fixture("open-policy.json")).unwrap();
         let probed: Vec<(String, bool)> = policy["probes"]
             .as_array()
             .unwrap()

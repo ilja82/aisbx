@@ -1,0 +1,6 @@
+{"name": "sf-step-7", "backend": "claude-anthropic", "kits": ["claude-acp"], "workspace": "/private/tmp/sf-step/7/ws",
+ "allow_hosts": ["api.anthropic.com"], "probe_hosts": ["github.com"],
+ "work": {"agent": {"stop_grace_seconds": 10},
+          "after": [{"workdir": "", "argv": ["sh", "-c", "! pgrep -f '[c]laude-agent-acp' && echo after > after.txt"]}],
+          "after_reserve_seconds": 30},
+ "timeout_seconds": 300}

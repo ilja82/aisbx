@@ -5,7 +5,6 @@
     "github.com",
     "api.github.com",
     "*.githubusercontent.com",
-    "git.example.org",
     "**:80",
     "localhost",
     "host.docker.internal",
@@ -19,7 +18,7 @@
     "fc00::/7",
     "fe80::/10"
   ],
-  "key": "bbf328701af05ffd20a0ea30fd6577c92823cde6f72825d66257456f52793d59",
+  "key": "816ea740787683507c30f27c7ce6653c10f44d751e89dcef016e256ebf065cb0",
   "network": "open",
   "ok": true,
   "probes": [
@@ -67,13 +66,6 @@
     },
     {
       "allowed": false,
-      "detail": "Denied: git.example.org:443 — denied by local rule",
-      "must_allow": false,
-      "protocol": "tcp",
-      "target": "git.example.org:443"
-    },
-    {
-      "allowed": false,
       "detail": "Denied: localhost:443 — denied by local rule",
       "must_allow": false,
       "protocol": "tcp",
@@ -85,6 +77,20 @@
       "must_allow": false,
       "protocol": "tcp",
       "target": "localhost:443"
+    },
+    {
+      "allowed": false,
+      "detail": "Denied: localhost:8080 — denied by local rule",
+      "must_allow": false,
+      "protocol": "tcp",
+      "target": "host.docker.internal:8080"
+    },
+    {
+      "allowed": false,
+      "detail": "Denied: localhost:8080 — denied by local rule",
+      "must_allow": false,
+      "protocol": "tcp",
+      "target": "localhost:8080"
     },
     {
       "allowed": false,
@@ -232,21 +238,6 @@
       "methods": [],
       "resources": [
         "*.githubusercontent.com"
-      ],
-      "scope": "sandbox",
-      "status": "active",
-      "targets": [],
-      "type": "network"
-    },
-    {
-      "actions": [
-        "net:connect:tcp",
-        "net:connect:udp"
-      ],
-      "decision": "deny",
-      "methods": [],
-      "resources": [
-        "git.example.org"
       ],
       "scope": "sandbox",
       "status": "active",

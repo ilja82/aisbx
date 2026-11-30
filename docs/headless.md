@@ -37,7 +37,7 @@ They use the same kits, sandbox names, LiteLLM connections and setup tokens, and
 | `aisbx skills` | `sbx skills ls --json`; `on` and `off` for one sandbox also `sbx ls --json`. The switches are a file in the aisbx state folder |
 | `aisbx status` | `sbx ls --json`, `sbx inspect --json` and `sbx policy approval ls --json` |
 | `aisbx stop` / `rm` | `sbx stop` / `sbx rm --force` |
-| `aisbx step` | `up` with `--deny-network`, `sbx policy ls`, `sbx policy check network` (in parallel), `sbx policy log`, the agent or checks and the commands before and after them through `sbx exec`, `sbx inspect`, then `rm` and `sbx ls` to prove the removal ([The step protocol](step-protocol.md)) |
+| `aisbx step` | `up` with `--deny-network`, `sbx policy ls`, `sbx policy check network` (in parallel), `sbx policy log`, the ACP adapter (`sbx exec -i`) or the checks and the commands before and after them through `sbx exec`, `sbx inspect`, then `rm` and `sbx ls` to prove the removal ([The step protocol](step-protocol.md)) |
 | `aisbx kit build` | `sbx kit validate` for each kit folder a step would create from |
 | `aisbx doctor` | `sbx version --json`, `sbx ls --json`, `sbx policy ls --json`, `sbx diagnose --format json`; when a check fails, `sbx daemon logs --tail 20`; the kit folders on this computer; with `--kit`, `sbx template ls --json` |
 
@@ -264,27 +264,29 @@ $ aisbx run nightly --prompt-file task.md --model opus --effort xhigh \
 ### `aisbx step`
 
 `step --spec FILE --dir DIR` runs one unit of work in a fresh sandbox and removes the sandbox again, all in one
-process: create with every unwanted host denied, prove the network, run the agent or a list of check commands
-(with the spec's fixed commands before and after it), read the proxy log, remove, report. A script calls it once per pipeline step, reads NDJSON events from stdout while
-it runs, and finds the artefacts (`stream.ndjson` or `checks.json`, `policy.json`, the proxy logs, `report.json`) in
-`DIR` afterwards. A spec may also open the whole web on 443 to a research step, with a proven deny list. `--prewarm`
-creates and proves only, for a later step with the same spec. `step --protocol`
-prints the protocol version a script pins. [The step protocol](step-protocol.md) is the contract, with the spec
-file, every event, the report and the exit codes.
+process: create with every unwanted host denied, prove the network, run a session with the agent or a list of check
+commands (with the spec's fixed commands before and after it), read the proxy log, remove, report. A script calls it
+once per pipeline step, reads NDJSON events from stdout while it runs, and finds the artefacts (`acp.ndjson` or
+`checks.json`, `policy.json`, the proxy logs, `report.json`) in `DIR` afterwards. In an agent step the script is the
+[ACP](https://agentclientprotocol.com) client: its messages go in on the step's stdin and the harness's come out on
+stdout, through the adapter an ACP kit (`claude-acp`, `opencode-acp`) puts in the sandbox. A spec may also open the
+whole web on 443 to a research step, with a proven deny list. `--prewarm` creates and proves only, for a later step
+with the same spec. There are no protocol versions: the spec is strict, and an unknown field is exit 2.
+[The step protocol](step-protocol.md) is the contract, with the spec file, the pipe, every event, the report and
+the exit codes.
 
 ### `aisbx kit build`
 
 `kit build --kit NAME… [--backend B] [--json]` builds the kit images a step with these kits and backend creates
 from, or finds them built, outside any step. A step whose spec says `kits_prebuilt` then never builds: it creates
-from them, or stops at once. `--backend` defaults to `claude-anthropic`. [Kit images](step-protocol.md#kit-images-protocol-2)
+from them, or stops at once. `--backend` defaults to `claude-anthropic`. [Kit images](step-protocol.md#kit-images)
 describes the output and the image key.
 
 ### `aisbx doctor`
 
-`doctor [--json]` says what a script needs before its first `up` or `step`: the aisbx version and its step
-protocol, the sbx version and whether it is new enough, whether sbx is signed in, whether the policy has its
+`doctor [--json]` says what a script needs before its first `up` or `step`: the aisbx version, the sbx version and whether it is new enough, whether sbx is signed in, whether the policy has its
 deny-all fallback, the user kit folders searched, every kit found or skipped, and how many steps may run at once
-and run now (`step_concurrency`, see [Several steps at once](step-protocol.md#several-steps-at-once-protocol-2)). It
+and run now (`step_concurrency`, see [Several steps at once](step-protocol.md#several-steps-at-once)). It
 exits 0 whatever it finds; the `problems` list and `ok` say what is wrong.
 
 `doctor --kit K[,K…] [--kit …] [--backend B]` also says, for each kit set, whether its kit images are `ready` for a

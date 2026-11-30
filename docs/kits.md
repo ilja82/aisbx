@@ -40,6 +40,8 @@ Pick the kits in the create wizard (`n`, or **New sandbox**). You can add an *ad
 | `host-pip` | stackable mixin | the host's pip and uv caches, read-only, through sandbox-local overlays |
 | `host-skills` | stackable mixin, deprecated | the host's own skills (`~/.agents/skills`, `~/.claude/skills`), read-only and live; import them on `K` instead ([Deprecations](deprecations.md#host-skills)) |
 | `pkg-cache` | stackable mixin, headless only | installs npm/pip/uv/cargo dependencies offline from a cache the caller mounted read-only |
+| `claude-acp` | stackable mixin, headless only | the ACP adapter `claude-agent-acp` 0.113.0 on its own Node 22, for `aisbx step` on the Claude Code backends ([ACP adapters](addons.md#acp-adapters-claude-acp-opencode-acp--aisbx-step-only)) |
+| `opencode-acp` | stackable mixin, headless only | the launcher of `opencode acp`, OpenCode's own ACP server, for `aisbx step` on the OpenCode backends |
 | `web` | stackable mixin | full web egress for the agents' fetch and search tools |
 | `remote-dev` | stackable mixin | lets VS Code / Cursor / JetBrains install their server inside |
 | `statusline` | stackable mixin, add-able | a Claude Code status line with the sandbox, its kits, session usage and subagents |
@@ -51,6 +53,9 @@ Pick the kits in the create wizard (`n`, or **New sandbox**). You can add an *ad
 - `files/`: the kit's scripts, copied to `/usr/local/lib/aisbx/`.
 - `harnesses.txt` (optional): the agents a mixin works with, one per line (`claude`, `opencode`, `codex`, `agy`,
   `pi`). The dashboard offers the mixin only for those. Without the file the kit works with every agent.
+- `acp.txt` (ACP kits only): one line, the ACP adapter's name and pinned version. It marks the kit as the adapter of
+  an `aisbx step` agent step, which runs the kit's launcher `/usr/local/bin/aisbx-acp`
+  ([ACP kits](step-protocol.md#acp-kits)).
 
 ### Gateways, base URLs and markers
 

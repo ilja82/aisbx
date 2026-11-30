@@ -1,0 +1,13 @@
+#!/bin/sh
+# aisbx-acp of the claude-acp kit: what `aisbx step` runs, with no arguments, to speak ACP on stdin
+# and stdout. claude-agent-acp with the kit's own Node, speaking ACP v1, running the workload's
+# Claude Code: the one on PATH, or the native install in ~/.local/bin. A CLAUDE_CODE_EXECUTABLE
+# that is set already wins.
+if [ -z "${CLAUDE_CODE_EXECUTABLE:-}" ]; then
+  CLAUDE_CODE_EXECUTABLE=$(command -v claude 2>/dev/null) || CLAUDE_CODE_EXECUTABLE="$HOME/.local/bin/claude"
+  export CLAUDE_CODE_EXECUTABLE
+fi
+CLAUDE_AGENT_ACP_PROTOCOL=v1
+export CLAUDE_AGENT_ACP_PROTOCOL
+d=/usr/local/lib/aisbx/claude-acp
+exec "$d/node" "$d/pkg/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"

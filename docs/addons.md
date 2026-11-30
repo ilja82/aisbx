@@ -297,6 +297,23 @@ $ aisbx up --mount <dir>:ro --kit pkg-cache …
 copies it into the sandbox and sets npm, pip, uv and cargo offline. Then `npm ci`, `uv sync --frozen`,
 `uv pip install -r requirements.txt` and cargo resolve with no network.
 
+## ACP adapters (`claude-acp`, `opencode-acp`) — `aisbx step` only
+
+An agent step of [`aisbx step`](step-protocol.md#an-agent-step-over-acp) talks to the harness over the
+[Agent Client Protocol](https://agentclientprotocol.com): the caller is the ACP client, and the adapter runs in the
+sandbox. The step names exactly one of these kits, the one for its backend's harness. The dashboard never offers them,
+and `e` never adds them; a sandbox without one is unchanged.
+
+- **`claude-acp`** installs `@agentclientprotocol/claude-agent-acp` 0.113.0 with its own Node 22 under
+  `/usr/local/lib/aisbx/claude-acp`, without its optional packages (its own Claude Code). The launcher
+  `/usr/local/bin/aisbx-acp` points it at the workload's Claude Code and speaks ACP v1. About 120 MB.
+- **`opencode-acp`** installs only the launcher: it runs `opencode acp`, the ACP server built into the workload's
+  OpenCode 2.x.
+
+Both are pinned at build time, download nothing at run time, open no host, and set no permission mode or other
+setting: those are the caller's, in its session. On OpenCode the backend's own config decides permissions
+([why](step-protocol.md#the-permission-mode-is-the-callers-with-one-exception)).
+
 ## Status line inside the sandbox
 
 `statusline` adds a two-line [Claude Code status line](https://code.claude.com/docs/en/statusline), so you can tell

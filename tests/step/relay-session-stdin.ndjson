@@ -1,0 +1,4 @@
+{"kind": "acp", "msg": {"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}}
+{"kind": "acp", "msg": {"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/w","mcpServers":[]}}}
+{"kind": "acp", "msg": {"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s","n":1,"prompt":[{"type":"text","text":"turn 1"}]}}}
+{"kind": "acp", "msg": {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s","n":2,"prompt":[{"type":"text","text":"turn 2"}]}}}

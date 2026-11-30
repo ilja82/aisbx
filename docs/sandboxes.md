@@ -30,6 +30,7 @@ Press `e` to add or remove kits.
 | `jdk25`, `rtk`, `statusline`, `swiftlint` | adds the kit live, in about a minute; the workspace, session history and installed tools stay |
 | `web`, `remote-dev`, `rust`, `headroom`, `ponytail` | fails, because the kit widens the network rules; the dashboard offers a rebuild |
 | `host-npm`, `host-pip`, `host-gradle`, `host-gradle-properties`, `host-maven`, `host-skills` | fails, because the kit needs mounts fixed at creation; the dashboard offers a rebuild |
+| `pkg-cache`, `claude-acp`, `opencode-acp` | not offered: headless only; the ACP kits are for [`aisbx step`](step-protocol.md#acp-kits) alone |
 
 To remove a kit, rebuild: sbx has no "kit remove".
 

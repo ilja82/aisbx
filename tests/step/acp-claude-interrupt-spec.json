@@ -1,0 +1,5 @@
+{"name": "sf-step-11", "backend": "claude-anthropic", "kits": ["claude-acp"], "workspace": "/private/tmp/sf-step/11/ws",
+ "allow_hosts": ["api.anthropic.com"],
+ "work": {"agent": {"stop_grace_seconds": 30},
+          "after": [{"workdir": "", "argv": ["sh", "-c", "! pgrep -f '[c]laude-agent-acp' && ! pgrep -f '^python3 -c import time'"]}]},
+ "timeout_seconds": 400}

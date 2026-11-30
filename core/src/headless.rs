@@ -91,10 +91,10 @@ HEADLESS USE — the same kits and names as the dashboard, for scripts:
 
     aisbx step --spec FILE --dir DIR [--prewarm]
         One unit of work in a fresh sandbox, in one process: create, close the network, prove
-        it, run the agent or the checks, read the proxy log, remove the sandbox, report.
-        NDJSON events on stdout, the artefacts in DIR; docs/step-protocol.md is the contract.
+        it, run the checks or an ACP session with the agent, read the proxy log, remove the
+        sandbox, report. NDJSON events on stdout, the ACP messages to the agent on stdin, the
+        artefacts in DIR; docs/step-protocol.md is the contract.
         --prewarm              create and prove only; a later step with the same spec continues
-    aisbx step --protocol          print the step protocol version
     aisbx kit build --kit NAME… [--backend B] [--json]
         Build (or find cached) the kit images a step with these kits and backend (default
         claude-anthropic) creates from, so that a step with kits_prebuilt never builds. Prints
@@ -1984,7 +1984,17 @@ pub(crate) fn interrupt_follows(interrupted: impl Fn() -> bool) -> bool {
 /// wait up to fifteen seconds for the `sbx exec` client to end, and stop the sandbox itself if
 /// the agent stays. `aisbx run` and `aisbx step` share it.
 pub(crate) fn stop_agent(child: &mut Child, name: &str, run_dir: &str) -> Option<ExitStatus> {
-    quiet(&sbx::headless_kill_argv(name, run_dir));
+    stop_agent_within(child, name, run_dir, None)
+}
+
+/// [`stop_agent`] with `term_seconds` between TERM and KILL instead of ten.
+pub(crate) fn stop_agent_within(
+    child: &mut Child,
+    name: &str,
+    run_dir: &str,
+    term_seconds: Option<u64>,
+) -> Option<ExitStatus> {
+    quiet(&sbx::headless_kill_argv_within(name, run_dir, term_seconds));
     let grace = Instant::now() + Duration::from_secs(15);
     while Instant::now() < grace {
         if let Ok(Some(status)) = child.try_wait() {
