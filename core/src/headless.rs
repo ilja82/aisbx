@@ -3356,7 +3356,7 @@ fn litellm_rm(raw: &[String]) -> Outcome {
 
 /// `up`'s connection: the one named, else the only one. Several without `--litellm` is a usage
 /// error naming them — `last` (the dashboard's last used) is only ever *named*, never chosen.
-fn pick_connection(
+pub(crate) fn pick_connection(
     all: &[litellm::Connection],
     wanted: Option<&str>,
     last: Option<&str>,
