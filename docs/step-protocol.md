@@ -26,6 +26,9 @@ One JSON object. Unknown fields are an error (exit 2).
 |---|---|---|
 | `name` | string | sandbox name, fresh and unique; the step refuses a name that exists |
 | `backend` | string | backend kit, e.g. `claude-anthropic`; its harness is the agent of an agent step |
+| `token` | string | the named setup token (`aisbx up --token`): required with `claude-token`, a spec error with any other backend |
+| `litellm` | string | the LiteLLM connection (`--litellm`), only with the LiteLLM backends (`claude-litellm`, `opencode-litellm`); without it the only one on the host, and with several a spec error naming them |
+| `local` | string | the local engine (`--local`), only with the `*-local` backends; without it the only one on the host, the same rule |
 | `kits` | [string] | addon kits; an agent step names exactly one [ACP kit](#acp-kits) here; `host-gradle-properties` copies the host's `~/.gradle/gradle.properties`, which may hold secrets, into the step's sandbox |
 | `workspace` | string | host folder mounted read-write at its own path |
 | `mounts` | [{`path`, `readonly`}] | extra host folders at their own paths |

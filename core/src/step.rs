@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::headless::{self, Args, Fail, Outcome};
 use crate::kit_build::{self, KitSet};
 use crate::kits::{self, Catalog};
-use crate::{bindings, sbx, skill_select, state, step_relay};
+use crate::{bindings, litellm, sbx, skill_select, state, step_relay};
 
 /// A `work.before` entry failed: the agent did not start.
 pub const EXIT_BEFORE: u8 = 1;
@@ -60,6 +60,15 @@ const STOP_GRACE_SECONDS: u64 = 10;
 pub struct Spec {
     pub name: String,
     pub backend: String,
+    /// The named setup token, for `claude-token` (required there, refused elsewhere).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    /// The LiteLLM connection, for the LiteLLM backends; without it the only one on the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub litellm: Option<String>,
+    /// The local engine, for the `*-local` backends; without it the only one on the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<String>,
     #[serde(default)]
     pub kits: Vec<String>,
     pub workspace: PathBuf,
@@ -1323,6 +1332,70 @@ pub fn running_steps(dir: &Path) -> usize {
     held_slots(dir).map_or(0, |held| held.len())
 }
 
+/// `token`, `litellm` and `local` of the spec, checked against the backend as `up` checks its flags,
+/// and turned into `up`'s flags with the name resolved: the connection named, else the only one of
+/// its kind on the host. Every error is a spec error (exit 2), before anything ran.
+fn account_args(
+    spec: &Spec,
+    account: Option<kits::Account>,
+    connections: impl FnOnce() -> Vec<litellm::Connection>,
+) -> Result<Vec<String>, String> {
+    let backend = &spec.backend;
+    let mut argv = Vec::new();
+    match (&spec.token, account == Some(kits::Account::Token)) {
+        (None, true) => {
+            return Err(format!(
+                "{backend} authenticates with a named setup token: set token"
+            ))
+        }
+        (Some(_), false) => {
+            return Err(format!(
+                "token is only for the setup-token backend, not {backend}"
+            ))
+        }
+        (Some(t), true) if !sbx::token_name_ok(t) => {
+            return Err(format!(
+                "token {t:?}: token names are lower-case letters, digits and dashes"
+            ))
+        }
+        (Some(t), true) => argv.extend(["--token".to_string(), t.clone()]),
+        (None, false) => {}
+    }
+    let kind = litellm::kind_of_backend(backend);
+    let (flag, wanted) = match (kind, &spec.litellm, &spec.local) {
+        (None, None, None) => return Ok(argv),
+        (Some(litellm::Kind::Gateway), wanted, None) => ("--litellm", wanted),
+        (Some(litellm::Kind::Local), None, wanted) => ("--local", wanted),
+        (Some(litellm::Kind::Local), Some(_), _) => {
+            return Err(format!(
+                "{backend} runs on a local engine: set local, not litellm"
+            ))
+        }
+        (_, _, Some(_)) => {
+            return Err(format!(
+                "local is only for the *-local backends, not {backend}"
+            ))
+        }
+        (None, Some(_), _) => {
+            return Err(format!(
+                "litellm is only for the LiteLLM backends, not {backend}"
+            ))
+        }
+    };
+    let kind = kind.expect("a connection flag only for a backend with a kind");
+    let all: Vec<litellm::Connection> = connections()
+        .into_iter()
+        .filter(|c| c.kind() == kind)
+        .collect();
+    let conn = headless::pick_connection(&all, wanted.as_deref(), None, kind).map_err(|f| {
+        f.message
+            .replace("--litellm", "litellm")
+            .replace("--local", "local")
+    })?;
+    argv.extend([flag.to_string(), conn.name]);
+    Ok(argv)
+}
+
 /// The ACP kit of a step, out of its addons: an agent step needs exactly one, for the backend's
 /// `harness`, and a checks step none. `(name, adapter)`, the adapter as the kit's
 /// [`kits::ACP_FILE`] names it.
@@ -1390,6 +1463,8 @@ pub(crate) fn main(raw: &[String]) -> Outcome {
     let backend = catalog
         .backend(&spec.backend)
         .ok_or_else(|| Fail::usage(format!("no backend kit {:?}", spec.backend)))?;
+    let account = account_args(&spec, backend.account(), litellm::load_all)
+        .map_err(|e| Fail::usage(format!("{spec_path}: {e}")))?;
     let mut kit_dirs = vec![backend.kit.dir.clone()];
     let mut addons = Vec::new();
     for kit in &spec.kits {
@@ -1446,6 +1521,7 @@ pub(crate) fn main(raw: &[String]) -> Outcome {
         deny,
         kit_dirs,
         kit_set,
+        account,
         dir,
         prewarm: args.has("prewarm"),
         emit: Emitter::stdout(),
@@ -1468,6 +1544,8 @@ struct Step {
     kit_dirs: Vec<PathBuf>,
     /// With `kits_prebuilt`: the kit folders the create passes, to look their images up.
     kit_set: Option<KitSet>,
+    /// `--token`, `--litellm` or `--local` with the name, for the create (see [`account_args`]).
+    account: Vec<String>,
     dir: PathBuf,
     prewarm: bool,
     emit: Emitter,
@@ -1726,6 +1804,7 @@ impl Step {
             "--name".into(),
             self.spec.name.clone(),
         ];
+        argv.extend(self.account.iter().cloned());
         for kit in &self.spec.kits {
             argv.extend(["--kit".into(), kit.clone()]);
         }
@@ -2896,6 +2975,103 @@ mod tests {
       "allow_hosts": ["api.anthropic.com"], "probe_hosts": ["github.com", "example.com"],
       "work": {"agent": {}},
       "timeout_seconds": 60}"#;
+
+    #[test]
+    fn token_litellm_and_local_go_to_the_create_checked_like_ups_flags() {
+        use kits::Account;
+        let spec = |backend: &str, extra: &str| {
+            Spec::parse(&format!(
+                r#"{{"name": "sf-a", "backend": "{backend}", {extra} "workspace": "/w",
+                  "work": {{"checks": [{{"workdir": "", "argv": ["true"]}}]}}, "timeout_seconds": 60}}"#
+            ))
+            .unwrap()
+        };
+        let gw = |n: &str| litellm::Connection::new(n, format!("https://{n}.example.com"));
+        let engine = |n: &str| litellm::Connection::new(n, format!("{}11434", litellm::LOCAL_URL));
+        let hosts = || vec![gw("acme"), gw("beta"), engine("ollama")];
+        let args = |s: &Spec, a: Option<Account>| account_args(s, a, hosts);
+
+        // No account, no connection: nothing to add, and nothing is looked up.
+        let plain = spec("claude-anthropic", "");
+        assert_eq!(
+            account_args(&plain, Some(Account::Login), || unreachable!()),
+            Ok(vec![])
+        );
+
+        // claude-token needs a valid token name, and only it takes one.
+        let token = spec("claude-token", r#""token": "work","#);
+        assert_eq!(
+            args(&token, Some(Account::Token)).unwrap(),
+            ["--token", "work"]
+        );
+        let missing = args(&spec("claude-token", ""), Some(Account::Token)).unwrap_err();
+        assert!(missing.contains("set token"), "{missing}");
+        let bad = args(
+            &spec("claude-token", r#""token": "Work!","#),
+            Some(Account::Token),
+        )
+        .unwrap_err();
+        assert!(bad.contains("token names"), "{bad}");
+        let wrong = args(
+            &spec("claude-anthropic", r#""token": "work","#),
+            Some(Account::Login),
+        )
+        .unwrap_err();
+        assert!(
+            wrong.contains("only for the setup-token backend"),
+            "{wrong}"
+        );
+
+        // A gateway backend: the named connection, and with two and none named, a spec error.
+        let named = spec("opencode-litellm", r#""litellm": "beta","#);
+        assert_eq!(args(&named, None).unwrap(), ["--litellm", "beta"]);
+        let several = args(&spec("claude-litellm", ""), None).unwrap_err();
+        assert!(several.contains("pick one: litellm"), "{several}");
+        let gone = args(&spec("claude-litellm", r#""litellm": "gone","#), None).unwrap_err();
+        assert!(gone.contains("no LiteLLM connection gone"), "{gone}");
+
+        // A local backend: the only engine, resolved to its name, or the one named.
+        assert_eq!(
+            args(&spec("claude-local", ""), None).unwrap(),
+            ["--local", "ollama"]
+        );
+        assert_eq!(
+            args(&spec("opencode-local", r#""local": "ollama","#), None).unwrap(),
+            ["--local", "ollama"]
+        );
+
+        // The wrong field for the backend, or one for a backend without a connection.
+        for (backend, extra, want) in [
+            (
+                "claude-local",
+                r#""litellm": "acme","#,
+                "set local, not litellm",
+            ),
+            (
+                "claude-litellm",
+                r#""local": "ollama","#,
+                "local is only for the *-local backends",
+            ),
+            (
+                "claude-anthropic",
+                r#""local": "ollama","#,
+                "local is only for the *-local backends",
+            ),
+            (
+                "claude-anthropic",
+                r#""litellm": "acme","#,
+                "litellm is only for the LiteLLM backends",
+            ),
+        ] {
+            let err = args(&spec(backend, extra), None).unwrap_err();
+            assert!(err.contains(want), "{backend} {extra}: {err}");
+        }
+
+        // The fields are part of the spec as written, so of the pre-warm's digest too.
+        let doc = serde_json::to_value(&named).unwrap();
+        assert_eq!(doc["litellm"], "beta");
+        assert!(doc.get("token").is_none() && doc.get("local").is_none());
+    }
 
     #[test]
     fn a_spec_parses_with_its_defaults() {
