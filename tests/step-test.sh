@@ -26,14 +26,22 @@
 #      exit 130, and the agent is gone before work.after runs;
 #  12. an agent step over ACP: opencode-acp on opencode-local, one prompt (a skip line when aisbx
 #      has no local engine: aisbx local add);
-#  13. a sandbox that `aisbx up` makes on claude-anthropic without an ACP kit has no aisbx-acp.
+#  13. a sandbox that `aisbx up` makes on claude-anthropic without an ACP kit has no aisbx-acp;
+#  14. `aisbx kit build` with claude-acp, then an agent step with kits_prebuilt that builds nothing;
+#      prints the session's system/init (model, permissionMode, apiKeySource);
+#  15. pre-warm of an agent step, then the continued step: the adapter starts only in the
+#      continued step, which creates nothing;
+#  16. one prompt per further backend, each a skip line when the host lacks it: claude-local (a
+#      local engine with a model), claude-litellm and opencode-litellm (STEP_TEST_LITELLM=<name> of
+#      a LiteLLM connection), claude-token (STEP_TEST_TOKEN=<name> of a setup token); prints the
+#      system/init of the Claude ones.
 #
 #   sh tests/step-test.sh                 static checks, then the live steps (skipped when sbx is not signed in)
 #   sh tests/step-test.sh --static        the static checks only
 #   sh tests/step-test.sh --only "8 9"    static checks, then only these live steps
 #   STEP_TEST_KEEP=1 sh tests/step-test.sh   keep the run directories (events, reports) afterwards
 #
-# Makes nineteen sandboxes, sf-step-test-<pid>-<n>…, and removes them, and builds two tiny kit
+# Makes up to twenty-four sandboxes, sf-step-test-<pid>-<n>…, and removes them, and builds two tiny kit
 # images, which it removes too. Part 9 runs four sandboxes at once. Needs python3 for the JSON
 # checks, the ACP caller and the process groups. On a machine where kit builds must not overlap,
 # run it under that machine's build lock.
@@ -254,6 +262,21 @@ own_group() {   # own_group <command>... &: the command leads its own process gr
 ctrl_c() {   # ctrl_c <pid>: SIGINT to the process group of <pid>, as Ctrl-C in a terminal sends it
   python3 -c 'import os, signal, sys; os.killpg(int(sys.argv[1]), signal.SIGINT)' "$1"
 }
+# init_of <events>: model, permissionMode and apiKeySource of the session's system/init (CALLER_RAW=1)
+init_of() {
+  python3 -c "
+import json, sys
+for l in open(sys.argv[1]):
+    d = json.loads(l)
+    m = d.get('msg', {}) if d['kind'] == 'acp' else {}
+    if m.get('method') == '_claude/sdkMessage':
+        s = m['params']['message']
+        if s.get('type') == 'system' and s.get('subtype') == 'init':
+            print('model=%s permissionMode=%s apiKeySource=%s' % (s.get('model'), s.get('permissionMode'), s.get('apiKeySource')))
+            sys.exit(0)
+sys.exit(1)
+" "$1"
+}
 # The ACP caller: `python3 caller.py <aisbx> <spec> <run> <events> <workspace> <prompt file> [cancel]`.
 # It runs the step with its stdin and stdout as the pipe, opens a session in the workspace without
 # fs or terminal, sends one prompt, rejects any permission request, and closes stdin once the
@@ -285,8 +308,10 @@ with open(events, "w") as out:
             continue
         m = d["msg"]
         if m.get("id") == 0 and "result" in m:
-            send({"jsonrpc": "2.0", "id": 1, "method": "session/new",
-                  "params": {"cwd": os.path.realpath(workspace), "mcpServers": []}})
+            params = {"cwd": os.path.realpath(workspace), "mcpServers": []}
+            if os.environ.get("CALLER_RAW"):   # Claude Code's raw SDK messages, for system/init
+                params["_meta"] = {"claudeCode": {"emitRawSDKMessages": [{"type": "system"}, {"type": "result"}]}}
+            send({"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": params})
         elif m.get("id") == 1 and "result" in m:
             session = m["result"]["sessionId"]
             send({"jsonrpc": "2.0", "id": 2, "method": "session/prompt",
@@ -944,6 +969,133 @@ check "13: the sandbox has no ACP launcher and no ACP kit marker" \
   sbx exec "$name" sh -c '[ ! -e /usr/local/bin/aisbx-acp ] && [ -z "${SBX_KIT_CLAUDE_ACP:-}" ]'
 "$bin" rm "$name" > /dev/null 2>&1
 check "13: the sandbox is gone" gone "$name"
+fi
+
+# agent_step <n> <backend> <ACP kit> <allow_hosts JSON list> [extra spec fields]: an agent step
+# with one prompt (reply with the first word of data.txt)
+agent_step() {
+  mkdir -p "$work/$1/ws" "$work/$1/run"
+  printf 'hello from the workspace\n' > "$work/$1/ws/data.txt"
+  printf 'Read the file data.txt and reply with its first word only.\n' > "$work/$1/prompt.md"
+  name=sf-step-test-$$-$1
+  names="$names $name"
+  cat > "$work/$1/spec.json" <<EOF
+{"name": "$name", "backend": "$2", "kits": ["$3"], "workspace": "$work/$1/ws", "allow_hosts": $4,
+ ${5:+$5,} "work": {"agent": {"stop_grace_seconds": 10}}, "timeout_seconds": 400}
+EOF
+}
+agent_run() {   # agent_run <n>: the step of agent_step through the caller, with the raw SDK messages
+  CALLER_RAW=1 python3 "$work/caller.py" "$bin" "$work/$1/spec.json" "$work/$1/run" "$work/$1/events.ndjson" \
+    "$work/$1/ws" "$work/$1/prompt.md" 2> "$work/$1/stderr.txt"
+}
+answered() {   # answered <n>: the prompt ended its turn, and the answer is the file's first word
+  python3 -c "
+import json
+ev = [json.loads(l)['msg'] for l in open('$work/$1/events.ndjson') if '\"kind\":\"acp\"' in l]
+assert any(m.get('id') == 2 and m.get('result', {}).get('stopReason') == 'end_turn' for m in ev), [m for m in ev if 'id' in m and 'method' not in m]
+text = ''.join(m['params']['update']['content'].get('text', '') for m in ev if m.get('method') == 'session/update' and m['params']['update'].get('sessionUpdate') == 'agent_message_chunk')
+assert 'hello' in text.lower(), text
+"
+}
+agent_ok() {   # agent_ok <n> <exit>: the step exited 0, its report is ok, the caller closed the session
+  [ "$2" -eq 0 ] && json_ok "$work/$1/run/report.json" \
+    "d['ok'] and d['work']['started'] and d['work']['stopped'] is None and d['work']['acp']['closed_by'] == 'caller'"
+}
+
+if part 14; then
+# 14. kit build with claude-acp, then an agent step with kits_prebuilt
+mkdir -p "$work/14"
+"$bin" kit build --kit claude-acp --json > "$work/14/build.json" 2> "$work/14/build.txt"
+check "14: kit build exits 0 for claude-acp" [ $? -eq 0 ]
+key=$(python3 -c "import json, sys; print(json.load(open(sys.argv[1]))['key'])" "$work/14/build.json" 2>/dev/null)
+agent_step 14 claude-anthropic claude-acp '["api.anthropic.com"]' '"kits_prebuilt": true'
+agent_run 14
+code=$?
+check "14: the prebuilt agent step exits 0, ok, closed by the caller" agent_ok 14 "$code"
+check "14: stdout carries only events and envelopes" events_ok "$work/14/events.ndjson"
+check "14: the report has the kit key" json_ok "$work/14/run/report.json" "d['kit_key'] == '$key'"
+check "14: the create built no kit image" \
+  sh -c "grep -q 'claude-acp — cached' '$work/14/stderr.txt' && ! grep -qE 'building|— built' '$work/14/stderr.txt'"
+check "14: the prompt was answered" answered 14
+check "14: system/init says bypassPermissions" sh -c "python3 -c \"
+import json, sys
+for l in open('$work/14/events.ndjson'):
+    m = json.loads(l).get('msg', {})
+    if m.get('method') == '_claude/sdkMessage' and m['params']['message'].get('subtype') == 'init':
+        sys.exit(m['params']['message'].get('permissionMode') != 'bypassPermissions')
+sys.exit(1)
+\""
+printf 'init claude-anthropic (login): %s\n' "$(init_of "$work/14/events.ndjson" || echo 'no system/init')"
+check "14: the sandbox is gone" gone "$name"
+fi
+
+if part 15; then
+# 15. pre-warm an agent step, then the continued step
+agent_step 15 claude-anthropic claude-acp '["api.anthropic.com"]'
+"$bin" step --prewarm --spec "$work/15/spec.json" --dir "$work/15/run" > "$work/15/prewarm.ndjson" 2> "$work/15/prewarm-stderr.txt"
+code=$?
+check "15: the pre-warm exits 0 and leaves prewarmed.json" sh -c "[ $code -eq 0 ] && [ -f '$work/15/run/prewarmed.json' ]"
+check "15: the pre-warm started no adapter" sh -c "! grep -qE '\"kind\":\"(acp|stopping|acp_closed)\"' '$work/15/prewarm.ndjson'"
+agent_run 15
+code=$?
+check "15: the continued agent step exits 0, ok, closed by the caller" agent_ok 15 "$code"
+check "15: stdout carries only events and envelopes" events_ok "$work/15/events.ndjson"
+check "15: the continued step created nothing" sh -c "! grep -q '\"phase\":\"create\"' '$work/15/events.ndjson'"
+check "15: the prompt was answered" answered 15
+printf 'init claude-anthropic (pre-warmed): %s\n' "$(init_of "$work/15/events.ndjson" || echo 'no system/init')"
+check "15: the sandbox is gone" gone "$name"
+fi
+
+if part 16; then
+# 16. the further backends, one prompt each; a skip line for each the host lacks
+netloc() { python3 -c "import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).netloc)" "$1"; }
+engine_url=$("$bin" local ls --json 2>/dev/null | python3 -c "
+import json, sys, urllib.request
+for e in json.load(sys.stdin):
+    try:
+        tags = json.load(urllib.request.urlopen(e['url'] + '/api/tags', timeout=3))
+    except Exception:
+        tags = {'models': [1]}   # not Ollama: take it that it serves a model
+    if tags.get('models'):
+        print(e['url'])
+        break
+")
+if [ -n "$engine_url" ]; then
+  agent_step 16l claude-local claude-acp "[\"$(netloc "$engine_url")\"]"
+  agent_run 16l
+  check "16: claude-local: exits 0, ok, closed by the caller" agent_ok 16l $?
+  printf 'init claude-local: %s\n' "$(init_of "$work/16l/events.ndjson" || echo 'no system/init')"
+  check "16: claude-local: the sandbox is gone" gone "$name"
+else
+  printf 'skip 16 claude-local: no local engine with a model (aisbx local add; ollama pull)\n'
+fi
+if [ -n "${STEP_TEST_LITELLM:-}" ]; then
+  gateway=$("$bin" litellm ls --json 2>/dev/null | python3 -c "
+import json, sys
+print(next(c['url'] for c in json.load(sys.stdin) if c['name'] == sys.argv[1]))" "$STEP_TEST_LITELLM")
+  for backend in claude-litellm opencode-litellm; do
+    kit=claude-acp
+    [ "$backend" = opencode-litellm ] && kit=opencode-acp
+    agent_step "16$backend" "$backend" "$kit" "[\"$(netloc "$gateway")\"]" "\"litellm\": \"$STEP_TEST_LITELLM\""
+    agent_run "16$backend"
+    check "16: $backend: exits 0, ok, closed by the caller" agent_ok "16$backend" $?
+    check "16: $backend: the prompt was answered" answered "16$backend"
+    [ "$kit" = claude-acp ] && printf 'init %s: %s\n' "$backend" "$(init_of "$work/16$backend/events.ndjson" || echo 'no system/init')"
+    check "16: $backend: the sandbox is gone" gone "$name"
+  done
+else
+  printf 'skip 16 claude-litellm, opencode-litellm: set STEP_TEST_LITELLM=<connection name>\n'
+fi
+if [ -n "${STEP_TEST_TOKEN:-}" ]; then
+  agent_step 16t claude-token claude-acp '["api.anthropic.com"]' "\"token\": \"$STEP_TEST_TOKEN\""
+  agent_run 16t
+  check "16: claude-token: exits 0, ok, closed by the caller" agent_ok 16t $?
+  check "16: claude-token: the prompt was answered" answered 16t
+  printf 'init claude-token: %s\n' "$(init_of "$work/16t/events.ndjson" || echo 'no system/init')"
+  check "16: claude-token: the sandbox is gone" gone "$name"
+else
+  printf 'skip 16 claude-token: set STEP_TEST_TOKEN=<setup token name>\n'
+fi
 fi
 
 for name in $names; do
