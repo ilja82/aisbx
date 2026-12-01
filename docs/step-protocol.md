@@ -95,7 +95,8 @@ Ctrl-C.
 
 `before`, `after`, the checks and the adapter all run with `sbx exec` as the sandbox's user `agent` (uid 1000,
 groups `agent`, `sudo` and `docker`) with `HOME=/home/agent`. A file that `before` writes under `/home/agent` (a
-Maven `~/.m2/settings.xml`, say) is there for the agent. Measured with the `claude-anthropic` image.
+Maven `~/.m2/settings.xml`, say) is there for the agent. Measured with the `claude-anthropic` image. They keep the
+umask of `sbx exec`: aisbx makes only its own run folder in the sandbox private, not the files they write.
 
 #### Paths inside the sandbox
 
