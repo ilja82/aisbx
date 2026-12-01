@@ -287,7 +287,8 @@ describes the output and the image key.
 `doctor [--json]` says what a script needs before its first `up` or `step`: the aisbx version, the sbx version and whether it is new enough, whether sbx is signed in, whether the policy has its
 deny-all fallback, the user kit folders searched, every kit found or skipped, and how many steps may run at once
 and run now (`step_concurrency`, see [Several steps at once](step-protocol.md#several-steps-at-once)). It
-exits 0 whatever it finds; the `problems` list and `ok` say what is wrong.
+exits 0 whatever it finds; the `problems` list and `ok` say what is wrong. The JSON also keeps `step_protocol: 2`,
+which is deprecated ([`step-protocol`](deprecations.md#step-protocol)): there are no step protocol versions.
 
 `doctor --kit K[,K…] [--kit …] [--backend B]` also says, for each kit set, whether its kit images are `ready` for a
 step with `kits_prebuilt`, `missing` or `stale` (built before a kit file changed). Each `--kit` is one set, its

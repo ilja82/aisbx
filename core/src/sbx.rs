@@ -5606,8 +5606,7 @@ mod tests {
     #[test]
     fn the_interactive_wrapper_keeps_the_run_dir_private_and_the_umask_of_the_command() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("aisbx-interactive-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::scratch("interactive");
         let run_dir = dir.join("run");
         let umask = |argv: &[&str]| {
             let out = std::process::Command::new("sh")
@@ -5629,7 +5628,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_kit_script_runs_with_its_arguments_else_exits_127() {
-        let dir = std::env::temp_dir().join(format!("aisbx-kit-script-{}", std::process::id()));
+        let dir = crate::testkit::scratch("kit-script");
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("hook.sh");
         std::fs::write(&script, "echo hook \"$@\"\n").unwrap();
@@ -5654,8 +5653,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn written_files_come_out_as_they_went_in() {
-        let dir = std::env::temp_dir().join(format!("aisbx-write-files-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::scratch("write-files");
         let (a, b) = (dir.join("deep/a.json"), dir.join("b.json"));
         let big: String = "é$`\\\"'%s\n".repeat(9000);
         let files = [
@@ -5687,8 +5685,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn merged_settings_keep_every_other_key() {
-        let dir = std::env::temp_dir().join(format!("aisbx-merge-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::scratch("merge");
         let file = dir.join("deep/settings.json");
         let path = file.display().to_string();
         let merge = |json: &str| {

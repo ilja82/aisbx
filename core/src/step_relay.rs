@@ -17,7 +17,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ExitStatus};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -125,7 +125,8 @@ pub struct Outcome {
     pub bytes_in: u64,
     pub bytes_out: u64,
     /// Why the session failed as a sandbox failure: the adapter did not start, ended before its
-    /// first message after the caller had sent one, or lost the framing. `error_kind: "acp"`.
+    /// first message (by itself, or after the caller had sent one), or lost the framing.
+    /// `error_kind: "acp"`.
     pub error: Option<String>,
     /// [`Adapter::stop`] ran: the session did not end by itself.
     pub forced: bool,
@@ -317,7 +318,6 @@ impl ToAdapter {
                     self.waiting.push_front(line);
                     break;
                 }
-                // The adapter's stdin is gone; what waits cannot reach it.
                 Err(TrySendError::Disconnected(_)) => {
                     self.waiting.clear();
                     break;
@@ -330,7 +330,8 @@ impl ToAdapter {
 
 /// Run one session: start the adapter, move lines both ways until the caller or the adapter
 /// ends it, or a stop does, and stop the adapter if it does not end by itself. `interrupts` counts
-/// Ctrl-C: the first opens the grace window, the second skips it.
+/// Ctrl-C: the first opens the grace window, the second skips it. In the timeout's grace window
+/// the first Ctrl-C skips it.
 pub fn relay(
     adapter: &mut dyn Adapter,
     caller: Box<dyn Read + Send>,
@@ -350,7 +351,7 @@ pub fn relay(
         }
     };
     out.launched = true;
-    let from_adapter = capped_lines(child.stdout.take().expect("piped"), ADAPTER_LINE_LIMIT);
+    let mut from_adapter = capped_lines(child.stdout.take().expect("piped"), ADAPTER_LINE_LIMIT);
     let stderr = child.stderr.take().expect("piped");
     let stderr_path = config.stderr.clone();
     std::thread::spawn(move || {
@@ -372,7 +373,6 @@ pub fn relay(
                 break;
             }
         }
-        // Dropping stdin here is the adapter's EOF.
     });
     let mut caller = ToAdapter {
         lines: capped_lines(caller, CALLER_LINE_LIMIT),
@@ -384,8 +384,8 @@ pub fn relay(
 
     let mut adapter_eof = false;
     let mut exited: Option<(ExitStatus, Instant)> = None;
-    // The stop under way: its reason and the end of its grace window.
     let mut stopping: Option<(&'static str, Instant)> = None;
+    let mut held = Held::default();
     let mut framing_lost = false;
     let deadline = config.stop_at + config.grace;
     let status = loop {
@@ -409,14 +409,13 @@ pub fn relay(
             }
         }
         if let Some((reason, end)) = stopping {
-            let skipped = reason == "interrupt" && presses >= 2;
+            let skipped = presses >= if reason == "interrupt" { 2 } else { 1 };
             if exited.is_none() && (skipped || now >= end) {
                 out.closed_by = Some(reason);
-                break force(adapter, &mut child, &mut out);
+                break force(adapter, &mut child, &mut out, &mut from_adapter, &mut held);
             }
         }
 
-        // The caller to the adapter.
         moved |= caller.push();
         if caller.waiting.is_empty() && !caller.eof {
             match caller.lines.try_recv() {
@@ -434,7 +433,6 @@ pub fn relay(
             caller.closed_at = Some(now);
         }
 
-        // The adapter to the caller.
         if !adapter_eof && emit.queued() < STDOUT_AHEAD {
             match from_adapter.try_recv() {
                 Ok(Line::TooLong) => {
@@ -443,7 +441,7 @@ pub fn relay(
                         "the ACP adapter sent a line over {} MiB; the framing is lost",
                         ADAPTER_LINE_LIMIT >> 20
                     ));
-                    break force(adapter, &mut child, &mut out);
+                    break force(adapter, &mut child, &mut out, &mut from_adapter, &mut held);
                 }
                 Ok(line) => {
                     moved = true;
@@ -454,7 +452,6 @@ pub fn relay(
             }
         }
 
-        // The end of the exec.
         if exited.is_none() {
             if let Ok(Some(status)) = child.try_wait() {
                 exited = Some((status, now));
@@ -468,7 +465,7 @@ pub fn relay(
         if let Some(at) = caller.closed_at {
             if exited.is_none() && now >= (at + config.grace.max(DRAIN)).min(deadline) {
                 out.closed_by = Some("caller");
-                break force(adapter, &mut child, &mut out);
+                break force(adapter, &mut child, &mut out, &mut from_adapter, &mut held);
             }
         }
         if !moved {
@@ -476,7 +473,22 @@ pub fn relay(
         }
     };
     if out.forced || out.error.is_some() {
+        for line in std::mem::take(&mut held.lines) {
+            match emit.queued() < STDOUT_AHEAD {
+                true => take_adapter_line(line, emit, &mut log, &mut out),
+                false => held.dropped += 1,
+            }
+        }
         drain(&from_adapter, emit, &mut log, &mut out);
+    }
+    if held.dropped > 0 {
+        emit.warn(
+            "work",
+            &format!(
+                "adapter: {} lines sent during the stop were not forwarded",
+                held.dropped
+            ),
+        );
     }
     out.exit = status.and_then(|s| s.code());
     if out.closed_by.is_none() && !framing_lost {
@@ -488,17 +500,67 @@ pub fn relay(
             }
         });
     }
-    if out.error.is_none() && out.stopped.is_none() && !out.started && out.messages_out > 0 {
+    let unanswered = out.messages_out > 0 || out.closed_by == Some("adapter");
+    if out.error.is_none() && out.stopped.is_none() && !out.started && unanswered {
         out.error =
             Some("the ACP adapter ended before its first message; see acp-stderr.txt".to_string());
     }
     out
 }
 
-/// Stop the adapter: the session did not end by itself.
-fn force(adapter: &mut dyn Adapter, child: &mut Child, out: &mut Outcome) -> Option<ExitStatus> {
+/// The adapter's lines read while [`force`] stopped it: kept up to [`STDOUT_AHEAD`] bytes, the
+/// rest counted.
+#[derive(Default)]
+struct Held {
+    lines: Vec<Line>,
+    bytes: usize,
+    dropped: u64,
+}
+
+impl Held {
+    fn keep(&mut self, line: Line) {
+        let len = match &line {
+            Line::Text(text) => text.len(),
+            Line::NotUtf8(bytes) => bytes.len(),
+            Line::TooLong => 0,
+        };
+        match self.bytes + len <= STDOUT_AHEAD {
+            true => {
+                self.bytes += len;
+                self.lines.push(line);
+            }
+            false => self.dropped += 1,
+        }
+    }
+}
+
+/// Stop the adapter: the session did not end by itself. Its stdout is read on meanwhile into
+/// `held`, so that an exec blocked on a full pipe can end.
+fn force(
+    adapter: &mut dyn Adapter,
+    child: &mut Child,
+    out: &mut Outcome,
+    from: &mut Receiver<Line>,
+    held: &mut Held,
+) -> Option<ExitStatus> {
     out.forced = true;
-    adapter.stop(child)
+    let done = AtomicBool::new(false);
+    let stopped = &done;
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(move || {
+            while !stopped.load(Ordering::SeqCst) {
+                match from.recv_timeout(TICK * 10) {
+                    Ok(line) => held.keep(line),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+        let status = adapter.stop(child);
+        done.store(true, Ordering::SeqCst);
+        let _ = reader.join();
+        status
+    })
 }
 
 /// After a stop, what the adapter still sent, for [`DRAIN`] at most and only while stdout takes

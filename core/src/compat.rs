@@ -66,6 +66,64 @@ pub fn host_skills_prefill(saved: &[String]) -> Option<&'static str> {
         )
 }
 
+/// `step-protocol`: the last step protocol version, which `aisbx step --protocol` prints and
+/// `aisbx doctor --json` reports as `step_protocol`.
+#[deprecated(note = "there are no step protocol versions; docs/deprecations.md#step-protocol")]
+pub const STEP_PROTOCOL: u32 = 2;
+
+/// `step-protocol`: the spec `protocol` values that still run.
+const STEP_PROTOCOL_SPECS: [u32; 2] = [1, 2];
+
+/// `step-protocol`: whether a spec's `protocol` still runs. `None` (no field) always does.
+pub fn step_protocol_spec(protocol: Option<u32>) -> Result<(), String> {
+    match protocol {
+        Some(p) if !STEP_PROTOCOL_SPECS.contains(&p) => Err(format!(
+            "protocol {p} is not one this aisbx speaks ({STEP_PROTOCOL_SPECS:?}); the field is \
+             deprecated: remove it (docs/deprecations.md#step-protocol)"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// `step-protocol`: the line a spec with `protocol` prints on stderr, once per run; `None` for a
+/// spec without it.
+pub fn step_protocol_spec_warning(protocol: Option<u32>) -> Option<String> {
+    protocol.map(|p| {
+        format!(
+            "aisbx: the spec field `protocol` ({p}) is deprecated and ignored: the step runs by \
+             the current rules; remove the field; see docs/deprecations.md#step-protocol"
+        )
+    })
+}
+
+/// `step-protocol`: `aisbx step --protocol` prints [`STEP_PROTOCOL`] on stdout and one warning on
+/// stderr.
+pub(crate) fn step_protocol_flag() -> crate::headless::Outcome {
+    eprintln!(
+        "aisbx: `aisbx step --protocol` is deprecated: there are no step protocol versions; stop \
+         pinning it; see docs/deprecations.md#step-protocol"
+    );
+    #[allow(deprecated)]
+    let version = STEP_PROTOCOL;
+    println!("{version}");
+    Ok(0)
+}
+
+/// `step-protocol`: `report.json` carries the spec's `protocol` back, as it did; nothing for a
+/// spec without it.
+pub fn step_protocol_report(doc: &mut serde_json::Value, protocol: Option<u32>) {
+    if let Some(p) = protocol {
+        doc["protocol"] = p.into();
+    }
+}
+
+/// `step-protocol`: `aisbx doctor --json` keeps `step_protocol`.
+pub fn step_protocol_doctor(doc: &mut serde_json::Value) {
+    #[allow(deprecated)]
+    let version = STEP_PROTOCOL;
+    doc["step_protocol"] = version.into();
+}
+
 pub fn mcp_default_warning() -> String {
     "aisbx: note: a new sandbox now starts without MCP servers; pass `--mcp` to let the agent find \
      the host's servers as before, or `--no-mcp` to keep them off without this note; see \
@@ -76,6 +134,45 @@ pub fn mcp_default_warning() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn step_protocol_keeps_the_old_values_and_names_the_row() {
+        assert_eq!(step_protocol_spec(None), Ok(()));
+        assert_eq!(step_protocol_spec(Some(1)), Ok(()));
+        assert_eq!(step_protocol_spec(Some(2)), Ok(()));
+        for bad in [0, 3, 75] {
+            let err = step_protocol_spec(Some(bad)).unwrap_err();
+            assert!(
+                err.starts_with(&format!("protocol {bad} is not one")),
+                "{err}"
+            );
+            assert!(
+                err.ends_with("(docs/deprecations.md#step-protocol)"),
+                "{err}"
+            );
+            assert!(!err.contains("  "), "{err}");
+        }
+        assert_eq!(step_protocol_spec_warning(None), None);
+        let line = step_protocol_spec_warning(Some(2)).expect("a warning");
+        assert!(
+            line.starts_with("aisbx: the spec field `protocol` (2)"),
+            "{line}"
+        );
+        assert!(
+            line.ends_with("docs/deprecations.md#step-protocol"),
+            "{line}"
+        );
+        assert!(!line.contains("  "), "{line}");
+
+        let mut doc = serde_json::json!({"ok": true});
+        step_protocol_report(&mut doc, None);
+        assert_eq!(doc, serde_json::json!({"ok": true}));
+        step_protocol_report(&mut doc, Some(1));
+        assert_eq!(doc["protocol"], 1);
+        let mut doctor = serde_json::json!({});
+        step_protocol_doctor(&mut doctor);
+        assert_eq!(doctor["step_protocol"], 2);
+    }
 
     #[test]
     fn mcp_default_warning_names_the_flag_and_the_row() {

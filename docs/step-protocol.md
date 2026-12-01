@@ -15,9 +15,12 @@ pipe between the caller's [ACP](https://agentclientprotocol.com) client and the 
 ACP client. The caller opens the session, prompts, answers and ends it; aisbx keeps the sandbox, the network, the
 proof, the fixed commands around the work, the removal, and a wire that is framed and bounded both ways.
 
-There are no protocol versions. The spec is strict: an unknown field, `protocol` among them, is a spec error
-(exit 2) that names it. What aisbx 0.55.0.0 removed from the earlier protocols 1 and 2, and the caller's step, is in
-[Breaking changes](deprecations.md#breaking-changes).
+There are no protocol versions. The spec is strict: an unknown field is a spec error (exit 2) that names it. What
+aisbx 0.55.0.0 removed from the earlier protocols 1 and 2, and the caller's step, is in
+[Breaking changes](deprecations.md#breaking-changes). The version itself is deprecated
+([`step-protocol`](deprecations.md#step-protocol)): a spec may still carry `protocol` 1 or 2, which the step ignores
+with one warning on stderr, `aisbx step --protocol` still prints `2`, and `aisbx doctor --json` still has
+`step_protocol`.
 
 ## The spec file
 
@@ -25,6 +28,7 @@ One JSON object. Unknown fields are an error (exit 2).
 
 | Field | Type | Meaning |
 |---|---|---|
+| `protocol` | int | deprecated ([`step-protocol`](deprecations.md#step-protocol)): `1` or `2` is ignored with one warning on stderr, and `report.json` repeats it; any other value is a spec error. Leave it out |
 | `name` | string | sandbox name, fresh and unique; the step refuses a name that exists |
 | `backend` | string | backend kit, e.g. `claude-anthropic`; its harness is the agent of an agent step |
 | `token` | string | the named setup token (`aisbx up --token`): required with `claude-token`, a spec error with any other backend |
@@ -72,7 +76,7 @@ Ctrl-C.
   `work.started: false`, and an `error` that names the entry. A `before` entry that runs into the timeout ends the
   step the same way with exit `124`, a Ctrl-C with exit `130`.
 - **`after`** runs once the session has ended, whatever ended it: the caller, the adapter, the timeout, a Ctrl-C (the
-  first one). It does not run if the adapter never started. **Every entry runs**, in order, whatever the entries
+  first one). It does not run if the adapter's `sbx exec` could not be started. **Every entry runs**, in order, whatever the entries
   before it exited; only the deadline or a Ctrl-C during `after` ends it early. The deadline stops the running entry
   (`timed_out: true`) and skips the rest; a Ctrl-C during `after` stops the running entry and skips the rest. The
   presses before `after` started (the one that stopped the work, and the one that skipped the grace window) do not
@@ -401,10 +405,14 @@ The wire is clean both ways:
 - **Order and back-pressure.** Order is kept both ways and nothing is dropped. aisbx's own events and the `acp`
   envelopes go to stdout through one writer, in the order they happen. A caller that stops reading stdout makes
   aisbx stop reading the adapter (after 4 MiB in flight), and an adapter that stops reading its stdin makes aisbx
-  stop reading the caller's.
+  stop reading the caller's. At the end of the step aisbx waits for stdout only while it takes events: after 30 s
+  in which it took none, aisbx exits with the events it could not write. `report.json` has the result either way,
+  and the step's [slot](#several-steps-at-once) is free before that wait.
 - **A stop is never blocked.** The writes to stdout and to the adapter's stdin each run in their own thread behind a
   bounded queue. The loop that watches the timeout and Ctrl-C only moves lines between the queues, so neither side
-  can delay the timeout, a Ctrl-C or the grace window.
+  can delay the timeout, a Ctrl-C or the grace window. While aisbx stops the adapter, it reads the adapter's stdout
+  on, so an adapter blocked on a full pipe can end. What it reads then goes to stdout while stdout takes it, up to
+  4 MiB; the rest is not forwarded, with one `warn`.
 
 ### How a session ends
 
@@ -417,7 +425,7 @@ The wire is clean both ways:
 - **The timeout comes too late.** Once the caller has closed stdin, the session is ended: the timeout's `stopping`
   does not come, and the step does not exit 124 for it.
 - **Evidence.** `work.started` is `true` once the adapter sent one valid message. An adapter that could not be
-  started, or that ended by itself before its first message after the caller had sent one, or that lost the
+  started, that ended before its first message (by itself, or after the caller had sent one), or that lost the
   framing, is `error_kind: "acp"` (phase `work`, exit 125); `acp-stderr.txt` says why. A stop before its first
   message is the stop: exit 130 or 124.
 - **Unchanged otherwise.** `timeout_seconds` covers the whole session, also the time spent waiting for the caller; a
@@ -429,8 +437,9 @@ The wire is clean both ways:
 On the first Ctrl-C (`CTRL_BREAK_EVENT` on Windows) or at the timeout, aisbx emits `stopping` (`reason`:
 `interrupt` or `timeout`, `grace_seconds`) and keeps the pipe open for `stop_grace_seconds`. In that window the
 caller can cancel over ACP (`session/cancel`), wait for the prompt's answer, and end the session by closing stdin.
-After the window aisbx stops the adapter as above. A second Ctrl-C skips the window; `work.after` still runs. The
-step exits 130 or 124 either way, `work.stopped` says which, and `work.acp.closed_by` says whether the caller ended
+After the window aisbx stops the adapter as above. A second Ctrl-C skips the window; `work.after` still runs. In
+the timeout's window the first Ctrl-C skips it, and the stop stays the timeout's. The step exits 130 or 124 either
+way, `work.stopped` says which, and `work.acp.closed_by` says whether the caller ended
 the session in the window (`caller`) or aisbx had to stop it (`interrupt`, `timeout`).
 
 **The window is part of the budget.** The timeout's `stopping` comes `timeout_seconds − after_reserve_seconds −
@@ -560,8 +569,7 @@ warning ignores that entry.
   workspace and each of `mounts`, as `sbx inspect` names them.
 - `error_kind`: the cause of a failure as a fixed word, next to `error`, present only when the step failed for a
   cause that has one: `"kit_image"` (`kits_prebuilt` found a kit image missing), `"concurrency"` (exit 5, too many
-  steps at once) or `"acp"` (the adapter did not start, ended before its first message after the caller had sent
-  one, or lost the framing). A caller tests it rather than parse `error`.
+  steps at once) or `"acp"` (the adapter did not start, ended before its first message, or lost the framing). A caller tests it rather than parse `error`.
 - `kit_key`: with `kits_prebuilt`, the image key the create looked up (`null` if it could not compute one).
 - `network.mode`: `"hosts"` (`network: true`), `"off"` (`false`) or `"open"`. In an open step `network.foreign` is
   every host the sandbox reached ([Open network](#open-network)).
@@ -622,7 +630,7 @@ aisbx), on Linux hosts, and the ACP kits on any workload image but `claude-code-
 | Three open steps and one closed step at once, `kits_prebuilt` | all exit 0; each open report's `foreign` is exactly its own host; the closed step's curls to the three hosts were blocked; no `**:443` left after the removal |
 | A deny host that a kit's install hook uses, sbx 0.55.0 (`downloads.claude.ai`, the host of Claude Code's update) | the hook's request is refused at create (403): Claude Code keeps the image's version (2.1.306, where the update would have reached 2.1.333), and the create took 6.7 s instead of 17.5 s. On 0.55.0 a deny at create also holds for the install hooks; `tests/step-test.sh` part 9 denies that host in all four steps, so their creates take alike long |
 | `AISBX_STEP_MAX_CONCURRENT=1`, one step running (`busy.*`) | the next step exit 5 in phase `refuse`, nothing created; `--prewarm` exit 5; after the first ended, the next pre-warm ran |
-| The spec errors of the removed fields, the ACP kit rules, the grace window, and `step --protocol` | each exit 2 with the field or rule named, no report, no sandbox |
+| The spec errors of the removed fields, the ACP kit rules and the grace window | each exit 2 with the field or rule named, no report, no sandbox |
 | `claude-acp` on `claude-anthropic`, one prompt ("read data.txt, reply with its first word"), then `after` (`acp-claude.*`) | 43.6 s: create 38.1 s, work 4.4 s; `session/new` started in `bypassPermissions`; the answer `hello`, `end_turn`; 3 messages out, 22 in; `closed_by: "caller"`; no `claude-agent-acp` process was left when `after` ran |
 | The same, Ctrl-C to the caller's whole process group while the agent's `Bash` tool sleeps (`acp-claude-interrupt.*`) | `stopping` (`interrupt`, 30 s window); the caller's `session/cancel` reached the adapter, the prompt ended `cancelled`, the caller closed stdin, and `after` started 0.3 s after `stopping`, without a TERM: exit 130, `closed_by: "caller"`, the tool's command gone |
 | `opencode-acp` on `opencode-local` (Ollama, `qwen2.5:0.5b`, `allow_hosts: ["localhost:11434"]`), one prompt (`acp-opencode.*`) | OpenCode 2.4.3 answered `initialize` with `protocolVersion: 1`; the answer `pong`, `end_turn`; `closed_by: "caller"`. The proof probed the engine on port 11434 |

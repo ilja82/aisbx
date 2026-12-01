@@ -58,6 +58,9 @@ const STOP_GRACE_SECONDS: u64 = 10;
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
+    /// Deprecated (`step-protocol`): checked and otherwise ignored by [`crate::compat`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<u32>,
     pub name: String,
     pub backend: String,
     /// The named setup token, for `claude-token` (required there, refused elsewhere).
@@ -322,6 +325,7 @@ impl Spec {
     }
 
     fn validate(&self) -> Result<(), String> {
+        crate::compat::step_protocol_spec(self.protocol)?;
         let work = &self.work;
         if !headless::valid_sandbox_name(&self.name) {
             return Err(format!(
@@ -941,7 +945,8 @@ fn epoch_secs() -> u64 {
 /// The lines go to stdout through one writer thread, in the order they are emitted, so that a
 /// caller that stops reading never blocks the step: [`Emitter::queued`] says how much waits, and
 /// the ACP relay stops pulling from the adapter while too much does. aisbx's own events always
-/// queue. [`Emitter::finish`] (or dropping the emitter) waits until every line is written.
+/// queue. [`Emitter::finish`] (or dropping the emitter) waits until every line is written, or
+/// until stdout has taken nothing for [`FLUSH_STALL`].
 pub struct Emitter {
     seq: u64,
     tx: Option<mpsc::Sender<String>>,
@@ -956,7 +961,6 @@ impl Emitter {
         let queued = Arc::new(AtomicUsize::new(0));
         let left = Arc::clone(&queued);
         let writer = std::thread::spawn(move || {
-            // Once stdout is gone, the rest is dropped; the step goes on.
             let mut broken = false;
             while let Ok(first) = rx.recv() {
                 let mut next = Some(first);
@@ -999,12 +1003,33 @@ impl Emitter {
         self.queued.load(Ordering::SeqCst)
     }
 
-    /// Wait until every event is written (or stdout is gone), then stop the writer.
-    pub fn finish(&mut self) {
+    /// Wait until every event is written (or stdout is gone), then stop the writer. Gives up
+    /// once stdout has taken nothing for [`FLUSH_STALL`]; see [`Emitter::finish_within`].
+    pub fn finish(&mut self) -> bool {
+        self.finish_within(FLUSH_STALL)
+    }
+
+    /// [`Emitter::finish`], giving up once stdout has taken nothing for `stall`. `false` when it
+    /// gave up: the writer thread is left with the lines it could not write.
+    pub fn finish_within(&mut self, stall: Duration) -> bool {
         self.tx = None;
-        if let Some(writer) = self.writer.take() {
-            let _ = writer.join();
+        let Some(writer) = self.writer.take() else {
+            return true;
+        };
+        let mut left = self.queued();
+        let mut moved_at = Instant::now();
+        while !writer.is_finished() {
+            let now = self.queued();
+            if now != left {
+                left = now;
+                moved_at = Instant::now();
+            } else if moved_at.elapsed() >= stall {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
+        let _ = writer.join();
+        true
     }
 
     fn send(&mut self, mut line: String) {
@@ -1039,7 +1064,6 @@ impl Emitter {
         self.seq += 1;
         let t = serde_json::Value::from(now_rfc3339());
         let seq = self.seq;
-        // The keys in the order of every other event (sorted).
         self.send(format!(
             r#"{{"kind":"acp","msg":{msg},"phase":"work","seq":{seq},"t":{t}}}"#
         ));
@@ -1072,6 +1096,9 @@ impl Drop for Emitter {
         self.finish();
     }
 }
+
+/// How long [`Emitter::finish`] waits for a caller that takes no more of stdout.
+pub const FLUSH_STALL: Duration = Duration::from_secs(30);
 
 // --- the lifecycle ---------------------------------------------------------------------------------
 
@@ -1449,7 +1476,10 @@ pub fn acp_kit(
 
 /// `aisbx step` — the subcommand. Parses the flags, then runs [`Step::run`].
 pub(crate) fn main(raw: &[String]) -> Outcome {
-    let args = Args::parse(raw, &["prewarm"], &["spec", "dir"])?;
+    let args = Args::parse(raw, &["prewarm", "protocol"], &["spec", "dir"])?;
+    if args.has("protocol") {
+        return crate::compat::step_protocol_flag();
+    }
     if let Some(extra) = args.positional.first().or(args.trailing.first()) {
         return Err(Fail::usage(format!("step takes no argument: {extra}")));
     }
@@ -1462,6 +1492,9 @@ pub(crate) fn main(raw: &[String]) -> Outcome {
     let text = fs::read_to_string(&spec_path)
         .map_err(|e| Fail::usage(format!("reading the spec {spec_path}: {e}")))?;
     let spec = Spec::parse(&text).map_err(|e| Fail::usage(format!("{spec_path}: {e}")))?;
+    if let Some(line) = crate::compat::step_protocol_spec_warning(spec.protocol) {
+        eprintln!("{line}");
+    }
     let dir = PathBuf::from(dir);
     fs::create_dir_all(&dir)
         .map_err(|e| Fail::usage(format!("creating {}: {e}", dir.display())))?;
@@ -1655,6 +1688,8 @@ impl Step {
         };
         self.run.ms.total = ms(self.started);
         self.report(code, failed.as_ref());
+        self.slot = None;
+        self.emit.finish();
         code
     }
 
@@ -2584,6 +2619,7 @@ impl Step {
         if self.spec.kits_prebuilt {
             doc["kit_key"] = self.run.kit_key.clone().into();
         }
+        crate::compat::step_protocol_report(&mut doc, self.spec.protocol);
         write_json(&self.dir.join("report.json"), &doc);
         self.emit.phase(
             "report",
@@ -2759,7 +2795,7 @@ pub fn doctor_json() -> serde_json::Value {
         false => serde_json::Value::Null,
     };
     let max = max_concurrent().map_err(|e| problems.push(e)).ok();
-    serde_json::json!({
+    let mut doc = serde_json::json!({
         "aisbx_version": crate::version(),
         "sbx": {"version": sbx_version, "required": sbx::REQUIRED_VERSION, "ok": sbx_ok, "signed_in": signed_in},
         "sbx_diagnose": diagnosis,
@@ -2775,7 +2811,9 @@ pub fn doctor_json() -> serde_json::Value {
         },
         "ok": problems.is_empty(),
         "problems": problems,
-    })
+    });
+    crate::compat::step_protocol_doctor(&mut doc);
+    doc
 }
 
 /// The `sbx_diagnose` part of the doctor's document: how many checks sbx ran and each that did
@@ -3104,12 +3142,6 @@ mod tests {
     #[test]
     fn the_removed_fields_are_unknown_fields_and_named() {
         let err = |text: &str| Spec::parse(text).unwrap_err();
-        let top = SPEC.replacen("\"name\"", "\"protocol\": 3, \"name\"", 1);
-        assert!(
-            err(&top).contains("unknown field `protocol`"),
-            "{}",
-            err(&top)
-        );
         for (field, value) in [
             ("prompt_file", "\"p.md\""),
             ("model", "\"haiku\""),
@@ -3130,6 +3162,19 @@ mod tests {
                 "{field}: {e}"
             );
         }
+    }
+
+    #[test]
+    fn a_deprecated_protocol_runs_as_written_and_a_spec_without_it_stays() {
+        let doc = |text: &str| serde_json::to_value(Spec::parse(text).unwrap()).unwrap();
+        assert!(doc(SPEC).get("protocol").is_none());
+        for version in [1, 2] {
+            let text = SPEC.replacen("\"name\"", &format!("\"protocol\": {version}, \"name\""), 1);
+            assert_eq!(doc(&text)["protocol"], version);
+        }
+        let three = SPEC.replacen("\"name\"", "\"protocol\": 3, \"name\"", 1);
+        let err = Spec::parse(&three).unwrap_err();
+        assert!(err.contains("docs/deprecations.md#step-protocol"), "{err}");
     }
 
     #[test]
@@ -3237,8 +3282,7 @@ mod tests {
     #[test]
     fn the_check_wrapper_keeps_the_run_dir_private_and_the_umask_of_the_check() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("aisbx-check-wrapper-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::scratch("check-wrapper");
         let run_dir = dir.join("run");
         let umask = |argv: &[&str]| {
             let out = std::process::Command::new("sh")
@@ -3598,8 +3642,7 @@ mod tests {
                 "step::tests::slots_limit_the_steps_at_once_and_free_when_a_step_ends",
             );
         }
-        let dir = std::env::temp_dir().join(format!("aisbx-slots-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = crate::testkit::scratch("slots");
         let a = take_slot(&dir, 2).unwrap().expect("a free slot");
         let b = take_slot(&dir, 2).unwrap().expect("a second slot");
         assert!(take_slot(&dir, 2).unwrap().is_none());
@@ -3625,8 +3668,7 @@ mod tests {
 
     #[test]
     fn concurrent_writers_of_one_proof_leave_valid_json() {
-        let dir = std::env::temp_dir().join(format!("aisbx-proof-race-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = crate::testkit::scratch("proof-race");
         let green = vec![ProbeResult {
             protocol: "tcp".into(),
             target: "a:443".into(),
@@ -3767,8 +3809,7 @@ mod tests {
 
     #[test]
     fn a_cached_proof_is_reused_only_while_fresh_and_green() {
-        let dir = std::env::temp_dir().join(format!("aisbx-proofs-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = crate::testkit::scratch("proofs");
         let green = vec![ProbeResult {
             protocol: "tcp".into(),
             target: "a:443".into(),
@@ -3824,6 +3865,52 @@ mod tests {
         assert_eq!(lines[1]["ms"], 12);
         assert_eq!(lines[2]["msg"]["b"], 1.5);
         assert_eq!(lines[2]["seq"], 3);
+    }
+
+    #[test]
+    fn finishing_waits_for_a_slow_reader_but_not_for_one_that_stopped() {
+        struct Slow(Arc<Mutex<Vec<u8>>>);
+        impl Write for Slow {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(30));
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        struct Stopped;
+        impl Write for Stopped {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                loop {
+                    std::thread::park();
+                }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let mut slow = Emitter::new(Box::new(Slow(Arc::clone(&buffer))));
+        for _ in 0..20 {
+            slow.emit("test", "work", serde_json::json!({}));
+        }
+        assert!(slow.finish_within(Duration::from_millis(300)));
+        assert_eq!(
+            String::from_utf8(buffer.lock().unwrap().clone())
+                .unwrap()
+                .lines()
+                .count(),
+            20
+        );
+
+        let mut stopped = Emitter::new(Box::new(Stopped));
+        stopped.emit("test", "work", serde_json::json!({}));
+        let at = Instant::now();
+        assert!(!stopped.finish_within(Duration::from_millis(200)));
+        assert!(at.elapsed() < Duration::from_secs(5), "{:?}", at.elapsed());
+        assert!(stopped.finish_within(Duration::from_millis(200)));
     }
 
     #[test]
@@ -3909,11 +3996,7 @@ mod tests {
         assert!(headless::is_subcommand("doctor"));
         assert!(headless::HELP.contains("aisbx step --spec FILE --dir DIR"));
         assert!(headless::HELP.contains("aisbx doctor [--json]"));
-        // There are no protocol versions: `--protocol` is no flag of step.
-        assert_eq!(
-            main(&strings(&["--protocol"])).unwrap_err().code,
-            EXIT_USAGE
-        );
+        assert_eq!(main(&strings(&["--protocol"])).ok(), Some(0));
         assert_eq!(
             main(&strings(&["--dir", "x"])).unwrap_err().code,
             EXIT_USAGE

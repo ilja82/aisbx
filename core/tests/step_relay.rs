@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aisbx_core::step::Emitter;
-use aisbx_core::step_relay::{relay, Config, LocalAdapter, Outcome};
+use aisbx_core::step_relay::{relay, Adapter, Config, LocalAdapter, Outcome};
 use serde_json::{json, Value};
 
 const FAKE: &str = env!("CARGO_BIN_EXE_aisbx-fake-acp");
@@ -173,6 +173,32 @@ struct Setup {
     grace: Duration,
     /// A caller that never reads stdout.
     stuck: bool,
+    /// A stop that waits for the adapter to end by itself, as one in a sandbox does after its
+    /// TERM; it kills only after [`POLITE`].
+    polite: bool,
+}
+
+/// How long a polite stop waits before it kills.
+const POLITE: Duration = Duration::from_secs(10);
+
+/// [`LocalAdapter`] with a stop that waits up to [`POLITE`] for the adapter to end.
+struct PoliteAdapter(LocalAdapter);
+
+impl Adapter for PoliteAdapter {
+    fn spawn(&mut self) -> std::io::Result<std::process::Child> {
+        self.0.spawn()
+    }
+
+    fn stop(&mut self, child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
+        let end = Instant::now() + POLITE;
+        while Instant::now() < end {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.0.stop(child)
+    }
 }
 
 impl Setup {
@@ -182,6 +208,7 @@ impl Setup {
             stop_in: Duration::from_secs(60),
             grace: Duration::from_secs(5),
             stuck: false,
+            polite: false,
         }
     }
 }
@@ -217,12 +244,16 @@ fn session(setup: Setup, script: impl FnOnce(&mut Caller) + Send + 'static) -> S
         std::thread::sleep(Duration::from_secs(600));
         drop(caller);
     });
-    let mut adapter = LocalAdapter {
+    let local = LocalAdapter {
         argv: vec![
             FAKE.to_string(),
             setup.mode.to_string(),
             record.display().to_string(),
         ],
+    };
+    let mut adapter: Box<dyn Adapter> = match setup.polite {
+        true => Box::new(PoliteAdapter(local)),
+        false => Box::new(local),
     };
     let config = Config {
         stop_at: Instant::now() + setup.stop_in,
@@ -232,18 +263,18 @@ fn session(setup: Setup, script: impl FnOnce(&mut Caller) + Send + 'static) -> S
     };
     let start = Instant::now();
     let outcome = relay(
-        &mut adapter,
+        adapter.as_mut(),
         Box::new(stdin_rx),
         &mut emit,
         &interrupts,
         &config,
     );
     let elapsed = start.elapsed();
-    match setup.stuck {
-        // Its writer never ends: finishing it would wait for ever.
-        true => std::mem::forget(emit),
-        false => emit.finish(),
-    }
+    let finished = emit.finish_within(Duration::from_millis(200));
+    assert_eq!(
+        finished, !setup.stuck,
+        "only a stuck caller leaves events unwritten"
+    );
     drop(script);
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
     let log = read("acp.ndjson")
@@ -499,6 +530,24 @@ fn an_adapter_that_ends_before_its_first_message_is_an_acp_error() {
     assert_eq!((o.started, o.exit), (false, Some(4)));
 }
 
+/// An adapter that ends without a word before the caller spoke is an ACP failure too.
+#[test]
+fn an_adapter_that_ends_at_once_is_an_acp_error() {
+    let s = session(Setup::new("gone:1"), |_| {});
+    let o = &s.outcome;
+    assert!(
+        o.error
+            .as_deref()
+            .unwrap()
+            .contains("before its first message"),
+        "{o:?}"
+    );
+    assert_eq!(
+        (o.started, o.exit, o.closed_by, o.messages_out),
+        (false, Some(1), Some("adapter"), 0)
+    );
+}
+
 /// An adapter that cannot start is an ACP failure.
 #[test]
 fn an_adapter_that_cannot_start_is_an_acp_error() {
@@ -589,6 +638,32 @@ fn a_second_ctrl_c_skips_the_window() {
     assert!(s.elapsed < Duration::from_secs(20), "{:?}", s.elapsed);
 }
 
+/// In the timeout's window the first Ctrl-C skips it; the stop stays the timeout's.
+#[test]
+fn ctrl_c_skips_the_timeout_window() {
+    let mut setup = Setup::new("echo");
+    setup.stop_in = Duration::from_millis(300);
+    setup.grace = Duration::from_secs(60);
+    let s = session(setup, |c| {
+        c.send(INITIALIZE);
+        c.reply(0);
+        c.wait_for(|e| e["kind"] == "stopping" && e["reason"] == "timeout");
+        c.ctrl_c();
+    });
+    let o = &s.outcome;
+    assert_eq!(
+        (o.stopped, o.closed_by, o.forced),
+        (Some("timeout"), Some("timeout"), true)
+    );
+    assert_eq!(
+        s.kinds().iter().filter(|k| **k == "stopping").count(),
+        1,
+        "{:?}",
+        s.kinds()
+    );
+    assert!(s.elapsed < Duration::from_secs(20), "{:?}", s.elapsed);
+}
+
 /// Criterion 8: the timeout's `stopping`, then the caller ends the session in the window.
 #[test]
 fn the_timeout_opens_the_window_and_the_caller_ends_the_session_in_it() {
@@ -651,6 +726,24 @@ fn a_caller_that_stops_reading_does_not_delay_the_timeout() {
     let o = &s.outcome;
     assert_eq!((o.stopped, o.forced), (Some("timeout"), true));
     assert!(s.elapsed < Duration::from_secs(8), "{:?}", s.elapsed);
+}
+
+/// While a stop waits for the adapter to end, its stdout is read on: an adapter blocked on a full
+/// pipe, behind a caller that stopped reading, can still end by itself.
+#[test]
+fn a_stop_reads_the_adapter_on_so_that_it_can_end() {
+    let mut setup = Setup::new("burst");
+    setup.stop_in = Duration::from_millis(500);
+    setup.grace = Duration::ZERO;
+    setup.stuck = true;
+    setup.polite = true;
+    let s = session(setup, |_| {});
+    let o = &s.outcome;
+    assert_eq!(
+        (o.stopped, o.forced, o.exit),
+        (Some("timeout"), true, Some(0))
+    );
+    assert!(s.elapsed < POLITE, "{:?}", s.elapsed);
 }
 
 /// An adapter that stops reading does not delay the timeout either.
