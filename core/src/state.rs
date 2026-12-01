@@ -39,6 +39,10 @@ pub struct Entry {
     /// purpose (it survives a moved workspace). `None` or empty is the workspace root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_dir: Option<String>,
+    /// The guest page size the sandbox was created with (`--page-size`, one of
+    /// [`crate::sbx::PAGE_SIZES`]), which sbx reports nowhere. `None`: sbx's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_size: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -274,6 +278,22 @@ impl Registry {
         let entry = self.doc.sandboxes.entry(name.to_string()).or_default();
         if entry.skills != mode {
             entry.skills = mode;
+            self.dirty = true;
+        }
+    }
+
+    /// The page size a sandbox was created with, for a rebuild to repeat. A value that is none of
+    /// [`crate::sbx::PAGE_SIZES`] (the file is hand-editable) reads as sbx's default.
+    pub fn page_size(&self, name: &str) -> Option<&'static str> {
+        let recorded = self.get(name)?.page_size.as_deref()?;
+        crate::sbx::PAGE_SIZES.into_iter().find(|s| *s == recorded)
+    }
+
+    pub fn set_page_size(&mut self, name: &str, size: Option<&str>) {
+        let entry = self.doc.sandboxes.entry(name.to_string()).or_default();
+        let size = size.map(str::to_string);
+        if entry.page_size != size {
+            entry.page_size = size;
             self.dirty = true;
         }
     }
@@ -591,6 +611,32 @@ mod tests {
         assert!(
             !json.contains("added_later") && !json.contains("new_pref"),
             "{json}"
+        );
+    }
+
+    #[test]
+    fn the_page_size_is_recorded_for_a_rebuild_and_only_a_known_one_is_read_back() {
+        let mut registry = Registry::empty();
+        assert_eq!(registry.page_size("box"), None);
+        registry.set_page_size("box", Some("4k"));
+        assert_eq!(registry.page_size("box"), Some("4k"));
+        let json = serde_json::to_string(&registry.doc).unwrap();
+        assert!(json.contains(r#""page_size":"4k""#), "{json}");
+        registry.set_page_size("box", None);
+        assert_eq!(registry.page_size("box"), None);
+        assert!(!serde_json::to_string(&registry.doc)
+            .unwrap()
+            .contains("page_size"));
+        let doc: Document =
+            serde_json::from_str(r#"{"sandboxes": {"hand": {"page_size": "3k"}}}"#).unwrap();
+        let edited = Registry {
+            doc,
+            ..Registry::empty()
+        };
+        assert_eq!(
+            edited.page_size("hand"),
+            None,
+            "a hand-edited value sbx would refuse"
         );
     }
 

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::state::Registry;
 
 /// The oldest sbx release the dashboard accepts. docs/development.md, *sbx version*, says why.
-pub const REQUIRED_VERSION: &str = "0.54.1";
+pub const REQUIRED_VERSION: &str = "0.55.0";
 
 /// How a sandbox mounts the host's shared agent-skills store (`--skills`). sbx reports the mode
 /// nowhere, so a rebuild repeats it from the registry; see [`crate::state::Entry`].
@@ -634,6 +634,10 @@ pub struct Port {
     /// the key, so this is always false.
     #[serde(default)]
     pub ephemeral: bool,
+    /// Kept but not bound: a stopped sandbox's mapping, bound again when it starts. A host port
+    /// the OS picks at that start is 0 until then.
+    #[serde(default)]
+    pub inactive: bool,
 }
 
 impl Port {
@@ -649,14 +653,13 @@ impl Port {
         }
     }
 
-    /// `8080:3000/tcp4` - the spelling `sbx port unpublish` expects back.
+    /// `8080:3000/tcp4` - the spelling `sbx port unpublish` expects back; `3000/tcp4` for a kept
+    /// mapping that has no host port yet.
     pub fn spec(&self) -> String {
-        format!(
-            "{}:{}{}",
-            self.host_port,
-            self.sandbox_port,
-            self.proto_suffix()
-        )
+        match self.host_port {
+            0 => format!("{}{}", self.sandbox_port, self.proto_suffix()),
+            host => format!("{host}:{}{}", self.sandbox_port, self.proto_suffix()),
+        }
     }
 
     /// What to paste into a browser. Loopback only — sbx never binds a public interface unless
@@ -751,7 +754,7 @@ struct VersionClient {
     version: String,
 }
 
-/// The CLI's own version, `v0.54.1`, from `sbx version --json`.
+/// The CLI's own version, `v0.55.0`, from `sbx version --json`.
 pub fn version() -> Result<String> {
     let out = crate::proc::command("sbx")
         .args(["version", "--json"])
@@ -875,8 +878,8 @@ pub fn probe(name: &str) -> Result<crate::stats::Sample> {
         .ok_or_else(|| anyhow!("could not parse /proc output from {name}"))
 }
 
-/// Ports published from this sandbox to the host. Safe on a stopped sandbox: it answers `[]` and
-/// does not start it.
+/// Ports published from this sandbox to the host, also the ones a stopped sandbox keeps
+/// ([`Port::inactive`]). Safe on a stopped sandbox: it does not start it.
 pub fn ports(name: &str) -> Result<Vec<Port>> {
     let out = crate::proc::command("sbx")
         .args(["port", "ls", name, "--json"])
@@ -1312,10 +1315,38 @@ pub struct Create<'a> {
     /// comes back with the default.
     pub cpus: Option<u32>,
     pub memory: Option<&'a str>,
+    /// `--page-size` (0.55.0), one of [`PAGE_SIZES`]: the guest kernel's memory page size. `None`
+    /// passes no flag, so sbx boots the host's page size where it has that kernel, else 4k. sbx
+    /// reports it nowhere, so the registry keeps it for a rebuild.
+    pub page_size: Option<&'a str>,
     /// `--template`: a saved sbx template (`sbx template save`) to build the container from
     /// instead of the agent's stock image. Nothing passes one: `aisbx up` refuses `--template`,
     /// since sbx builds no sandbox from a saved template under a v3 workload.
     pub template: Option<&'a str>,
+}
+
+/// The guest page sizes `sbx create --page-size` takes (0.55.0).
+pub const PAGE_SIZES: [&str; 3] = ["4k", "16k", "64k"];
+
+/// The page sizes worth offering on a host, by `std::env::consts` `OS` and `ARCH`: 4k and 16k on
+/// Apple silicon (sbx refuses 64k there), all three on Linux arm64 (sbx's notes: subject to the
+/// host's support; sbx says why it refuses one), and none elsewhere, where only 4k boots.
+pub fn page_sizes_for(os: &str, arch: &str) -> &'static [&'static str] {
+    match (os, arch) {
+        ("macos", "aarch64") => &PAGE_SIZES[..2],
+        ("linux", "aarch64") => &PAGE_SIZES,
+        _ => &[],
+    }
+}
+
+/// [`page_sizes_for`] this host. Empty under `cfg(test)`, so a form a test draws is the same on
+/// every host.
+pub fn host_page_sizes() -> &'static [&'static str] {
+    if cfg!(any(test, feature = "test-support")) {
+        &[]
+    } else {
+        page_sizes_for(std::env::consts::OS, std::env::consts::ARCH)
+    }
 }
 
 /// The limits a sandbox gets unless asked for others; docs/sandboxes.md, *CPU and memory limits*, says
@@ -1464,6 +1495,10 @@ pub fn create_argv(spec: Create<'_>) -> Vec<String> {
     if !memory.is_empty() {
         argv.push("-m".into());
         argv.push(memory);
+    }
+    if let Some(size) = spec.page_size {
+        argv.push("--page-size".into());
+        argv.push(size.into());
     }
     // Last of the flags, just before the agent positional.
     if let Some(template) = spec.template {
@@ -1980,22 +2015,23 @@ pub struct DiskUsage {
     pub images: Vec<DiskImage>,
 }
 
-/// One kind of resource in [`DiskUsage::summaries`]. Sizes are bytes.
+/// One kind of resource in [`DiskUsage::summaries`]. Sizes are bytes. Every number is `None`
+/// where sbx could not measure it (`null`, *unknown* in its table).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct DiskSummary {
-    /// [`DISK_IMAGES`], [`DISK_CONTAINERS`] or [`DISK_VOLUMES`].
+    /// [`DISK_IMAGES`], [`DISK_CONTAINERS`], [`DISK_VOLUMES`] or [`DISK_KIT_CACHE`].
     #[serde(default, rename = "type")]
     pub kind: String,
     #[serde(default)]
-    pub total_count: u64,
+    pub total_count: Option<u64>,
     #[serde(default)]
-    pub active: u64,
+    pub active: Option<u64>,
     #[serde(default)]
-    pub size: u64,
+    pub size: Option<u64>,
     /// What removing this kind's unused resources would free, as sbx estimates it: more than
     /// `sbx prune` alone removes.
     #[serde(default)]
-    pub reclaimable: u64,
+    pub reclaimable: Option<u64>,
 }
 
 /// One container in [`DiskUsage::containers`].
@@ -2003,9 +2039,9 @@ pub struct DiskSummary {
 pub struct DiskContainer {
     #[serde(default)]
     pub name: String,
-    /// Bytes of the container's own files.
+    /// Bytes of the container's own files; `None` where sbx could not measure them.
     #[serde(default)]
-    pub size: u64,
+    pub size: Option<u64>,
     #[serde(default)]
     pub state: String,
     /// The image it runs, short (`sandbox-kit-assembled:<hash>`) where [`DiskImage::names`] are long.
@@ -2022,13 +2058,15 @@ pub struct DiskImage {
     #[serde(default)]
     pub names: Vec<String>,
     /// The containers that run this very tag; another tag of the same kit set does not count.
+    /// `None` where sbx could not count them.
     #[serde(default)]
-    pub containers: u64,
+    pub containers: Option<u64>,
     #[serde(default)]
     pub created_at: String,
-    /// Bytes no other image shares: what removing it frees.
+    /// Bytes no other image shares: what removing it frees. `None` where sbx could not measure
+    /// it.
     #[serde(default)]
-    pub unique_size: u64,
+    pub unique_size: Option<u64>,
 }
 
 /// The repositories of the images sbx builds from kits: the assembled sandbox image with its
@@ -2060,6 +2098,8 @@ fn kit_set_of(name: &str) -> Option<&str> {
 pub const DISK_IMAGES: &str = "Images";
 pub const DISK_CONTAINERS: &str = "Containers";
 pub const DISK_VOLUMES: &str = "Local Volumes";
+/// The kit registry cache: the kits sbx pulled or built, with its registry metadata.
+pub const DISK_KIT_CACHE: &str = "Kit Registry Cache";
 
 impl DiskUsage {
     /// The container of sandbox `name`: the one of that name, else the one `sbx kit add` swapped
@@ -2080,9 +2120,9 @@ impl DiskUsage {
         self.summaries.iter().find(|s| s.kind == kind)
     }
 
-    /// The kit images no sandbox needs, at `now` (Unix seconds): every tag is a kit image, no
-    /// container runs any of them or another tag of their kit set, and the image is at least
-    /// [`KIT_IMAGE_MIN_AGE_SECS`] old. sbx's `rm` and `prune` leave these behind; the next create
+    /// The kit images no sandbox needs, at `now` (Unix seconds): every tag is a kit image, sbx
+    /// counts no container on it (an image it could not count stays), no container runs another
+    /// tag of their kit set, and the image is at least [`KIT_IMAGE_MIN_AGE_SECS`] old. sbx's `rm` and `prune` leave these behind; the next create
     /// of the same kit set builds them again.
     pub fn unused_kit_images(&self, now: u64) -> Vec<&DiskImage> {
         let used: Vec<&str> = (self.containers.iter())
@@ -2094,7 +2134,7 @@ impl DiskUsage {
                 || kit_set_of(name).is_some_and(|set| used_sets.contains(&set))
         };
         (self.images.iter())
-            .filter(|i| !i.id.is_empty() && i.containers == 0)
+            .filter(|i| !i.id.is_empty() && i.containers == Some(0))
             .filter(|i| !i.names.is_empty() && i.names.iter().all(|n| is_kit_image(n)))
             .filter(|i| !i.names.iter().any(in_use))
             .filter(|i| {
@@ -2116,6 +2156,77 @@ pub fn template_rm_argv(id: &str) -> Vec<String> {
         "--force".into(),
         id.into(),
     ]
+}
+
+/// One image in an answer of `sbx template prune --json`: its reference and id.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrunedImage {
+    /// `docker.io/sbx/shell@sha256:…`, or the id where sbx gives no name.
+    pub name: String,
+    pub id: String,
+}
+
+/// What `sbx template prune --json` answers (0.55.0): the unused digest-only and untagged images
+/// it would remove (`--dry-run`) or removed. The elements are read leniently, as objects with
+/// `name` and `id` or as bare strings: `removed` and `skipped` were only ever seen empty.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TemplatePrune {
+    #[serde(default)]
+    candidates: Vec<serde_json::Value>,
+    #[serde(default)]
+    removed: Vec<serde_json::Value>,
+    #[serde(default)]
+    skipped: Vec<serde_json::Value>,
+}
+
+impl TemplatePrune {
+    fn images(values: &[serde_json::Value]) -> Vec<PrunedImage> {
+        (values.iter())
+            .filter_map(|v| {
+                let field = |key: &str| v.get(key).and_then(|f| f.as_str()).unwrap_or_default();
+                let id = field("id").to_string();
+                let name = match v.as_str() {
+                    Some(text) => text.to_string(),
+                    None if !field("name").is_empty() => field("name").to_string(),
+                    None => id.clone(),
+                };
+                (!name.is_empty()).then_some(PrunedImage { name, id })
+            })
+            .collect()
+    }
+
+    /// The images a dry run would remove.
+    pub fn candidates(&self) -> Vec<PrunedImage> {
+        Self::images(&self.candidates)
+    }
+
+    /// The images a real run removed.
+    pub fn removed(&self) -> Vec<PrunedImage> {
+        Self::images(&self.removed)
+    }
+
+    /// The images sbx left alone because they changed or came into use meanwhile.
+    pub fn skipped(&self) -> Vec<PrunedImage> {
+        Self::images(&self.skipped)
+    }
+}
+
+/// The answer of a [`template_prune_argv`] run, from its stdout.
+pub fn parse_template_prune(stdout: &[u8]) -> Result<TemplatePrune> {
+    parse_json(stdout).context("parsing `sbx template prune --json`")
+}
+
+/// `sbx template prune` (0.55.0) of the unused digest-only and untagged images, at least
+/// [`KIT_IMAGE_MIN_AGE_SECS`] old: the base images that newer pulls left behind. sbx keeps every
+/// image a sandbox, an operation in flight or a kept image needs; tagged images and saved
+/// templates stay (no `--all`). `--force`: sbx confirms on a terminal.
+pub fn template_prune_argv(dry_run: bool) -> Vec<String> {
+    let mut argv: Vec<String> = ["sbx", "template", "prune", "--json", "--filter"]
+        .map(String::from)
+        .to_vec();
+    argv.push(format!("until={KIT_IMAGE_MIN_AGE_SECS}s"));
+    argv.push(if dry_run { "--dry-run" } else { "--force" }.into());
+    argv
 }
 
 /// The host's disk usage by sbx. Read-only and quick; a failure is an error, never zero bytes.
@@ -2372,8 +2483,37 @@ pub const CLAUDE_REMOTE_CONTROL: &str = "claude.remoteControl";
 /// The setting that lets sbx's own TLS connections offer post-quantum key exchange.
 pub const TLS_POST_QUANTUM: &str = "tls.postQuantumKeyExchange";
 
+/// The setting that points `origin` in a clone-mode sandbox at the read-only host checkout
+/// instead of the host's own origin URL, from the sandbox's next start on (0.55.0).
+pub const CLONE_ORIGIN_FROM_SOURCE: &str = "clone.originFromSource";
+
+/// The setting that lets a sandbox mount folders that overlap sbx's configuration, state or
+/// credential folders, the home folder among them (0.55.0). Off by default.
+pub const MOUNTS_ALLOW_SENSITIVE_STATE: &str = "mounts.allowSensitiveState";
+
 /// The skills mode a create without `--skills` gets: `off`, `readonly` or `readwrite`.
 pub const SKILLS_DEFAULT_MODE: &str = "skills.defaultMode";
+
+/// The fewest characters sbx takes as a custom secret's value (0.55.0): it refuses a shorter one,
+/// and a shorter one stored before reaches no request.
+pub const CUSTOM_SECRET_MIN_CHARS: usize = 8;
+
+/// Why sbx would refuse `value` as a custom secret (a gateway's or an engine's key, a setup
+/// token), if it would. An empty value is the caller's to judge.
+pub fn custom_secret_problem(value: &str) -> Option<String> {
+    let chars = value.trim().chars().count();
+    (chars > 0 && chars < CUSTOM_SECRET_MIN_CHARS)
+        .then(|| format!("sbx takes a key of {CUSTOM_SECRET_MIN_CHARS} characters or more"))
+}
+
+/// Whether [`MOUNTS_ALLOW_SENSITIVE_STATE`] is on, so sbx mounts the home folder too. A failed read
+/// is `false`, sbx's default.
+pub fn sensitive_mounts_allowed() -> bool {
+    setting(MOUNTS_ALLOW_SENSITIVE_STATE)
+        .ok()
+        .and_then(|s| s.flag())
+        .unwrap_or(false)
+}
 
 /// One setting, as `sbx settings get <key> --json` reports it.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -2692,6 +2832,40 @@ pub fn diagnose() -> Result<Diagnosis> {
             String::from_utf8_lossy(&out.stderr).trim()
         )
     })
+}
+
+/// How many lines of the daemon's log `aisbx doctor` shows when a check fails.
+pub const DAEMON_LOG_LINES: u32 = 20;
+
+/// `sbx daemon logs --tail <lines>` (0.55.0), never `--follow`.
+pub fn daemon_log_argv(lines: u32) -> Vec<String> {
+    ["sbx", "daemon", "logs", "--tail"]
+        .map(String::from)
+        .into_iter()
+        .chain([lines.to_string()])
+        .collect()
+}
+
+/// The last `lines` lines of the daemon's log, oldest first. A failure is an error, never an empty
+/// log.
+pub fn daemon_log(lines: u32) -> Result<Vec<String>> {
+    let argv = daemon_log_argv(lines);
+    let out = crate::proc::command(&argv[0])
+        .args(&argv[1..])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .context("running `sbx daemon logs`")?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "sbx daemon logs failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 // --- where sbx keeps its own files ----------------------------------------------------------------
@@ -3372,7 +3546,7 @@ mod live {
                 .summary(kind)
                 .unwrap_or_else(|| panic!("sbx df --json has no {kind:?} row: {disk:?}"));
             println!(
-                "df {kind}: {} of {} active, {} bytes, {} reclaimable",
+                "df {kind}: {:?} of {:?} active, {:?} bytes, {:?} reclaimable",
                 summary.active, summary.total_count, summary.size, summary.reclaimable
             );
         }
@@ -3395,8 +3569,42 @@ mod live {
         println!(
             "df: {} unused kit images, {} bytes",
             unused.len(),
-            unused.iter().map(|i| i.unique_size).sum::<u64>()
+            unused.iter().filter_map(|i| i.unique_size).sum::<u64>()
         );
+        let cache = disk
+            .summary(DISK_KIT_CACHE)
+            .expect("sbx df --json has the kit cache (0.55)");
+        println!(
+            "df kit cache: {:?} bytes, {:?} reclaimable",
+            cache.size, cache.reclaimable
+        );
+        // The unused base images, as a dry run: it removes nothing. sbx refuses even a dry run while
+        // it builds an image, which the kit tests of this suite do in parallel.
+        let out = std::process::Command::new("sbx")
+            .args(&template_prune_argv(true)[1..])
+            .output()
+            .expect("sbx template prune --dry-run");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if out.status.success() {
+            let base = parse_template_prune(&out.stdout).expect("its JSON parses");
+            println!("template prune: {} candidate(s)", base.candidates().len());
+            assert!(base.removed().is_empty(), "a dry run removes nothing");
+            assert!(
+                base.candidates().iter().all(|i| !i.name.is_empty()),
+                "every candidate is named"
+            );
+        } else {
+            assert!(
+                stderr.contains("in use by another operation"),
+                "sbx template prune --dry-run failed: {}",
+                stderr.trim()
+            );
+            println!("template prune: busy, not judged ({})", stderr.trim());
+        }
+        let log = daemon_log(3).expect("sbx daemon logs --tail 3");
+        println!("daemon log: {} line(s)", log.len());
+        assert!(log.len() <= 3, "{log:?}");
+        println!("mounts.allowSensitiveState: {}", sensitive_mounts_allowed());
         println!("ssh configured: {}", ssh_configured());
         let diagnosis = diagnose().expect("sbx diagnose --format json");
         println!("sbx diagnose: {} check(s)", diagnosis.checks.len());
@@ -3539,20 +3747,27 @@ mod live {
             // docs, so print what came back: a renamed key shows up here as a zero column.
             let ports = ports(&entry.name).expect("sbx port ls --json");
             println!("  {} published port(s)", ports.len());
-            // The list entry carries them too, and a recreate reads them from there to publish them
-            // again. The two have to agree, and both are empty while stopped.
+            // The list entry carries the bound ones too. Since 0.55.0 `port ls` also lists the
+            // ones a stopped sandbox keeps, inactive, which `ls` leaves out and a rebuild
+            // republishes. The bound ones have to agree.
+            let bound = ports.iter().filter(|p| !p.inactive).count();
             assert_eq!(
                 entry.ports.len(),
-                ports.len(),
-                "{}: `ls --json` and `port ls --json` disagree",
+                bound,
+                "{}: `ls --json` and the bound ports of `port ls --json` disagree",
                 entry.name
             );
-            if !entry.ports.is_empty() {
-                println!("    republish as: {:?}", publish_specs(&entry.ports));
+            assert!(
+                entry.status == "running" || bound == 0,
+                "{}: a stopped sandbox has a bound port: {ports:?}",
+                entry.name
+            );
+            if !ports.is_empty() {
+                println!("    republish as: {:?}", publish_specs(&ports));
             }
             for p in &ports {
                 println!(
-                    "    {} → {} ({}{})",
+                    "    {} → {} ({}{}{})",
                     p.url(),
                     p.sandbox_port,
                     if p.protocol.is_empty() {
@@ -3560,7 +3775,8 @@ mod live {
                     } else {
                         &p.protocol
                     },
-                    if p.ephemeral { ", ephemeral" } else { "" }
+                    if p.ephemeral { ", ephemeral" } else { "" },
+                    if p.inactive { ", inactive" } else { "" }
                 );
                 assert!(p.sandbox_port > 0, "a mapping names a sandbox port");
             }
@@ -3660,6 +3876,7 @@ mod tests {
                 static_mcp: &[],
                 cpus: None,
                 memory: None,
+                page_size: None,
                 template: None,
             }
         };
@@ -4106,23 +4323,31 @@ mod tests {
 
     #[test]
     fn the_gate_names_the_version_it_refuses() {
-        assert_eq!(gate("v0.54.1".into()).unwrap(), "v0.54.1");
-        assert!(gate("v0.54.0".into()).is_err());
-        let err = gate("v0.54.0".into()).unwrap_err().to_string();
+        assert_eq!(gate("v0.55.0".into()).unwrap(), "v0.55.0");
+        assert!(gate("v0.54.1".into()).is_err());
+        let err = gate("v0.54.1".into()).unwrap_err().to_string();
         assert!(
-            err.starts_with("this sbx is v0.54.0, but this dashboard needs 0.54.1+ — "),
+            err.starts_with("this sbx is v0.54.1, but this dashboard needs 0.55.0+ — "),
             "{err}"
         );
     }
 
     #[test]
-    fn version_gate_accepts_0541_and_newer() {
-        assert!(meets_required_version("v0.54.1"));
-        assert!(meets_required_version("0.54.1"));
-        assert!(meets_required_version("v0.54.1-rc1"));
-        assert!(meets_required_version("v0.54.2"));
+    fn version_gate_accepts_0550_and_newer() {
         assert!(meets_required_version("v0.55.0"));
+        assert!(meets_required_version("0.55.0"));
+        assert!(meets_required_version("v0.55.0-rc1"));
+        assert!(meets_required_version("v0.55.1"));
+        assert!(meets_required_version("v0.56.0"));
         assert!(meets_required_version("v1.0.0"));
+        assert!(!meets_required_version("v0.54.1"));
+        assert!(!meets_required_version("0.54.1"));
+        assert!(!meets_required_version("v0.54.1-rc1"));
+        assert!(!meets_required_version("v0.54.2"));
+        assert!(
+            meets_required_version("v0.55"),
+            "a missing part counts as 0"
+        );
         assert!(!meets_required_version("v0.54.0"));
         assert!(!meets_required_version("0.54.0"));
         assert!(!meets_required_version("v0.54.0-rc1"));
@@ -4798,15 +5023,22 @@ mod tests {
         assert_eq!(setting.flag(), Some(true));
         assert_eq!(setting.source, "override");
         assert!(setting.requires_restart);
+        // sbx 0.55.0 reads no variable for the clipboard any more; `proxy.sandbox` keeps one.
         let paste = br#"{"default": false,
           "description": "Allow sandboxed agents to read the host clipboard for image paste (Ctrl+V).",
-          "env_var": "DOCKER_SANDBOXES_CLIPBOARD_IMAGE_PASTE", "key": "clipboard.imagePaste",
-          "source": "default", "type": "bool", "value": false}"#;
-        let mut paste: Setting = parse_json(paste).unwrap();
-        assert_eq!(paste.env_var, "DOCKER_SANDBOXES_CLIPBOARD_IMAGE_PASTE");
+          "key": "clipboard.imagePaste", "source": "default", "type": "bool", "value": false}"#;
+        let paste: Setting = parse_json(paste).unwrap();
+        assert_eq!(paste.env_var, "");
         assert!(!paste.from_env() && !paste.requires_restart);
-        paste.source = "envvar".into();
-        assert!(paste.from_env(), "sbx's docs: the environment's value wins");
+        let proxy = br#"{"default": "",
+          "description": "Upstream proxy for sandbox egress only (overrides proxy).",
+          "env_var": "DOCKER_SANDBOXES_PROXY", "key": "proxy.sandbox", "requires_restart": true,
+          "source": "default", "type": "string", "value": ""}"#;
+        let mut proxy: Setting = parse_json(proxy).unwrap();
+        assert_eq!(proxy.env_var, "DOCKER_SANDBOXES_PROXY");
+        assert!(!proxy.from_env() && proxy.requires_restart);
+        proxy.source = "envvar".into();
+        assert!(proxy.from_env(), "sbx's docs: the environment's value wins");
         let text: Setting = parse_json(br#"{"key":"proxy","value":"http://p:3128"}"#).unwrap();
         assert_eq!(text.flag(), None, "not a boolean setting");
         assert_eq!(
@@ -4998,12 +5230,15 @@ mod tests {
         let disk: DiskUsage = parse_json(raw).unwrap();
         assert_eq!(
             disk.summary(DISK_IMAGES).unwrap().reclaimable,
-            21_390_205_840
+            Some(21_390_205_840)
         );
-        assert_eq!(disk.summary(DISK_CONTAINERS).unwrap().size, 4_896_145_408);
-        assert_eq!(disk.summary(DISK_VOLUMES).unwrap().total_count, 53);
+        assert_eq!(
+            disk.summary(DISK_CONTAINERS).unwrap().size,
+            Some(4_896_145_408)
+        );
+        assert_eq!(disk.summary(DISK_VOLUMES).unwrap().total_count, Some(53));
         assert_eq!(disk.summary("Build cache"), None);
-        let size = |name: &str| disk.container_of(name).map(|c| c.size);
+        let size = |name: &str| disk.container_of(name).and_then(|c| c.size);
         assert_eq!(size("claude-anthropic-shop"), Some(3_218_194_432));
         assert_eq!(
             size("probe"),
@@ -5012,6 +5247,44 @@ mod tests {
         );
         assert_eq!(size("claude-anthropic"), None, "a prefix is not a name");
         assert_eq!(size("other"), None);
+    }
+
+    #[test]
+    fn a_measurement_sbx_df_could_not_make_is_unknown_not_a_failed_read() {
+        // sbx 0.55.0: "Unavailable measurements show as unknown", `null` in the JSON; the live
+        // test met one while kit images were being built. The kit registry cache is new too.
+        let raw = br#"{
+  "containers": [{"name": "busy", "image": "sandbox-kit-assembled:1", "size": null,
+                  "state": "running"}],
+  "images": [{"containers": null, "id": "sha256:busy", "created_at": "2026-10-01T00:00:00Z",
+              "names": ["docker.io/library/sandbox-kit-assembled:2222222222222222"],
+              "shared_size": null, "size": null, "unique_size": null}],
+  "summaries": [
+    {"active": 6, "reclaimable": null, "size": 31237717147, "total_count": 22,
+     "type": "Images"},
+    {"active": 0, "reclaimable": 0, "size": 5462421504, "total_count": 0,
+     "type": "Kit Registry Cache"}
+  ]
+}"#;
+        let disk: DiskUsage = parse_json(raw).expect("a null is no parse error");
+        assert_eq!(disk.container_of("busy").unwrap().size, None);
+        assert_eq!(disk.images[0].unique_size, None);
+        assert_eq!(disk.images[0].containers, None);
+        let images = disk.summary(DISK_IMAGES).unwrap();
+        assert_eq!(
+            (images.size, images.reclaimable),
+            (Some(31_237_717_147), None)
+        );
+        let cache = disk.summary(DISK_KIT_CACHE).unwrap();
+        assert_eq!(
+            (cache.size, cache.reclaimable),
+            (Some(5_462_421_504), Some(0))
+        );
+        let now = crate::state::parse_rfc3339("2026-11-15T12:00:00Z").unwrap();
+        assert!(
+            disk.unused_kit_images(now).is_empty(),
+            "an image sbx could not count containers on stays"
+        );
     }
 
     #[test]
@@ -5066,7 +5339,7 @@ mod tests {
             ids,
             ["sha256:orphan", "sha256:orphantemplate", "sha256:orphansrc"]
         );
-        assert_eq!(disk.unused_kit_images(now)[0].unique_size, 7);
+        assert_eq!(disk.unused_kit_images(now)[0].unique_size, Some(7));
         let none_run = DiskUsage {
             containers: Vec::new(),
             ..disk.clone()
@@ -5641,10 +5914,13 @@ mod tests {
             clone: true,
             ports: &ports,
             skills: Some(SkillsMode::Off),
+            page_size: Some("4k"),
             ..plain!("n", "claude", &[], Path::new("/proj"))
         });
         let agent = argv.iter().position(|a| a == "claude").unwrap();
-        for flag in ["--clone", "-p", "--skills"] {
+        let size = argv.iter().position(|a| a == "--page-size").unwrap();
+        assert_eq!(argv[size + 1], "4k", "{argv:?}");
+        for flag in ["--clone", "-p", "--skills", "--page-size"] {
             let at = argv
                 .iter()
                 .position(|a| a == flag)
@@ -5736,6 +6012,7 @@ mod tests {
             sandbox_port,
             protocol: proto.into(),
             ephemeral: eph,
+            inactive: false,
         };
         let ports = vec![
             row("127.0.0.1", 18080, 8080, "tcp4", false),
@@ -5906,5 +6183,146 @@ mod tests {
     fn a_sandbox_is_reachable_at_its_own_name() {
         assert_eq!(ssh_host("claude-litellm-proj"), "claude-litellm-proj.sbx");
         assert_eq!(setup_ssh_argv(), vec!["sbx", "setup", "ssh"]);
+    }
+
+    #[test]
+    fn a_page_size_is_passed_only_when_asked_for_and_offered_where_the_host_has_a_choice() {
+        let plain = create_argv(plain!("n", "claude", &[], Path::new("/proj")));
+        assert!(!plain.iter().any(|a| a == "--page-size"), "{plain:?}");
+        assert_eq!(page_sizes_for("macos", "aarch64"), ["4k", "16k"]);
+        assert_eq!(page_sizes_for("linux", "aarch64"), ["4k", "16k", "64k"]);
+        for (os, arch) in [
+            ("linux", "x86_64"),
+            ("windows", "x86_64"),
+            ("macos", "x86_64"),
+        ] {
+            assert!(
+                page_sizes_for(os, arch).is_empty(),
+                "{os}/{arch}: only 4k boots"
+            );
+        }
+        assert!(
+            host_page_sizes().is_empty(),
+            "a test's form is the same on every host"
+        );
+    }
+
+    #[test]
+    fn a_stopped_sandboxs_kept_ports_read_as_inactive_and_unpublish_by_their_sandbox_port() {
+        // `sbx port ls --json` of a stopped sandbox on 0.55.0 (measured): a kept mapping is
+        // inactive, and one whose host port the OS picks at the next start has none yet.
+        let raw = br#"[
+  {"host_ip": "127.0.0.1", "host_port": 18555, "sandbox_port": 8080, "protocol": "tcp4",
+   "inactive": true},
+  {"host_ip": "127.0.0.1", "sandbox_port": 8082, "protocol": "tcp4", "inactive": true}
+]"#;
+        let ports: Vec<Port> = parse_json(raw).unwrap();
+        assert!(ports.iter().all(|p| p.inactive));
+        assert_eq!(ports[0].spec(), "18555:8080/tcp4");
+        assert_eq!(ports[1].host_port, 0);
+        assert_eq!(
+            ports[1].spec(),
+            "8082/tcp4",
+            "a bare sandbox port, as sbx takes it"
+        );
+        assert_eq!(
+            publish_specs(&ports),
+            ["18555:8080/tcp4", "8082/tcp4"],
+            "a rebuild publishes both again; the second gets a new host port"
+        );
+        let running: Vec<Port> = parse_json(
+            br#"[{"host_ip":"127.0.0.1","host_port":18555,"sandbox_port":8080,"protocol":"tcp4"}]"#,
+        )
+        .unwrap();
+        assert!(!running[0].inactive, "a bound port names no state");
+    }
+
+    #[test]
+    fn template_prune_previews_and_removes_the_unused_base_images_an_hour_old() {
+        let dry = template_prune_argv(true);
+        assert_eq!(
+            dry,
+            [
+                "sbx",
+                "template",
+                "prune",
+                "--json",
+                "--filter",
+                "until=3600s",
+                "--dry-run"
+            ]
+        );
+        let real = template_prune_argv(false);
+        assert_eq!(real.last().map(String::as_str), Some("--force"));
+        assert!(
+            !real.iter().any(|a| a == "--dry-run" || a == "--all"),
+            "{real:?}"
+        );
+        assert_eq!(
+            format!("until={KIT_IMAGE_MIN_AGE_SECS}s"),
+            "until=3600s",
+            "the kit images' hour"
+        );
+        // The dry run as 0.55.0 printed it (measured), and the other two lists read leniently.
+        let answer = parse_template_prune(
+            br#"{
+  "candidates": [
+    {"created_at": "2026-11-11T09:18:37.159283Z",
+     "id": "sha256:0142",
+     "name": "docker.io/sbx/shell@sha256:0142",
+     "updated_at": "2026-11-11T09:18:37.159283Z"}
+  ],
+  "removed": ["docker.io/sbx/claude@sha256:7849", {"id": "sha256:only"}, 7, {}],
+  "skipped": [{"name": "docker.io/x@sha256:1", "id": "sha256:1"}]
+}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            answer.candidates(),
+            [PrunedImage {
+                name: "docker.io/sbx/shell@sha256:0142".into(),
+                id: "sha256:0142".into()
+            }]
+        );
+        let removed: Vec<String> = answer.removed().into_iter().map(|i| i.name).collect();
+        assert_eq!(
+            removed,
+            ["docker.io/sbx/claude@sha256:7849", "sha256:only"],
+            "a string, an object without a name; nothing taken from the rest"
+        );
+        assert_eq!(answer.skipped().len(), 1);
+        let empty = parse_template_prune(br#"{"candidates": [], "removed": [], "skipped": []}"#);
+        assert!(empty.unwrap().candidates().is_empty());
+        assert!(parse_template_prune(b"Removed 3 images").is_err());
+    }
+
+    #[test]
+    fn the_daemon_log_is_its_last_lines_never_a_follow() {
+        assert_eq!(
+            daemon_log_argv(DAEMON_LOG_LINES),
+            ["sbx", "daemon", "logs", "--tail", "20"]
+        );
+        assert!(!daemon_log_argv(5).iter().any(|a| a == "--follow"));
+    }
+
+    #[test]
+    fn sbx_takes_a_custom_secret_of_eight_characters_or_more() {
+        assert_eq!(CUSTOM_SECRET_MIN_CHARS, 8);
+        let short = custom_secret_problem("1234567").unwrap();
+        assert!(short.contains("8 characters"), "{short}");
+        assert_eq!(custom_secret_problem("12345678"), None);
+        assert_eq!(
+            custom_secret_problem(""),
+            None,
+            "an empty value is the caller's"
+        );
+        assert!(
+            custom_secret_problem("  1234567  ").is_some(),
+            "spaces do not count"
+        );
+        assert!(
+            custom_secret_problem("ääääääää").is_none(),
+            "characters, not bytes"
+        );
     }
 }

@@ -477,6 +477,31 @@ fn a_ports_unpublish_names_that_port() {
     }
 }
 
+/// A stopped sandbox's kept ports (sbx 0.55.0) are drawn inactive, one whose host port is picked
+/// at the next start without an address, and each still has its *Unpublish*.
+#[test]
+fn a_stopped_sandboxs_kept_ports_are_drawn_inactive() {
+    let mut w = window(sandbox(false));
+    if let Some(ports) = w.app.insight.ports.value.as_mut() {
+        for port in ports.iter_mut() {
+            port.inactive = true;
+            if port.ephemeral {
+                port.host_port = 0;
+            }
+        }
+    }
+    open_tab(&mut w, Tab::Ports);
+    let ports = w.app.insight.ports.value.clone().unwrap();
+    assert_has(&w, &ports[0].url());
+    assert_has(&w, insight::HOST_PORT_AT_START);
+    let inactive = (w.drawn.iter())
+        .filter(|t| t.to_lowercase() == insight::INACTIVE)
+        .count();
+    assert_eq!(inactive, 2, "{:?}", w.drawn);
+    let unpublish = w.drawn.iter().filter(|t| *t == "Unpublish").count();
+    assert_eq!(unpublish, 2, "{:?}", w.drawn);
+}
+
 #[test]
 fn the_activity_tables_line_up() {
     let mut w = window(sandbox(true));

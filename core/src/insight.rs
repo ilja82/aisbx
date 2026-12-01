@@ -534,6 +534,21 @@ pub fn port_protocol(port: &Port) -> &str {
 /// Beside a port whose host port is not stable across restarts.
 pub const EPHEMERAL: &str = "ephemeral";
 
+/// Beside a port a stopped sandbox keeps: sbx binds it again when the sandbox starts.
+pub const INACTIVE: &str = "inactive";
+
+/// In place of the address of a kept port whose host port is picked when the sandbox starts.
+pub const HOST_PORT_AT_START: &str = "host port picked at start";
+
+/// The Ports tab's host side of a port: the address to open, or [`HOST_PORT_AT_START`] for a kept
+/// port that has no host port yet.
+pub fn port_host(port: &Port) -> String {
+    match port.host_port {
+        0 => HOST_PORT_AT_START.to_string(),
+        _ => port.url(),
+    }
+}
+
 /// The Ports tab's notes, drawn after the port rows: what to press, what the service inside must
 /// do, and what stops the ports answering.
 pub fn port_notes(sb: &Sandbox, list: &[Port]) -> Vec<Note> {
@@ -566,8 +581,14 @@ pub fn port_notes(sb: &Sandbox, list: &[Port]) -> Vec<Note> {
         notes.push(Note::plain(
             "The sandbox is stopped. Its ports come back when it starts; publishing one starts it.",
         ));
-    }
-    if !list.is_empty() && !sb.keep_running {
+        if !sb.keep_running {
+            notes.push(Note::of(&[
+                (Plain, "Then it stops again soon after, unless "),
+                (Key, "b"),
+                (Plain, " keeps it running."),
+            ]));
+        }
+    } else if !list.is_empty() && !sb.keep_running {
         notes.push(Note::of(&[
             (
                 Plain,
@@ -733,6 +754,7 @@ impl Insight {
                 sandbox_port: 3000,
                 protocol: "tcp".into(),
                 ephemeral: false,
+                inactive: false,
             },
             Port {
                 host_ip: "127.0.0.1".into(),
@@ -740,6 +762,7 @@ impl Insight {
                 sandbox_port: 8000,
                 protocol: "tcp".into(),
                 ephemeral: true,
+                inactive: false,
             },
         ]));
         insight.rules.set(Ok(vec![
@@ -1184,6 +1207,28 @@ mod tests {
         sb.running = false;
         let stopped = notes(&port_notes(&sb, &ports));
         assert!(stopped[4].starts_with("The sandbox is stopped."));
+        assert_eq!(
+            stopped.len(),
+            5,
+            "kept running: it stays up after a publish"
+        );
+        sb.keep_running = false;
+        let stopped = notes(&port_notes(&sb, &ports));
+        assert_eq!(
+            stopped[5], "Then it stops again soon after, unless b keeps it running.",
+            "sbx 0.55.0 stops it again after a publish"
+        );
+        assert!(
+            !stopped.iter().any(|n| n.contains("last session")),
+            "a stopped sandbox has no session to end: {stopped:?}"
+        );
+        assert_eq!(port_host(&ports[0]), ports[0].url());
+        let kept = Port {
+            sandbox_port: 8082,
+            inactive: true,
+            ..Port::default()
+        };
+        assert_eq!(port_host(&kept), HOST_PORT_AT_START);
         assert_eq!(port_protocol(&ports[0]), "tcp");
         let blank = Port::default();
         assert_eq!(port_protocol(&blank), "tcp");

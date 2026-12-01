@@ -39,7 +39,7 @@ They use the same kits, sandbox names, LiteLLM connections and setup tokens, and
 | `aisbx stop` / `rm` | `sbx stop` / `sbx rm --force` |
 | `aisbx step` | `up` with `--deny-network`, `sbx policy ls`, `sbx policy check network` (in parallel), `sbx policy log`, the agent or checks and the commands before and after them through `sbx exec`, `sbx inspect`, then `rm` and `sbx ls` to prove the removal ([The step protocol](step-protocol.md)) |
 | `aisbx kit build` | `sbx kit validate` for each kit folder a step would create from |
-| `aisbx doctor` | `sbx version --json`, `sbx ls --json`, `sbx policy ls --json`, `sbx diagnose --format json`; the kit folders on this computer; with `--kit`, `sbx template ls --json` |
+| `aisbx doctor` | `sbx version --json`, `sbx ls --json`, `sbx policy ls --json`, `sbx diagnose --format json`; when a check fails, `sbx daemon logs --tail 20`; the kit folders on this computer; with `--kit`, `sbx template ls --json` |
 
 ![A script runs aisbx up, which runs sbx create and prints the sandbox name. aisbx run NAME runs sbx exec for the agent update and the prompt upload, then the agent in print mode, whose output reaches the script on stdout, then dismisses held network requests. aisbx rm runs sbx rm --force.](images/headless-run.png)
 
@@ -103,6 +103,7 @@ Give the workspace folder as the last argument: `aisbx up --backend <kit> [optio
 | `--deny-network HOST` | keeps the sandbox off a host (repeatable; a deny beats every allow) |
 | `--mount DIR[:ro]` | adds a host folder as an extra workspace (repeatable; see below) |
 | `--cpus N`, `--memory SIZE` | default 4 and `4g`; `auto` takes sbx's own ([CPU and memory limits](sandboxes.md#cpu-and-memory-limits)) |
+| `--page-size SIZE` | the memory page size of the sandbox's kernel: `4k`, `16k` or `64k`, at creation only; default the host's where sbx has that kernel, else 4k. Another value exits 2; sbx refuses a size the host cannot boot ([Memory page size](sandboxes.md#memory-page-size)) |
 | `--name NAME` | the sandbox name; default the dashboard's own `<backend>-<folder>`, or the next of `-2`, `-3`, … where another sandbox has that name in other upper and lower case ([Names](sandboxes.md#names)); a `NAME` that only another case of exists exits 2 |
 | `--label TEXT` | the label the dashboard shows |
 | `--no-host-folders` | leaves out the host folders (see below) |
@@ -172,7 +173,9 @@ Add a connection in the dashboard (**Secrets** › **New LiteLLM connection**), 
 
 `--local` picks the [local engine](local.md) on `pi-local`, `claude-bare-local`, `opencode-local` and
 `claude-local`, by the rules of `--litellm`: the only engine without it, exit 2 with several. `--litellm` on a local
-backend exits 2. Add an engine in the dashboard's create wizard, or with `aisbx local add`.
+backend exits 2. Add an engine in the dashboard's create wizard, or with `aisbx local add`. When sbx holds a key for
+the engine, `up` warns on stderr: a sandbox sends the engine no key
+([The key and the network](local.md#the-key-and-the-network)).
 
 #### `up --template REF` is refused
 
@@ -293,6 +296,10 @@ lists each that warned or failed (`findings`: `id`, `status`, `message`, `hint`)
 the `id` stable, while the text can change. A failed check is also in `problems`; a warning is not. The text form
 prints one `sbx <status> <id>: <message>` line per finding. `sbx_diagnose` is `null` when sbx gave no answer.
 
+When a check fails, or sbx gave no answer, `doctor` also reads the last 20 lines of sbx's daemon log
+(`sbx daemon logs --tail 20`). `daemon_log` in the JSON holds them as sbx wrote them (`lines`), or why it could not
+read them (`error`), and is `null` otherwise. The text form prints each line short: its time, level and message.
+
 ### `aisbx ls`, `status`, `stop`, `rm` and `prune-images`
 
 - `ls [--json]` lists every local sandbox in sbx's order and changes nothing. A line has five tab-separated fields:
@@ -307,11 +314,13 @@ prints one `sbx <status> <id>: <message>` line per finding. `sbx_diagnose` is `n
 - `stop NAME` stops the sandbox.
 - `rm NAME` removes it. It never touches the workspace. sbx keeps the sandbox's
   [kit image](sandboxes.md#unused-kit-images).
-- `prune-images [--dry-run]` removes the kit images that no sandbox runs. It prints one line per image: the size,
-  a tab and the image's first tag. A summary goes to stderr. `--dry-run` only prints. It exits 125 and removes
-  nothing if sbx cannot be read, or if `sbx df` lists no container for a sandbox. It exits 1 if a removal failed.
-  Run it when no other script creates sandboxes: it keeps images younger than one hour, but a create can reuse an
-  older one.
+- `prune-images [--dry-run]` removes the kit images that no sandbox runs, then the unused base images without a tag
+  that `sbx template prune` selects ([Unused kit images](sandboxes.md#unused-kit-images)). It prints one line per
+  image: the size, a tab and the image's first tag or reference. The size is `unknown` where sbx cannot measure it. A
+  summary goes to stderr. `--dry-run` only prints. It exits 125 and removes nothing if sbx cannot be read, or if
+  `sbx df` lists no container for a sandbox. It exits 1 if a removal failed. sbx refuses `template prune` while it
+  builds an image; then a warning goes to stderr, and the base images stay until the next run. Run it when no other
+  script creates sandboxes: it keeps images younger than one hour, but a create can reuse an older one.
 
 ### `aisbx skills`
 

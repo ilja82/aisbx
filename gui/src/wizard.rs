@@ -1357,6 +1357,37 @@ fn skills_access(ui: &mut egui::Ui, at: &mut Draw<'_, '_>) {
     }
 }
 
+/// Under the Workspace step's fold, where the host boots more than one: the guest's memory page
+/// size as a segmented control, sbx's default first.
+fn page_size(ui: &mut egui::Ui, at: &mut Draw<'_, '_>) {
+    let form = at.form;
+    let row = WizardRow::Field(CreateRow::PageSize);
+    let index = at.index(row);
+    let options: Vec<String> = form
+        .choices(CreateRow::PageSize)
+        .iter()
+        .map(|o| sentence(o))
+        .collect();
+    let gloss = sentence(field_gloss(CreateRow::PageSize));
+    let focused = at.focused(row);
+    let mut picked = None;
+    let response = controls::labelled(ui, "Page size", &gloss, None, |ui| {
+        let (response, clicked) = controls::segmented(
+            ui,
+            "page-size",
+            &options,
+            form.chosen(CreateRow::PageSize),
+            focused,
+        );
+        picked = clicked;
+        response
+    });
+    at.take(response, row);
+    if let Some(value) = picked {
+        at.list.choose(index, value);
+    }
+}
+
 /// Under the *Skills* fold: a tick per skill of the shared store, ticked where the new sandbox
 /// gets it, with [`OWN`] where its switch differs from the one for all sandboxes.
 fn store_skills(ui: &mut egui::Ui, at: &mut Draw<'_, '_>) {
@@ -1492,6 +1523,9 @@ fn advanced(ui: &mut egui::Ui, at: &mut Draw<'_, '_>) {
         "api.example.com",
         true,
     );
+    if !ws.page_sizes.is_empty() {
+        page_size(ui, at);
+    }
     controls::section(ui, "MCP servers", "");
     let width = ui.available_width().min(FIELD + 120.0);
     let row = WizardRow::Field(CreateRow::McpNone);

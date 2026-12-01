@@ -104,6 +104,7 @@ pub fn create_argv(conn: &str, kit: &Path) -> Vec<String> {
         static_mcp: &[],
         cpus: Some(1),
         memory: Some("1g"),
+        page_size: None,
         template: None,
     })
 }
