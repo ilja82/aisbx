@@ -14,6 +14,8 @@
 //! - `mute:N`: reads one line, then exits N without a word.
 //! - `deaf`: never reads stdin; waits.
 //! - `flood`: writes notifications until it is stopped.
+//! - `burst`: writes 12 MiB of notifications without reading stdin, then exits 0.
+//! - `gone:N`: exits N at once, without reading or writing.
 //! - `stubborn`: as `echo`, but stays after the end of stdin.
 
 use std::io::{BufRead, Write};
@@ -53,6 +55,20 @@ fn main() {
         }
         "deaf" => {
             wait();
+            return;
+        }
+        "gone" => std::process::exit(code),
+        "burst" => {
+            let pad = "p".repeat(1000);
+            for n in 0..12 * 1024 {
+                let line = format!(
+                    r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"n":{n},"pad":"{pad}"}}}}"#
+                );
+                if writeln!(out, "{line}").is_err() {
+                    std::process::exit(1);
+                }
+            }
+            let _ = out.flush();
             return;
         }
         "flood" => {

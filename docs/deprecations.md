@@ -39,6 +39,19 @@ The store holds a copy of each skill, not the host folder. A repository added fr
 skills daily ([Updates](skills.md#updates)). *Import this host's skills* also exists, but it is not recommended: an
 imported skill does not update, and an edit on the host reaches the sandboxes only when you import it again.
 
+### `step-protocol`
+
+| | |
+| --- | --- |
+| Old way | The [step protocol](step-protocol.md) versions: `protocol` in a step spec, `aisbx step --protocol`, and `step_protocol` in `aisbx doctor --json`. |
+| Replacement | None: there are no protocol versions. A spec without `protocol` runs by the current rules, and the [fixtures](step-protocol.md#verified-behaviours) in `tests/step/` show them. |
+| Your step | Remove `protocol` from each spec. Stop pinning `aisbx step --protocol` and `step_protocol`. An agent step needs more: see [Breaking changes](#breaking-changes). |
+| Deprecated in | 0.55.0.0 |
+
+A spec with `protocol` 1 or 2 still runs; the step ignores the value, runs by the current rules and prints one warning
+on stderr. `report.json` repeats the value as `protocol`, as before. Any other value exits 2. `aisbx step --protocol`
+prints `2` on stdout, with one warning on stderr. `aisbx doctor --json` keeps `step_protocol: 2`.
+
 ### `mcp-default`
 
 | | |
@@ -59,7 +72,7 @@ refuses an older sbx, and a row names that sbx release.
 
 | Break | sbx version | Your step |
 | --- | --- | --- |
-| aisbx 0.55.0.0 drops the versions of the [step protocol](step-protocol.md): a spec with `protocol` exits 2, `aisbx step --protocol` exits 2, and `aisbx doctor --json` has no `step_protocol`. An agent step is an ACP session that the caller drives: `work.agent` takes only `stop_grace_seconds`, so `prompt_file`, `model`, `effort`, `max_turns`, `args` and `usage_stop` exit 2. Exit 75, `stream.ndjson` and the `agent` and `usage` events are gone. This is a decision of aisbx, not of sbx. | none (aisbx) | Remove `protocol` from each spec and stop pinning `step --protocol`. For an agent step, add an ACP kit (`claude-acp`, `opencode-acp`) to `kits`, speak ACP on the step's stdin and stdout, and send the prompt, the model and the turn limit in the session ([The pipe](step-protocol.md#the-pipe)). Read `acp.ndjson` instead of `stream.ndjson`, and stop the session yourself at a usage threshold. |
+| aisbx 0.55.0.0 changes the agent step of the [step protocol](step-protocol.md); its versions are deprecated ([`step-protocol`](#step-protocol)). An agent step is an ACP session that the caller drives: `work.agent` takes only `stop_grace_seconds`, so `prompt_file`, `model`, `effort`, `max_turns`, `args` and `usage_stop` exit 2. Exit 75, `stream.ndjson` and the `agent` and `usage` events are gone. This is a decision of aisbx, not of sbx. | none (aisbx) | For an agent step, add an ACP kit (`claude-acp`, `opencode-acp`) to `kits`, speak ACP on the step's stdin and stdout, and send the prompt, the model and the turn limit in the session ([The pipe](step-protocol.md#the-pipe)). Read `acp.ndjson` instead of `stream.ndjson`, and stop the session yourself at a usage threshold. |
 | aisbx 0.55.0.0 needs sbx 0.55.0 or later and refuses an older sbx. | 0.55.0 | Upgrade sbx to 0.55.0 or later, then check it with `sbx version`. |
 | sbx puts a stored key only into HTTPS requests. The `*-local` backends reach their engine over HTTP, so an engine that needs a key refuses the sandbox's requests. An engine without a key works as before. aisbx warns where it stores or finds an engine key ([The key and the network](local.md#the-key-and-the-network)). | 0.55.0 | Start the engine without a key, listening on 127.0.0.1 only, for example `llama-server --host 127.0.0.1` without `--api-key-file`. |
 | sbx refuses a key or setup token shorter than 8 characters, and a shorter one stored before reaches no request. | 0.55.0 | Store a key of 8 characters or more: `S`, then the connection or token, then type the new key. |
