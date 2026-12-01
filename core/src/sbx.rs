@@ -1647,7 +1647,7 @@ pub fn headless_exec_argv(
 /// The `sh` [`interactive_exec_argv`] runs in, inside the sandbox: make the run folder, record the
 /// PID (which `exec` keeps for the command) for [`headless_kill_argv`], and become the command.
 const INTERACTIVE_WRAPPER: &str = r#"d=$1; shift
-umask 077 && mkdir -p "$d" && echo $$ > "$d/pid" || exit 125
+(umask 077 && mkdir -p "$d") && echo $$ > "$d/pid" || exit 125
 exec "$@""#;
 
 /// Launch a command that talks over its stdin and stdout (`aisbx step`'s ACP adapter) with `-i`,
@@ -5600,6 +5600,30 @@ mod tests {
             .map(|c| c.placeholder.as_str())
             .collect();
         assert_eq!(foreign, ["sbx-cs-aisbx-llm-scoped"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_interactive_wrapper_keeps_the_run_dir_private_and_the_umask_of_the_command() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("aisbx-interactive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let run_dir = dir.join("run");
+        let umask = |argv: &[&str]| {
+            let out = std::process::Command::new("sh")
+                .args(argv)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let run = run_dir.display().to_string();
+        let inside = umask(&["-c", INTERACTIVE_WRAPPER, "sh", &run, "sh", "-c", "umask"]);
+        assert_eq!(inside, umask(&["-c", "umask"]));
+        let mode = std::fs::metadata(&run_dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert!(run_dir.join("pid").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

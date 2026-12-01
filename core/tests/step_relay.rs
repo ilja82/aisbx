@@ -417,6 +417,8 @@ fn an_adapter_line_over_64_mib_ends_the_work() {
     );
     assert!(o.forced && o.started);
     assert_eq!(s.replies().len(), 1, "the notification before it");
+    assert_eq!(o.closed_by, None, "the adapter did not end the session");
+    assert!(!s.kinds().contains(&"acp_closed"), "{:?}", s.kinds());
 }
 
 /// Criterion 5: what the caller sends that is not an envelope with one JSON-RPC message is one
@@ -669,4 +671,55 @@ fn an_adapter_that_stops_reading_does_not_delay_the_timeout() {
     let o = &s.outcome;
     assert_eq!((o.stopped, o.forced), (Some("timeout"), true));
     assert!(s.elapsed < Duration::from_secs(8), "{:?}", s.elapsed);
+}
+
+/// A stop that comes before the adapter's first message is the stop, not an ACP failure.
+#[test]
+fn a_timeout_before_the_first_message_is_a_timeout_not_an_acp_error() {
+    let mut setup = Setup::new("deaf");
+    setup.stop_in = Duration::from_millis(300);
+    setup.grace = Duration::from_millis(300);
+    let s = session(setup, |c| c.send(INITIALIZE));
+    let o = &s.outcome;
+    assert_eq!(
+        (o.started, o.stopped, o.closed_by, o.forced, o.error.clone()),
+        (false, Some("timeout"), Some("timeout"), true, None)
+    );
+}
+
+/// A caller that closed stdin before the timeout ended the session: no `stopping`, no timeout.
+#[test]
+fn the_timeout_does_not_stop_a_session_the_caller_already_ended() {
+    let mut setup = Setup::new("stubborn");
+    setup.stop_in = Duration::from_millis(800);
+    setup.grace = Duration::from_millis(700);
+    let s = session(setup, |c| {
+        c.send(INITIALIZE);
+        c.reply(0);
+        c.close();
+    });
+    let o = &s.outcome;
+    assert_eq!(
+        (o.stopped, o.closed_by, o.forced),
+        (None, Some("caller"), true)
+    );
+    assert!(!s.kinds().contains(&"stopping"), "{:?}", s.kinds());
+    assert!(s.elapsed < Duration::from_secs(10), "{:?}", s.elapsed);
+}
+
+/// With `stop_grace_seconds: 0` an adapter that ends at the caller's EOF still ends by itself.
+#[test]
+fn a_grace_of_0_still_lets_the_adapter_end_after_the_caller_closed() {
+    let mut setup = Setup::new("echo");
+    setup.grace = Duration::ZERO;
+    let s = session(setup, |c| {
+        c.send(INITIALIZE);
+        c.reply(0);
+        c.close();
+    });
+    let o = &s.outcome;
+    assert_eq!(
+        (o.exit, o.closed_by, o.forced, o.error.clone()),
+        (Some(0), Some("caller"), false, None)
+    );
 }

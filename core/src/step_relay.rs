@@ -97,7 +97,7 @@ pub struct Config {
     /// When the timeout's `stopping` comes: the end of the work's budget less the grace window.
     pub stop_at: Instant,
     /// The grace window of a stop (`work.agent.stop_grace_seconds`), and how long the exec may
-    /// take to end once the caller closed stdin.
+    /// take to end once the caller closed stdin: at least [`DRAIN`], never past `stop_at + grace`.
     pub grace: Duration,
     /// `acp.ndjson`: every wire message, both ways.
     pub log: PathBuf,
@@ -116,7 +116,8 @@ pub struct Outcome {
     pub exit: Option<i32>,
     /// What stopped the session, if aisbx did: `interrupt` or `timeout`.
     pub stopped: Option<&'static str>,
-    /// Who ended the session: `caller`, `adapter`, `timeout` or `interrupt`.
+    /// Who ended the session: `caller`, `adapter`, `timeout` or `interrupt`; `None` when the
+    /// adapter never started or lost the framing.
     pub closed_by: Option<&'static str>,
     /// Messages and bytes from the adapter (`in`) and to it (`out`).
     pub messages_in: u64,
@@ -385,6 +386,8 @@ pub fn relay(
     let mut exited: Option<(ExitStatus, Instant)> = None;
     // The stop under way: its reason and the end of its grace window.
     let mut stopping: Option<(&'static str, Instant)> = None;
+    let mut framing_lost = false;
+    let deadline = config.stop_at + config.grace;
     let status = loop {
         let now = Instant::now();
         let mut moved = false;
@@ -392,8 +395,8 @@ pub fn relay(
         if stopping.is_none() && exited.is_none() {
             let reason = match (presses > 0, now >= config.stop_at) {
                 (true, _) => Some("interrupt"),
-                (false, true) => Some("timeout"),
-                (false, false) => None,
+                (false, true) if caller.closed_at.is_none() => Some("timeout"),
+                (false, _) => None,
             };
             if let Some(reason) = reason {
                 stopping = Some((reason, now + config.grace));
@@ -435,6 +438,7 @@ pub fn relay(
         if !adapter_eof && emit.queued() < STDOUT_AHEAD {
             match from_adapter.try_recv() {
                 Ok(Line::TooLong) => {
+                    framing_lost = true;
                     out.error = Some(format!(
                         "the ACP adapter sent a line over {} MiB; the framing is lost",
                         ADAPTER_LINE_LIMIT >> 20
@@ -462,7 +466,7 @@ pub fn relay(
             }
         }
         if let Some(at) = caller.closed_at {
-            if exited.is_none() && now >= at + config.grace {
+            if exited.is_none() && now >= (at + config.grace.max(DRAIN)).min(deadline) {
                 out.closed_by = Some("caller");
                 break force(adapter, &mut child, &mut out);
             }
@@ -475,7 +479,7 @@ pub fn relay(
         drain(&from_adapter, emit, &mut log, &mut out);
     }
     out.exit = status.and_then(|s| s.code());
-    if out.closed_by.is_none() {
+    if out.closed_by.is_none() && !framing_lost {
         out.closed_by = Some(match caller.closed_at {
             Some(_) => "caller",
             None => {
@@ -484,7 +488,7 @@ pub fn relay(
             }
         });
     }
-    if out.error.is_none() && !out.started && out.messages_out > 0 {
+    if out.error.is_none() && out.stopped.is_none() && !out.started && out.messages_out > 0 {
         out.error =
             Some("the ACP adapter ended before its first message; see acp-stderr.txt".to_string());
     }

@@ -15,8 +15,9 @@ pipe between the caller's [ACP](https://agentclientprotocol.com) client and the 
 ACP client. The caller opens the session, prompts, answers and ends it; aisbx keeps the sandbox, the network, the
 proof, the fixed commands around the work, the removal, and a wire that is framed and bounded both ways.
 
-There are no protocol versions. The one caller, the software factory, is built and released with the aisbx it
-calls, and the spec is strict: an unknown field, `protocol` among them, is a spec error (exit 2) that names it.
+There are no protocol versions. The spec is strict: an unknown field, `protocol` among them, is a spec error
+(exit 2) that names it. What aisbx 0.55.0.0 removed from the earlier protocols 1 and 2, and the caller's step, is in
+[Breaking changes](deprecations.md#breaking-changes).
 
 ## The spec file
 
@@ -72,9 +73,10 @@ Ctrl-C.
   step the same way with exit `124`, a Ctrl-C with exit `130`.
 - **`after`** runs once the session has ended, whatever ended it: the caller, the adapter, the timeout, a Ctrl-C (the
   first one). It does not run if the adapter never started. **Every entry runs**, in order, whatever the entries
-  before it exited; only the deadline or a second Ctrl-C ends `after` early. The deadline stops the running entry
-  (`timed_out: true`) and skips the rest; a second Ctrl-C stops the running entry and skips the rest. An entry that
-  did not run is missing from `work.after`.
+  before it exited; only the deadline or a Ctrl-C during `after` ends it early. The deadline stops the running entry
+  (`timed_out: true`) and skips the rest; a Ctrl-C during `after` stops the running entry and skips the rest. The
+  presses before `after` started (the one that stopped the work, and the one that skipped the grace window) do not
+  count. An entry that did not run is missing from `work.after`.
 - **`after` never changes the outcome.** `ok`, `exit`, `phase` and `error` are what the work made them; the caller
   judges `work.after`. The `after` phase event says `fail` when an entry failed.
 - **Time.** `timeout_seconds` covers `before`, the session and `after` together, so a step never runs longer than it
@@ -406,13 +408,17 @@ The wire is clean both ways:
 ### How a session ends
 
 - **The caller.** EOF on stdin ends the session: aisbx closes the adapter's stdin, waits up to
-  `stop_grace_seconds` for the `sbx exec` to end, then stops the adapter (TERM to its process tree, 5 s, KILL, then
+  `stop_grace_seconds` (at least 2 s, never past the work's deadline) for the `sbx exec` to end, then stops the
+  adapter (TERM to its process tree, 5 s, KILL, then
   `sbx stop` if the exec still lives). `work.after` and the removal follow. A caller that closes stdin before it
   sends anything ends cleanly too (`closed_by: "caller"`), not with an error.
 - **The adapter.** If the adapter ends first, aisbx emits `acp_closed` with its exit code and ends the work.
+- **The timeout comes too late.** Once the caller has closed stdin, the session is ended: the timeout's `stopping`
+  does not come, and the step does not exit 124 for it.
 - **Evidence.** `work.started` is `true` once the adapter sent one valid message. An adapter that could not be
-  started, or that ended before its first message after the caller had sent one, or that lost the framing, is
-  `error_kind: "acp"` (phase `work`, exit 125); `acp-stderr.txt` says why.
+  started, or that ended by itself before its first message after the caller had sent one, or that lost the
+  framing, is `error_kind: "acp"` (phase `work`, exit 125); `acp-stderr.txt` says why. A stop before its first
+  message is the stop: exit 130 or 124.
 - **Unchanged otherwise.** `timeout_seconds` covers the whole session, also the time spent waiting for the caller; a
   caller that wants an idle limit enforces it and ends the session. aisbx never reuses an adapter or a sandbox, and
   does not enforce one session per connection: ACP allows several, and that is caller policy.
@@ -422,9 +428,9 @@ The wire is clean both ways:
 On the first Ctrl-C (`CTRL_BREAK_EVENT` on Windows) or at the timeout, aisbx emits `stopping` (`reason`:
 `interrupt` or `timeout`, `grace_seconds`) and keeps the pipe open for `stop_grace_seconds`. In that window the
 caller can cancel over ACP (`session/cancel`), wait for the prompt's answer, and end the session by closing stdin.
-After the window aisbx stops the adapter as above. A second Ctrl-C skips the window. The step exits 130 or 124 either
-way, `work.stopped` says which, and `work.acp.closed_by` says whether the caller ended the session in the window
-(`caller`) or aisbx had to stop it (`interrupt`, `timeout`).
+After the window aisbx stops the adapter as above. A second Ctrl-C skips the window; `work.after` still runs. The
+step exits 130 or 124 either way, `work.stopped` says which, and `work.acp.closed_by` says whether the caller ended
+the session in the window (`caller`) or aisbx had to stop it (`interrupt`, `timeout`).
 
 **The window is part of the budget.** The timeout's `stopping` comes `timeout_seconds − after_reserve_seconds −
 stop_grace_seconds` into the work, so the window ends where the reserve begins and `work.after` keeps it.
@@ -545,7 +551,7 @@ warning ignores that entry.
   - `work.stopped`: `"interrupt"` or `"timeout"` when a stop came, else `null`.
   - `work.acp`: `kit` and `adapter` (the line of its `acp.txt`), `messages_in` and `bytes_in` (from the adapter),
     `messages_out` and `bytes_out` (to it), and `closed_by`: `"caller"`, `"adapter"`, `"timeout"` or `"interrupt"`
-    (`null` if the adapter never started). No field reads message content.
+    (`null` if the adapter never started or lost the framing). No field reads message content.
 - For checks, `work.results`: `[{"index", "argv", "workdir", "exit", "timed_out", "stdout_bytes", "stderr_bytes"}]`;
   the full output is in `checks.json`, each stream kept up to the limit it names (4 MiB stdout, 1 MiB stderr) with
   the true byte count beside it.
@@ -598,10 +604,11 @@ pre-warmed sandbox as it was.
 
 ## Verified behaviours
 
-Measured with sbx 0.54.1 on an Apple silicon Mac on 2026-11-30, with `tests/step-test.sh`. The fixtures in
-`tests/step/` are the runs the rows name. Not measured: anything on Windows (`CREATE_NEW_PROCESS_GROUP` for the
-adapter's `sbx exec`, and a second `CTRL_BREAK_EVENT` still reaching aisbx), on Linux hosts, and the ACP kits on any
-workload image but `claude-code-docker` (`claude-acp`) and `shell-docker-image` (`opencode-acp`).
+Measured with sbx 0.54.1 on an Apple silicon Mac on 2026-11-30, with `tests/step-test.sh`. Parts 3, 7 and 11 passed
+again on sbx 0.55.0 on 2026-12-01. The fixtures in `tests/step/` are the runs the rows name. Not measured: anything
+on Windows (`CREATE_NEW_PROCESS_GROUP` for the adapter's `sbx exec`, and a second `CTRL_BREAK_EVENT` still reaching
+aisbx), on Linux hosts, and the ACP kits on any workload image but `claude-code-docker` (`claude-acp`) and
+`shell-docker-image` (`opencode-acp`).
 
 | What | Result |
 |---|---|
