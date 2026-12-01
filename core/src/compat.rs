@@ -117,6 +117,15 @@ pub fn step_protocol_report(doc: &mut serde_json::Value, protocol: Option<u32>) 
     }
 }
 
+/// `step-protocol`: the exit code of a step refused because as many steps as may run at once run
+/// already. A spec with `protocol` 1 keeps its old [`crate::step::EXIT_REFUSED`].
+pub fn step_protocol_busy_exit(protocol: Option<u32>) -> u8 {
+    match protocol {
+        Some(1) => crate::step::EXIT_REFUSED,
+        _ => crate::step::EXIT_BUSY,
+    }
+}
+
 /// `step-protocol`: `aisbx doctor --json` keeps `step_protocol`.
 pub fn step_protocol_doctor(doc: &mut serde_json::Value) {
     #[allow(deprecated)]
@@ -172,6 +181,13 @@ mod tests {
         let mut doctor = serde_json::json!({});
         step_protocol_doctor(&mut doctor);
         assert_eq!(doctor["step_protocol"], 2);
+    }
+
+    #[test]
+    fn step_protocol_1_keeps_exit_3_when_the_host_is_busy() {
+        assert_eq!(step_protocol_busy_exit(Some(1)), 3);
+        assert_eq!(step_protocol_busy_exit(Some(2)), 5);
+        assert_eq!(step_protocol_busy_exit(None), 5);
     }
 
     #[test]

@@ -38,6 +38,13 @@ pub const STDOUT_AHEAD: usize = 4 << 20;
 const TICK: Duration = Duration::from_millis(5);
 /// How long the adapter's stdout may still deliver once the exec has ended, or after a stop.
 const DRAIN: Duration = Duration::from_secs(2);
+/// Lines of each side that give a `warn` each when they are not forwarded; the rest are counted
+/// in one `warn` at the end.
+pub const WARN_LINES: u64 = 10;
+/// Bytes of the adapter's lines that were not forwarded that `acp.ndjson` keeps.
+pub const RAW_LOG_LIMIT: usize = 4 << 20;
+/// Bytes of the adapter's stderr that `acp-stderr.txt` keeps.
+pub const ADAPTER_STDERR_LIMIT: u64 = 4 << 20;
 
 /// The adapter of one agent step, as [`relay`] uses it.
 pub trait Adapter {
@@ -265,9 +272,15 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// `acp.ndjson`, written as the messages pass.
+/// `acp.ndjson`, written as the messages pass, and the count of the lines that were not
+/// forwarded.
+#[derive(Default)]
 struct WireLog {
     file: Option<File>,
+    adapter_ignored: u64,
+    caller_ignored: u64,
+    raw_bytes: usize,
+    raw_cut: u64,
 }
 
 impl WireLog {
@@ -284,8 +297,41 @@ impl WireLog {
             Line::NotUtf8(bytes) => ("raw_b64", base64(bytes).into()),
             Line::TooLong => return,
         };
-        let doc = serde_json::json!({"t": now_rfc3339(), "dir": "in", key: value});
-        self.write(&doc.to_string());
+        let doc = serde_json::json!({"t": now_rfc3339(), "dir": "in", key: value}).to_string();
+        if self.raw_bytes + doc.len() > RAW_LOG_LIMIT {
+            self.raw_cut += 1;
+            return;
+        }
+        self.raw_bytes += doc.len();
+        self.write(&doc);
+    }
+
+    /// The `warn`s for what [`WARN_LINES`] and [`RAW_LOG_LIMIT`] left out.
+    fn summarize(&self, emit: &mut Emitter) {
+        for (side, n) in [
+            ("adapter", self.adapter_ignored),
+            ("stdin", self.caller_ignored),
+        ] {
+            if n > WARN_LINES {
+                emit.warn(
+                    "work",
+                    &format!(
+                        "{side}: {} more lines were not forwarded, without a warning each",
+                        n - WARN_LINES
+                    ),
+                );
+            }
+        }
+        if self.raw_cut > 0 {
+            emit.warn(
+                "work",
+                &format!(
+                    "adapter: acp.ndjson keeps {} MiB of the lines that were not forwarded; {} more are not in it",
+                    RAW_LOG_LIMIT >> 20,
+                    self.raw_cut
+                ),
+            );
+        }
     }
 
     fn write(&mut self, line: &str) {
@@ -342,6 +388,7 @@ pub fn relay(
     let mut out = Outcome::default();
     let mut log = WireLog {
         file: File::create(&config.log).ok(),
+        ..WireLog::default()
     };
     let mut child = match adapter.spawn() {
         Ok(child) => child,
@@ -354,11 +401,22 @@ pub fn relay(
     let mut from_adapter = capped_lines(child.stdout.take().expect("piped"), ADAPTER_LINE_LIMIT);
     let stderr = child.stderr.take().expect("piped");
     let stderr_path = config.stderr.clone();
+    let (stderr_done, stderr_copied) = mpsc::channel::<()>();
     std::thread::spawn(move || {
         let mut stderr = stderr;
-        if let Ok(mut file) = File::create(stderr_path) {
-            let _ = std::io::copy(&mut stderr, &mut file);
+        let mut file = File::create(stderr_path).ok();
+        if let Some(file) = &mut file {
+            let _ = std::io::copy(&mut (&mut stderr).take(ADAPTER_STDERR_LIMIT), file);
         }
+        let more = std::io::copy(&mut stderr, &mut std::io::sink()).unwrap_or(0);
+        if let (Some(file), true) = (&mut file, more > 0) {
+            let _ = writeln!(
+                file,
+                "\n[aisbx: this file keeps the first {} MiB of the adapter's stderr; {more} more bytes are not in it]",
+                ADAPTER_STDERR_LIMIT >> 20
+            );
+        }
+        let _ = stderr_done.send(());
     });
     let (queue, to_stdin) = mpsc::sync_channel::<String>(TO_ADAPTER);
     let stdin = child.stdin.take().expect("piped");
@@ -481,6 +539,17 @@ pub fn relay(
         }
         drain(&from_adapter, emit, &mut log, &mut out);
     }
+    let left = count_left(&from_adapter);
+    if left > 0 {
+        emit.warn(
+            "work",
+            &format!(
+                "adapter: {left} lines were not forwarded: stdout took no more before the session ended"
+            ),
+        );
+    }
+    log.summarize(emit);
+    let _ = stderr_copied.recv_timeout(DRAIN);
     if held.dropped > 0 {
         emit.warn(
             "work",
@@ -563,6 +632,19 @@ fn force(
     })
 }
 
+/// The adapter's lines that are left once the session is over, counted for [`DRAIN`] at most.
+fn count_left(from: &Receiver<Line>) -> u64 {
+    let end = Instant::now() + DRAIN;
+    let mut left = 0;
+    while Instant::now() < end {
+        match from.recv_timeout(TICK * 10) {
+            Ok(_) => left += 1,
+            Err(_) => break,
+        }
+    }
+    left
+}
+
 /// After a stop, what the adapter still sent, for [`DRAIN`] at most and only while stdout takes
 /// it: a caller that does not read must not hold the step up.
 fn drain(from: &Receiver<Line>, emit: &mut Emitter, log: &mut WireLog, out: &mut Outcome) {
@@ -595,7 +677,10 @@ fn take_adapter_line(line: Line, emit: &mut Emitter, log: &mut WireLog, out: &mu
         Line::TooLong => return,
     };
     log.raw(&line);
-    emit.warn("work", &format!("adapter: a line was not forwarded: {why}"));
+    log.adapter_ignored += 1;
+    if log.adapter_ignored <= WARN_LINES {
+        emit.warn("work", &format!("adapter: a line was not forwarded: {why}"));
+    }
 }
 
 fn take_caller_line(
@@ -619,7 +704,10 @@ fn take_caller_line(
         Line::NotUtf8(_) => "not UTF-8".to_string(),
         Line::TooLong => format!("a line over {} MiB", CALLER_LINE_LIMIT >> 20),
     };
-    emit.warn("work", &format!("stdin: a line was ignored: {why}"));
+    log.caller_ignored += 1;
+    if log.caller_ignored <= WARN_LINES {
+        emit.warn("work", &format!("stdin: a line was ignored: {why}"));
+    }
 }
 
 #[cfg(test)]

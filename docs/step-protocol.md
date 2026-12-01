@@ -396,18 +396,22 @@ The wire is clean both ways:
   is not one (not JSON, not an object, no `jsonrpc`) is not forwarded and gives one `warn` event; it goes into
   `acp.ndjson` as `{"raw": …}`, or `{"raw_b64": …}` when it is not valid UTF-8. A stdin line that is not an
   envelope (invalid JSON, another `kind`, another field, a `msg` that is not one message) is ignored with one `warn`.
+  Only the first 10 such lines of each side get a `warn` each; one more `warn` at the end of the session counts the
+  rest. `acp.ndjson` keeps up to 4 MiB of the adapter's lines that were not forwarded, and a `warn` counts the
+  lines it left out.
 - **UTF-8 only.** A line that is not valid UTF-8 is never decoded with replacements: from the adapter it is logged
   as `raw_b64` with a `warn`, from the caller it is ignored with a `warn`.
 - **Sizes.** A line over **64 MiB** from the adapter means the framing is lost: the work ends with
   `error_kind: "acp"` (exit 125). A line over **16 MiB** from the caller is refused with a `warn`.
 - **Unchanged.** aisbx forwards a message as the exact text it got: it adds, removes and rewrites nothing, and reads
   no field of `msg` but `jsonrpc`. A method it has never seen passes like any other.
-- **Order and back-pressure.** Order is kept both ways and nothing is dropped. aisbx's own events and the `acp`
-  envelopes go to stdout through one writer, in the order they happen. A caller that stops reading stdout makes
-  aisbx stop reading the adapter (after 4 MiB in flight), and an adapter that stops reading its stdin makes aisbx
-  stop reading the caller's. At the end of the step aisbx waits for stdout only while it takes events: after 30 s
-  in which it took none, aisbx exits with the events it could not write. `report.json` has the result either way,
-  and the step's [slot](#several-steps-at-once) is free before that wait.
+- **Order and back-pressure.** Order is kept both ways, and nothing is dropped while the session runs. aisbx's own
+  events and the `acp` envelopes go to stdout through one writer, in the order they happen. A caller that stops
+  reading stdout makes aisbx stop reading the adapter (after 4 MiB in flight), and an adapter that stops reading its
+  stdin makes aisbx stop reading the caller's. Once the adapter has ended, aisbx forwards what it still sent for up to
+  2 s; one `warn` counts the lines that stdout did not take by then. At the end of the step aisbx waits for stdout
+  only while it takes events: after 30 s in which it took none, aisbx exits with the events it could not write.
+  `report.json` has the result either way, and the step's [slot](#several-steps-at-once) is free before that wait.
 - **A stop is never blocked.** The writes to stdout and to the adapter's stdin each run in their own thread behind a
   bounded queue. The loop that watches the timeout and Ctrl-C only moves lines between the queues, so neither side
   can delay the timeout, a Ctrl-C or the grace window. While aisbx stops the adapter, it reads the adapter's stdout
@@ -526,7 +530,8 @@ has them and they ran; entries like those of `checks.json`), `report.json`.
 
 `acp.ndjson` holds every wire message once, both ways, as it passed: one `{"t", "dir", "msg"}` per line, `dir`
 `out` for a message to the adapter and `in` for one from it, and `{"t", "dir": "in", "raw"}` or `raw_b64` for a line
-from the adapter that was not forwarded. `acp-stderr.txt` is the adapter's stderr.
+from the adapter that was not forwarded. `acp-stderr.txt` is the adapter's stderr, up to 4 MiB; a last line says how
+many bytes it left out.
 
 `report.json` of an agent step (`tests/step/acp-claude-report.json`, abridged):
 
@@ -592,7 +597,7 @@ A `before` that failed:
 | 2 | spec or usage error; nothing was created |
 | 3 | refused before create (name exists, skills active, no fallback rule, a bad `AISBX_STEP_MAX_CONCURRENT`) |
 | 4 | the proof failed; the sandbox was removed |
-| 5 | refused before anything was created: as many steps as may run at once run already (`error_kind: "concurrency"`, `aisbx doctor --json` key `step_concurrency.max`); start the same step again later |
+| 5 | refused before anything was created: as many steps as may run at once run already (`error_kind: "concurrency"`, `aisbx doctor --json` key `step_concurrency.max`); start the same step again later. A spec with the deprecated `protocol` 1 gets `3` here ([`step-protocol`](deprecations.md#step-protocol)) |
 | 124 | the work timed out; the sandbox was removed |
 | 125 | the sandbox failed, or could not be removed (phase `remove` in the report), or a kit image is not built (`kits_prebuilt`, phase `create`, `error_kind: "kit_image"`), or the ACP adapter failed (phase `work`, `error_kind: "acp"`) |
 | 130 | interrupted; the sandbox was removed |

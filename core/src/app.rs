@@ -1111,7 +1111,6 @@ impl CreateForm {
         }
     }
 
-    /// Space, ↵ and a click on *none*: flip it. Ticked, it clears every server's tick.
     /// Step the page size row to the next (`forward`) or the previous value, round from the
     /// last to the default.
     pub(crate) fn cycle_page_size(&mut self, forward: bool) {
@@ -1124,6 +1123,7 @@ impl CreateForm {
         self.pick_choice(CreateRow::PageSize, next);
     }
 
+    /// Space, ↵ and a click on *none*: flip it. Ticked, it clears every server's tick.
     pub(crate) fn toggle_no_mcp(&mut self) {
         let ws = &mut self.workspace;
         ws.no_mcp = !ws.no_mcp;

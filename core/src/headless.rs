@@ -111,8 +111,10 @@ HEADLESS USE — the same kits and names as the dashboard, for scripts:
     aisbx stop NAME                stop it
     aisbx rm NAME                  remove it (the workspace is never touched)
     aisbx prune-images [--dry-run] remove the kit images no sandbox runs, which sbx rm and
-                                   sbx prune leave behind, and print each: size, then tag.
-                                   Images made in the last hour stay. --dry-run only prints
+                                   sbx prune leave behind, then the unused untagged base
+                                   images (sbx template prune), and print each: size (or
+                                   unknown), then tag or reference. Images made in the last
+                                   hour stay. --dry-run only prints
 
     aisbx litellm ls [--json]      the LiteLLM connections: name, URL, models, key stored
     aisbx litellm add FILE.json [--key-stdin] [--replace]
