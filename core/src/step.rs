@@ -2657,7 +2657,7 @@ impl step_relay::Adapter for SbxAdapter {
 /// The `sh` a check runs in: record the PID for [`sbx::headless_kill_argv`], then become the
 /// command.
 const CHECK_WRAPPER: &str = r#"d=$1; shift
-umask 077 && mkdir -p "$d" && echo $$ > "$d/pid"
+(umask 077 && mkdir -p "$d") && echo $$ > "$d/pid"
 exec "$@""#;
 
 /// Read a child's pipe to the end on a thread, keeping the first `limit` bytes and counting all.
@@ -3231,6 +3231,30 @@ mod tests {
             assert!(catalog.addons.iter().all(|a| a.kit.name != name), "{name}");
         }
         assert!(catalog.all_addons().filter(|a| a.kit.acp.is_some()).count() == 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_check_wrapper_keeps_the_run_dir_private_and_the_umask_of_the_check() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("aisbx-check-wrapper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let run_dir = dir.join("run");
+        let umask = |argv: &[&str]| {
+            let out = std::process::Command::new("sh")
+                .args(argv)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let run = run_dir.display().to_string();
+        let inside = umask(&["-c", CHECK_WRAPPER, "sh", &run, "sh", "-c", "umask"]);
+        assert_eq!(inside, umask(&["-c", "umask"]));
+        let mode = std::fs::metadata(&run_dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert!(run_dir.join("pid").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
