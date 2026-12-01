@@ -32,6 +32,9 @@ pub struct Snapshot {
     pub skills: Option<sbx::SkillsStore>,
     /// The host's `skills.defaultMode`: what the create form opens on. Re-read every refresh.
     pub skills_default: sbx::SkillsMode,
+    /// The host's `mounts.allowSensitiveState`: sbx then creates a sandbox on the home folder
+    /// too. Re-read every refresh; `false` where the read fails.
+    pub sensitive_mounts: bool,
     /// Requests that sandboxes hold for approval, or `None` when the read failed: the app then
     /// keeps the previous answer.
     pub approvals: Option<Vec<sbx::Approval>>,
@@ -878,7 +881,7 @@ pub fn resolve(snapshot: &Snapshot, catalog: &Catalog, registry: &mut Registry) 
             memory_spec: raw.ls.memory_spec(),
             disk: (snapshot.disk.as_ref())
                 .and_then(|d| d.container_of(&name))
-                .map(|c| c.size),
+                .and_then(|c| c.size),
             unresponsive: raw.ls.guest_unresponsive || inspect.guest_unresponsive,
             runtime_mounts: inspect.dynamic_mounts(),
             host_mounts,
@@ -1092,6 +1095,7 @@ pub fn gather(catalog: &Catalog) -> anyhow::Result<Snapshot> {
         // A failed read keeps the previous answer, not an empty store.
         let skills = s.spawn(|| sbx::skills_ls().ok());
         let skills_default = s.spawn(sbx::skills_default_mode);
+        let sensitive_mounts = s.spawn(sbx::sensitive_mounts_allowed);
         // A failed read keeps the last answer.
         let approvals = s.spawn(|| sbx::approvals().ok());
         let policy_needs_init = s.spawn(sbx::network_policy_needs_init);
@@ -1117,6 +1121,7 @@ pub fn gather(catalog: &Catalog) -> anyhow::Result<Snapshot> {
             mcp: joined(mcp),
             skills: joined(skills),
             skills_default: joined(skills_default),
+            sensitive_mounts: joined(sensitive_mounts),
             approvals: joined(approvals),
             policy_needs_init: joined(policy_needs_init),
             fetchers,
@@ -2125,6 +2130,14 @@ pub fn mount_refusal(real: &Path, home: &Path) -> Option<String> {
         .map(|place| format!("credentials live there ({})", place.display()))
 }
 
+/// Is `folder` the home folder or a folder holding it? sbx refuses to mount one as a workspace
+/// unless `mounts.allowSensitiveState` is on. Paths are compared resolved where they exist; an
+/// empty `folder` (a mountless sandbox) is none.
+pub fn holds_home(folder: &Path, home: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    !folder.as_os_str().is_empty() && real(home).starts_with(real(folder))
+}
+
 pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -2432,6 +2445,7 @@ mod tests {
             mcp: Vec::new(),
             skills: None,
             skills_default: sbx::SkillsMode::default(),
+            sensitive_mounts: false,
             approvals: None,
             policy_needs_init: None,
             fetchers: Vec::new(),
@@ -2892,6 +2906,36 @@ mod tests {
         assert_eq!(mount_refusal(Path::new("/h/u/.npm/_cacache"), home), None);
         assert_eq!(mount_refusal(Path::new("/h/u/.cache/uv"), home), None);
         assert_eq!(mount_refusal(Path::new("/elsewhere"), home), None);
+    }
+
+    /// sbx 0.55.0 refuses a workspace that is the home folder or holds it (measured on the home
+    /// folder): the rebuild and create guards ask this.
+    #[test]
+    fn a_folder_holds_home_when_it_is_home_or_above_it() {
+        let home = Path::new("/h/u");
+        assert!(holds_home(home, home));
+        assert!(holds_home(Path::new("/h"), home));
+        assert!(holds_home(Path::new("/"), home));
+        assert!(!holds_home(Path::new("/h/u/proj"), home));
+        assert!(!holds_home(Path::new("/h/other"), home));
+        assert!(
+            !holds_home(Path::new("/h/u2"), home),
+            "a name that starts like home"
+        );
+        assert!(
+            !holds_home(Path::new(""), home),
+            "a mountless sandbox has no folder"
+        );
+        let real = crate::testkit::scratch("holds-home");
+        let link = real.with_extension("link");
+        let _ = std::fs::remove_file(&link);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(holds_home(&link, &real), "a link to home is home");
+            let _ = std::fs::remove_file(&link);
+        }
+        let _ = std::fs::remove_dir_all(&real);
     }
 
     /// `host-gradle` and `host-maven` mount the host caches, and no other addon mounts anything.
@@ -3733,6 +3777,7 @@ mod checkout_tests {
             mcp: Vec::new(),
             skills: None,
             skills_default: sbx::SkillsMode::default(),
+            sensitive_mounts: false,
             approvals: None,
             policy_needs_init: None,
             fetchers: Vec::new(),

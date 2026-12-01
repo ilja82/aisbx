@@ -673,7 +673,8 @@ if part 9; then
 #    steps and one closed step start within one second, all kits_prebuilt, so that none builds.
 #    Each open step reaches its own host; each report lists only its own; the closed step proves
 #    and keeps its closed list. The three open steps have the same proof key, new to this run, and
-#    write it at the same moment: all succeed, and the proof file is valid JSON.
+#    write it at the same moment: all succeed, and the proof file is valid JSON. Like the closed
+#    step, the open ones deny downloads.claude.ai, so no create updates Claude Code.
 mkdir -p "$work/9"
 "$bin" kit build --json > "$work/9/build.json" 2> "$work/9/build.txt"
 check "9: kit build has the backend's image" json_ok "$work/9/build.json" "d['status'] in ('built', 'cached') and d['kits'] == []"
@@ -687,7 +688,7 @@ for host in $targets; do
   names="$names $name"
   cat > "$work/9/spec$i.json" <<EOF
 {"protocol": 2, "name": "$name", "backend": "claude-anthropic", "workspace": "$work/9/ws$i", "kits_prebuilt": true,
- "network": "open", "deny_hosts": ["github.com", "$deny"],
+ "network": "open", "deny_hosts": ["github.com", "downloads.claude.ai", "$deny"],
  "work": {"checks": [{"workdir": "", "argv": ["sh", "-c", "sleep 20; curl -sS -m 10 -o /dev/null -w '%{http_code}' https://$host"]}]},
  "timeout_seconds": 180}
 EOF

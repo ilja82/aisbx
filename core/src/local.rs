@@ -14,6 +14,16 @@ use serde_json::Value;
 use crate::litellm::Connection;
 use crate::models::{Limits, Model};
 
+/// Why an engine that needs a key refuses a sandbox: sbx puts a stored key only into HTTPS
+/// requests, and a sandbox reaches the engine over HTTP. The key still lets aisbx read the
+/// engine's model list on this computer.
+pub const KEY_NOT_SENT: &str = "sbx puts a stored key only into HTTPS requests, and a sandbox \
+     reaches the engine over HTTP, so an engine that needs a key refuses it. Start the engine \
+     without a key, listening on 127.0.0.1 only";
+
+/// [`KEY_NOT_SENT`] in a few words, beside a stored engine key.
+pub const KEY_NOT_SENT_SHORT: &str = "⚠ a sandbox sends no key over HTTP";
+
 /// An inference engine aisbx recognizes, by its process or by its answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Engine {

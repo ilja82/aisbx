@@ -823,6 +823,7 @@ pub(crate) mod tests_support {
             sandbox_port: 3000,
             protocol: "tcp4".into(),
             ephemeral: false,
+            inactive: false,
         }];
         out.push((
             "List — kept running in the background".to_string(),
@@ -1495,10 +1496,11 @@ mod tests {
             Some(setting(crate::sbx::CLAUDE_CHROME, false)),
             Some(setting(crate::sbx::CLAUDE_REMOTE_CONTROL, true)),
             Some(setting(crate::sbx::TLS_POST_QUANTUM, false)),
+            Some(setting(crate::sbx::CLONE_ORIGIN_FROM_SOURCE, true)),
         ];
         form.skills = Some(aisbx_core::testkit::skills_default("readonly"));
         let screen = super::tests_support::render_at(&mut app, 110, 30);
-        let [telemetry, copy, paste, fuse, chrome, remote, tls] = crate::app::SETTINGS;
+        let [telemetry, copy, paste, fuse, chrome, remote, tls, origin] = crate::app::SETTINGS;
         for text in [
             "Settings",
             telemetry.label,
@@ -1515,6 +1517,8 @@ mod tests {
             remote.meaning(true),
             tls.label,
             tls.meaning(false),
+            origin.label,
+            origin.meaning(true),
             crate::app::SKILLS_DEFAULT_LABEL,
             "read-only",
             "Close",
@@ -1526,6 +1530,7 @@ mod tests {
             (remote.label, "on"),
             (fuse.label, "on"),
             (tls.label, "off"),
+            (origin.label, "on"),
         ] {
             let line = (screen.lines())
                 .find(|l| l.contains(label))
@@ -1857,6 +1862,34 @@ mod tests {
 
     /// Put the create wizard on the step that owns `want`, with its cursor on it, found by identity,
     /// not by a count. Returns where the row sits among the step's rows, as its click target carries.
+    /// Where the host boots more than one page size, *more options* holds a page size row: the
+    /// value between arrows, ←→ step it, and the footer says so.
+    #[test]
+    fn the_page_size_row_shows_where_the_host_offers_sizes() {
+        let mut app = app_with(populated());
+        app.open_create();
+        show_step(&mut app, CreateStep::Workspace);
+        if let Screen::Create(form) = &mut app.screen {
+            form.wizard.advanced_open = true;
+        }
+        let screen = super::tests_support::render_at(&mut app, 110, 40);
+        assert!(!screen.contains("page size"), "not on this host: {screen}");
+        if let Screen::Create(form) = &mut app.screen {
+            form.workspace.page_sizes = &["4k", "16k"];
+        }
+        focus_row(&mut app, CreateRow::PageSize);
+        let screen = super::tests_support::render_at(&mut app, 110, 40);
+        assert!(screen.contains("page size"), "{screen}");
+        assert!(screen.contains("‹ default ›"), "{screen}");
+        assert!(
+            screen.contains("←→ pick"),
+            "the footer names the keys: {screen}"
+        );
+        app.on_key(KeyEvent::from(KeyCode::Right));
+        let screen = super::tests_support::render_at(&mut app, 110, 40);
+        assert!(screen.contains("‹ 4k ›"), "{screen}");
+    }
+
     fn focus_row(app: &mut App, want: CreateRow) -> usize {
         let catalog = std::sync::Arc::clone(&app.catalog);
         let Screen::Create(form) = &mut app.screen else {

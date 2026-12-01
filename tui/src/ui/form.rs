@@ -793,6 +793,13 @@ fn workspace_rows(
             row_index(row),
         );
     }
+    if !form.workspace.page_sizes.is_empty() {
+        out.row(
+            page_size_spans(form, out.width as usize),
+            focused == Some(CreateRow::PageSize),
+            row_index(CreateRow::PageSize),
+        );
+    }
     out.row(
         option_spans(
             form.workspace.no_mcp,
@@ -2478,6 +2485,26 @@ fn skills_spans(mode: SkillsMode, width: usize) -> Vec<Span<'static>> {
     let used = 5 + 14 + value.chars().count() + 3;
     field_row_spans(
         "access",
+        vec![
+            Span::styled(value, Style::default().fg(theme::ACCENT)),
+            Span::styled(
+                format!("   {}", super::clip(gloss, width.saturating_sub(used))),
+                theme::muted(),
+            ),
+        ],
+    )
+}
+
+/// The page size row: the value between arrows in the accent colour, as the skills access row
+/// draws its mode, then its gloss.
+fn page_size_spans(form: &CreateForm, width: usize) -> Vec<Span<'static>> {
+    let choices = form.choices(CreateRow::PageSize);
+    let at = form.chosen(CreateRow::PageSize).unwrap_or(0);
+    let value = format!("‹ {} ›", choices.get(at).map_or("", String::as_str));
+    let gloss = crate::create::field_gloss(CreateRow::PageSize);
+    let used = 5 + 14 + value.chars().count() + 3;
+    field_row_spans(
+        "page size",
         vec![
             Span::styled(value, Style::default().fg(theme::ACCENT)),
             Span::styled(

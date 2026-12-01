@@ -183,10 +183,7 @@ pub fn bool_setting(key: &str, value: bool) -> crate::sbx::Setting {
             false => "override".into(),
         },
         requires_restart: key == crate::sbx::TELEMETRY_DISABLED,
-        env_var: match key == crate::sbx::CLIPBOARD_IMAGE_PASTE {
-            true => "DOCKER_SANDBOXES_CLIPBOARD_IMAGE_PASTE".into(),
-            false => String::new(),
-        },
+        env_var: String::new(),
         description: String::new(),
     }
 }
