@@ -50,11 +50,12 @@ sandbox. [docs/step-protocol.md](docs/step-protocol.md) is its contract.
 - The lifecycle order is fixed and security-relevant: refuse, create (with every deny at create time), prove, log,
   work, log, remove, report. Never reorder it, never read the workspace for the caller, never skip the removal, and
   never let an exit code of 0 mean the agent succeeded. A removal that fails is exit 125 whatever happened before.
-- There are no protocol versions. The one caller, the software factory, is built and released with the aisbx it
-  calls, and the spec is strict (an unknown field is exit 2). `tests/step/` holds golden events, specs and reports
-  from real runs, and the relay's sessions against the fake adapter. The factory reads them as contract tests. A
-  change to an event, a report field or an exit code updates the fixtures and the protocol page, and the factory
-  changes with it. Replace account emails in recorded logs with `user@example.com`.
+- There are no protocol versions, and the spec is strict (an unknown field is exit 2). `tests/step/` holds golden
+  events, specs and reports from real runs, and the relay's sessions against the fake adapter. Callers read them as
+  contract tests. A change to an event, a report field or an exit code updates the fixtures and the protocol page.
+  It breaks every caller: keep the old form working beside the new one, or add a row to
+  [Breaking changes](docs/deprecations.md#breaking-changes). Replace account emails in recorded logs with
+  `user@example.com`.
 - An agent step is a sandbox with a clean pipe to the harness's ACP adapter (`core/src/step_relay.rs`). aisbx is no
   ACP client: it reads no field of a message but `jsonrpc`, rewrites nothing, and knows no method, capability or
   harness option. Harness specifics live in the ACP kits' launcher `/usr/local/bin/aisbx-acp`, never in `step.rs`.
@@ -63,7 +64,8 @@ sandbox. [docs/step-protocol.md](docs/step-protocol.md) is its contract.
   release builds only `aisbx` and `aisbx-ui`, so it is never shipped.
 - `step` creates through `up_inner` and removes through `rm_inner`, so a sandbox made by `step` is the same sandbox
   `up` makes. Keep it that way: the dashboard then shows and rebuilds it like any other.
-- Run `sh tests/step-test.sh` after a change; it needs a signed-in sbx and makes one sandbox.
+- Run `sh tests/step-test.sh` after a change. It needs a signed-in sbx and makes a sandbox for each live part; its
+  header lists the parts, and `--only "N M"` runs some of them.
 
 ## Before you commit
 

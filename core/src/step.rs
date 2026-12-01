@@ -1396,6 +1396,12 @@ fn account_args(
     Ok(argv)
 }
 
+/// The Ctrl-C count that ends `work.after`, given the count when it starts: the next press, and
+/// never the first, which stops the work.
+fn after_stop_at(presses: u32) -> u32 {
+    presses.max(1) + 1
+}
+
 /// The ACP kit of a step, out of its addons: an agent step needs exactly one, for the backend's
 /// `harness`, and a checks step none. `(name, adapter)`, the adapter as the kit's
 /// [`kits::ACP_FILE`] names it.
@@ -1419,6 +1425,11 @@ pub fn acp_kit(
         )),
         (true, []) => Err(format!(
             "an agent step needs the ACP kit for {harness} in kits (claude-acp, opencode-acp)"
+        )),
+        (true, [kit]) if kit.harnesses.is_empty() => Err(format!(
+            "kits: {} names no harness; an ACP kit names the one it serves in {}",
+            kit.name,
+            kits::HARNESSES_FILE
         )),
         (true, [kit]) if kit.harnesses.iter().any(|h| h == harness) => Ok(Some((
             kit.name.clone(),
@@ -2206,7 +2217,10 @@ impl Step {
         let at = Instant::now();
         let (entries, stop_at) = match phase {
             "before" => (self.spec.work.before.clone(), 1),
-            _ => (self.spec.work.after.clone(), 2),
+            _ => (
+                self.spec.work.after.clone(),
+                after_stop_at(self.interrupts()),
+            ),
         };
         self.emit.phase(phase, "start", 0, "");
         let mut records: Vec<serde_json::Value> = Vec::new();
@@ -3202,6 +3216,12 @@ mod tests {
         assert!(err(true, "claude", &[claude, opencode]).contains("exactly one"));
         assert!(err(false, "claude", &[claude]).contains("a checks step runs no adapter"));
         assert_eq!(acp_kit(false, "claude", &[jdk]).unwrap(), None);
+        let mut bare = claude.clone();
+        bare.harnesses.clear();
+        assert_eq!(
+            err(true, "claude", &[&bare]),
+            "kits: claude-acp names no harness; an ACP kit names the one it serves in harnesses.txt"
+        );
         // The ACP kits are headless only: the dashboard never offers them.
         for name in ["claude-acp", "opencode-acp"] {
             assert!(
@@ -3211,6 +3231,21 @@ mod tests {
             assert!(catalog.addons.iter().all(|a| a.kit.name != name), "{name}");
         }
         assert!(catalog.all_addons().filter(|a| a.kit.acp.is_some()).count() == 2);
+    }
+
+    #[test]
+    fn after_ends_at_the_next_ctrl_c_after_the_work_stopped() {
+        assert_eq!(
+            after_stop_at(0),
+            2,
+            "the first press stops the work, not after"
+        );
+        assert_eq!(after_stop_at(1), 2);
+        assert_eq!(
+            after_stop_at(2),
+            3,
+            "a press that skipped the grace window does not skip after"
+        );
     }
 
     #[test]
