@@ -510,17 +510,29 @@ fn ports(ui: &mut egui::Ui, app: &App, sb: &Sandbox) -> Option<Clicked> {
     if !list.is_empty() {
         let rows: Vec<Row> = (list.iter())
             .map(|port| {
+                let host = match port.inactive {
+                    true => Cell::mono(insight::port_host(port)).colored(quiet),
+                    false => Cell::mono(insight::port_host(port)),
+                };
                 let row = Row::new(vec![
-                    Cell::mono(port.url()),
+                    host,
                     Cell::mono(port.sandbox_port.to_string()),
                     Cell::text(insight::port_protocol(port)).colored(quiet),
                 ])
                 .button(Button::of(app, Action::UnpublishPort, "Unpublish"));
-                match port.ephemeral {
+                let row = match port.ephemeral {
                     true => row.badge(
                         tag(insight::EPHEMERAL),
                         theme::warn(dark),
                         "this host port is not stable across restarts",
+                    ),
+                    false => row,
+                };
+                match port.inactive {
+                    true => row.badge(
+                        tag(insight::INACTIVE),
+                        quiet,
+                        "kept while the sandbox is stopped, bound again when it starts",
                     ),
                     false => row,
                 }
@@ -737,6 +749,7 @@ mod tests {
             sandbox_port: 3000,
             protocol: "tcp".into(),
             ephemeral: false,
+            inactive: false,
         }];
         let notes = paragraphs(&insight::port_notes(&sb, &ports));
         let texts: Vec<String> = notes.iter().map(Note::text).collect();

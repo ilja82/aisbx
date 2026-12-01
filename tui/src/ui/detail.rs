@@ -1024,11 +1024,12 @@ fn ports(sb: &Sandbox, app: &App) -> Vec<Line<'static>> {
     };
 
     for port in list {
+        let host = match port.inactive {
+            true => theme::muted(),
+            false => Style::default().fg(theme::RUNNING),
+        };
         let mut spans = vec![
-            Span::styled(
-                format!("  {:<28}", port.url()),
-                Style::default().fg(theme::RUNNING),
-            ),
+            Span::styled(format!("  {:<28}", insight::port_host(port)), host),
             Span::styled("→  sandbox ", theme::muted()),
             Span::raw(port.sandbox_port.to_string()),
             Span::styled(
@@ -1040,6 +1041,12 @@ fn ports(sb: &Sandbox, app: &App) -> Vec<Line<'static>> {
             spans.push(Span::styled(
                 format!("  {}", insight::EPHEMERAL),
                 theme::warn(),
+            ));
+        }
+        if port.inactive {
+            spans.push(Span::styled(
+                format!("  {}", insight::INACTIVE),
+                theme::muted(),
             ));
         }
         lines.push(Line::from(spans));
@@ -1979,9 +1986,18 @@ mod tests {
         assert_eq!(pin(&ports(&sb, &loading)), PIN_PORTS_LOADING);
         loading.insight.ports.value = Some(Vec::new());
         assert_eq!(pin(&ports(&sb, &loading)), PIN_PORTS_EMPTY);
+        // A stopped sandbox keeps its ports, as sbx 0.55.0 lists them: inactive, and a host port
+        // the OS picks at the next start not known yet.
         let mut stopped = sb.clone();
         stopped.running = false;
-        assert_eq!(pin(&ports(&stopped, &app)), PIN_PORTS_STOPPED);
+        let mut kept_ports = sampled(&stopped);
+        for port in kept_ports.insight.ports.value.as_mut().unwrap() {
+            port.inactive = true;
+            if port.ephemeral {
+                port.host_port = 0;
+            }
+        }
+        assert_eq!(pin(&ports(&stopped, &kept_ports)), PIN_PORTS_STOPPED);
     }
 
     #[test]
@@ -2034,7 +2050,7 @@ mod tests {
     const PIN_PORTS_KEPT: &str = "  http://127.0.0.1:8080       ‹running›→  sandbox ‹muted›3000  tcp‹muted›\n  http://127.0.0.1:54321      ‹running›→  sandbox ‹muted›8000  tcp‹muted›  ephemeral‹warn›\n\np‹key›  publish another   ‹muted›u‹key›  unpublish‹muted›\n\nA server in the sandbox must listen on 0.0.0.0, not 127.0.0.1.‹muted›";
     const PIN_PORTS_LOADING: &str = "loading…‹muted›";
     const PIN_PORTS_EMPTY: &str = "No ports published: nothing in the sandbox is reachable from your computer.‹muted›\n\np‹key›  publish one, e.g.  ‹muted›8080:3000  (host 8080 → sandbox 3000)‹muted›\n\nA server in the sandbox must listen on 0.0.0.0, not 127.0.0.1.‹muted›";
-    const PIN_PORTS_STOPPED: &str = "  http://127.0.0.1:8080       ‹running›→  sandbox ‹muted›3000  tcp‹muted›\n  http://127.0.0.1:54321      ‹running›→  sandbox ‹muted›8000  tcp‹muted›  ephemeral‹warn›\n\np‹key›  publish another   ‹muted›u‹key›  unpublish‹muted›\n\nA server in the sandbox must listen on 0.0.0.0, not 127.0.0.1.‹muted›\nThe sandbox is stopped. Its ports come back when it starts; publishing one starts it.‹muted›\nIt stops after its last session, and its ports with it — ‹muted›b‹key› keeps it running.‹muted›";
+    const PIN_PORTS_STOPPED: &str = "  http://127.0.0.1:8080       ‹muted›→  sandbox ‹muted›3000  tcp‹muted›  inactive‹muted›\n  host port picked at start   ‹muted›→  sandbox ‹muted›8000  tcp‹muted›  ephemeral‹warn›  inactive‹muted›\n\np‹key›  publish another   ‹muted›u‹key›  unpublish‹muted›\n\nA server in the sandbox must listen on 0.0.0.0, not 127.0.0.1.‹muted›\nThe sandbox is stopped. Its ports come back when it starts; publishing one starts it.‹muted›\nThen it stops again soon after, unless ‹muted›b‹key› keeps it running.‹muted›";
     const PIN_NETWORK: &str = "    policy  ‹muted›global scope\n     proxy  ‹muted›http://gateway.docker.internal:3128   enforces the rules below‹muted›\n   network  ‹muted›sbx-net‹muted›\n\n deny  ‹danger›http            ‹muted›added‹muted›\n        POST api.github.com/repos/**?state=open\n deny  ‹danger›network         ‹muted›local    ‹muted›all sandboxes   tcp+udp‹muted›\n        both.example.com\n deny  ‹danger›network         ‹muted›local    ‹muted›all sandboxes   udp‹muted›   (inactive)‹warn›\n        dns.example.com\n allow ‹running›network         ‹muted›approved‹warn›\n        registry.npmjs.org:443\n allow ‹running›network         ‹muted›kit‹accent›\n        api.anthropic.com  console.anthropic.com  claude.ai\n        platform.claude.com  downloads.claude.ai:443\n        github.com  *.githubusercontent.com\n deny  ‹danger›network         ‹muted›fallback ‹muted›all sandboxes   tcp+udp‹muted›\n        **\n\n⚠ the web kit lets this sandbox reach every host on the internet‹danger›\n\nc‹key›  check whether a host is reachable from this sandbox‹muted›";
     const PIN_FILESYSTEM: &str = "Which host paths any sandbox may be given as a workspace.‹muted›\n\n allow ‹running›filesystem:read ‹muted›local    ‹muted›all sandboxes\n        **";
     const PIN_ACTIVITY: &str = "blocked‹heading›\n  registry.example.com:443              ‹danger›forward         ‹muted›×3     ‹muted›10:39:45‹muted›   no rule (default deny)‹muted›\n  evil.example.com:443                  ‹danger›forward         ‹muted›×1     ‹muted›11:00:01‹muted›   deny-evil‹muted›\n  no rule allowed those — the sandbox asked for approval: ‹muted›y‹key› answers it‹muted›\n\nallowed‹heading›\n  api.anthropic.com:443                 ‹running›forward         ‹muted›×128   ‹muted›10:39:45‹muted›\n  github.com:443                        ‹running›forward-bypass  ‹muted›×4     ‹muted›10:39:45‹muted›";

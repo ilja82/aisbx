@@ -31,9 +31,9 @@ Select a sandbox, then press the key. In `aisbx-ui`, click the button of the sam
 | Start the agent | `↵` | `sbx run` |
 | Open a shell | `x` | `sbx exec` |
 | Add or remove kits | `e` | `sbx kit add`, or a rebuild |
-| Rebuild | `R` | `sbx rm` and `sbx create` |
+| Rebuild | `R` | `sbx rm --force` and `sbx create` |
 | Answer network requests | `y` | `sbx policy approval respond` |
-| Stop / delete | `s` / `d` | `sbx stop` / `sbx rm` |
+| Stop / delete | `s` / `d` | `sbx stop` / `sbx rm --force` |
 
 [Keys](#keys) lists every key. Press `?` in the dashboard for the same list.
 
@@ -101,7 +101,7 @@ This text version shows more row states: a setup token, a LiteLLM connection, an
 foreign kit.
 
 ```text
- aisbx  ~/my-project   ● 2 of 4 running                    ⚑ 1 approval waiting    sbx v0.54.1
+ aisbx  ~/my-project   ● 2 of 4 running                    ⚑ 1 approval waiting    sbx v0.55.0
  Sandboxes ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   This folder  ~/my-project   2 sandboxes ───────────────────────────────────────────────────
   ▌● My private Claude Code              Claude Code · token private  running · 1 session
@@ -177,7 +177,7 @@ Each sandbox is one row of three columns. The columns line up down the list.
 | --- | --- |
 | `↵` | start the sandbox: the agent is [updated first](sandboxes.md#always-starting-on-the-current-agent), then `sbx run --name …` takes the terminal until the agent exits. On `+ New sandbox`, open [the create wizard](#the-create-wizard) |
 | `x` | open a shell inside (`sbx exec -it … bash`), in the folder the agent starts in; starts a stopped sandbox |
-| `n` | create a sandbox for this folder, step by step in [the create wizard](#the-create-wizard): agent and connection, kits, name, start folder, [clone mode](sandboxes.md#clone-mode), [skills](skills.md#shared-agent-skills), ports, [blocked hosts](network.md#blocked-hosts), [MCP servers](sandboxes.md#mcp-servers) |
+| `n` | create a sandbox for this folder, step by step in [the create wizard](#the-create-wizard): agent and connection, kits, name, start folder, [clone mode](sandboxes.md#clone-mode), [skills](skills.md#shared-agent-skills), ports, [blocked hosts](network.md#blocked-hosts), [page size](sandboxes.md#memory-page-size), [MCP servers](sandboxes.md#mcp-servers) |
 | `e` | add or remove kits; on the gateway backend, [pin models](litellm.md#pinning-claude-codes-models-on-the-gateway) |
 | `w` | set [the folder inside the workspace](sandboxes.md#opening-the-agent-in-a-subfolder-w) the agent starts in |
 | `o` | [connect an editor or app](sandboxes.md#editor-and-app-integrations-vs-code-intellij-claude-desktop) over SSH |
@@ -188,7 +188,7 @@ Each sandbox is one row of three columns. The columns line up down the list.
 | `t` | *MCP servers*: the [MCP servers](sandboxes.md#mcp-servers) registered on this computer, each with whether this sandbox has it loaded; `space` loads or unloads one |
 | `f` | [the folders this sandbox mounts](sandboxes.md#a-sandboxs-own-folders-f) beside its workspace: add one, switch its access (`←→`) or drop it (`d`), then *Apply* to rebuild |
 | `F` | [the host folders every sandbox mounts](sandboxes.md#host-folders-f-and-companionjson): add, edit (`↵`) or delete (`d`) one |
-| `T` | sbx's settings for this host: [telemetry](network.md#sbxs-own-telemetry-t), [clipboard copy and image paste](sandboxes.md#the-host-clipboard-t), [FUSE](sandboxes.md#fuse-filesystems-t), [Claude in Chrome and Remote Control](sandboxes.md#claude-in-chrome-and-remote-control-t) and [post-quantum TLS](sandboxes.md#post-quantum-tls-t), each turned on or off with `↵`, and the [skills default](skills.md#share-modes): `↵`, `←` and `→` switch it between off and read-only, and `w` asks before it makes it read-write |
+| `T` | sbx's settings for this host: [telemetry](network.md#sbxs-own-telemetry-t), [clipboard copy and image paste](sandboxes.md#the-host-clipboard-t), [FUSE](sandboxes.md#fuse-filesystems-t), [Claude in Chrome and Remote Control](sandboxes.md#claude-in-chrome-and-remote-control-t), [post-quantum TLS](sandboxes.md#post-quantum-tls-t) and the [clone origin](sandboxes.md#fetching-your-commits-into-a-clone-t), each turned on or off with `↵`, and the [skills default](skills.md#share-modes): `↵`, `←` and `→` switch it between off and read-only, and `w` asks before it makes it read-write |
 | `p` / `u` | [publish / unpublish a port](sandboxes.md#ports-p--u) |
 | `L` | LiteLLM sandboxes: fetch the connection's [model list](litellm.md#the-gateways-model-list) now |
 | `b` | [keep the sandbox running](sandboxes.md#keeping-a-sandbox-running-b) after its sessions end, or rebuild it back |
@@ -315,7 +315,8 @@ like a setup assistant. In both, click a step to go there.
    ([Switches](skills.md#switches)); the switches start on the ones for all sandboxes. While the store holds no
    skill, the fold says so: add skills on `K` after the create. *More options* is a
    fold, closed until you open it, with the [status line](addons.md#status-line-inside-the-sandbox), the ports, the
-   [blocked hosts](network.md#blocked-hosts) and the [MCP servers](sandboxes.md#mcp-servers).
+   [blocked hosts](network.md#blocked-hosts), the [page size](sandboxes.md#memory-page-size) where this computer
+   offers more than one, and the [MCP servers](sandboxes.md#mcp-servers).
    - *Status line* is there for Claude Code only, and ticked: a new Claude Code sandbox gets the `statusline` kit.
      Untick it to create the sandbox without one. The fold then says *no status line*, and the review says
      *Status line off*.

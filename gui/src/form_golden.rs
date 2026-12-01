@@ -1162,6 +1162,32 @@ fn a_click_on_the_status_line_unticks_it() {
         .contains(&status_line));
 }
 
+/// Where the host boots more than one page size, *More options* holds a segmented *Page size*:
+/// default first, a click picks one, and the create passes it.
+#[test]
+fn the_page_size_is_a_segmented_pick_under_more_options() {
+    let mut w = open_form();
+    run(&mut w, &[Do::Walk(CreateStep::Workspace)]);
+    if let Screen::Create(form) = &mut w.app.screen {
+        form.wizard.advanced_open = true;
+    }
+    w.frame(Vec::new());
+    assert!(
+        !w.drawn.iter().any(|t| t == "Page size"),
+        "not on this host"
+    );
+    if let Screen::Create(form) = &mut w.app.screen {
+        form.workspace.page_sizes = &["4k", "16k"];
+    }
+    w.size = egui::vec2(1200.0, 1400.0);
+    w.frame(Vec::new());
+    step_text(&w, "Page size");
+    step_text(&w, "Default");
+    let segment = step_text(&w, "16k").center();
+    click(&mut w, segment);
+    assert_eq!(form(&w.app).workspace.page_size, Some("16k"));
+}
+
 /// Where the step draws exactly `text`: right of the rail, which names the answers too.
 fn step_text(w: &Win, text: &str) -> egui::Rect {
     let edge = rail_edge(w);

@@ -238,6 +238,9 @@ impl NewConnection {
                 }
             }
             ConnField::Key => {
+                if let Some(short) = crate::sbx::custom_secret_problem(&self.key.value) {
+                    return Some(short);
+                }
                 let empty = self.key.value.trim().is_empty();
                 match (empty, self.is_local(), self.needs_key) {
                     (false, _, _) | (true, true, false) => None,
@@ -352,6 +355,12 @@ pub struct WorkspaceAnswers {
     pub ports: TextInput,
     /// Hosts this sandbox alone may not reach, in the same space-or-comma grammar as `ports`.
     pub deny_network: TextInput,
+    /// The guest page size (`--page-size`); `None` is sbx's default, the host's own where sbx
+    /// has that kernel.
+    pub page_size: Option<&'static str>,
+    /// The page sizes this host can boot ([`crate::sbx::host_page_sizes`]). Empty where only one
+    /// boots, which leaves [`CreateRow::PageSize`] off the form.
+    pub page_sizes: &'static [&'static str],
     /// Which of [`WorkspaceAnswers::mcp`] go into the sandbox's fixed MCP set. Parallel to
     /// `mcp`, the way `KitsAnswers::host` is to `addons`.
     pub static_mcp: Vec<bool>,
@@ -400,6 +409,7 @@ impl CreateRow {
             | CreateRow::StatusLine
             | CreateRow::Ports
             | CreateRow::DenyNetwork
+            | CreateRow::PageSize
             | CreateRow::McpNone
             | CreateRow::Mcp(_) => CreateStep::Workspace,
         }
@@ -470,6 +480,9 @@ impl CreateForm {
             CreateRow::Token if new_token && self.connection.token.value.trim().is_empty() => {
                 "paste a setup token, or pick /login — generate one with `claude setup-token`"
             }
+            CreateRow::Token if new_token => {
+                return crate::sbx::custom_secret_problem(&self.connection.token.value)
+            }
             _ => return None,
         };
         Some(problem.to_string())
@@ -512,6 +525,10 @@ impl CreateForm {
                 .iter()
                 .map(|a| a.label().to_string())
                 .collect(),
+            CreateRow::PageSize => std::iter::once(PAGE_SIZE_DEFAULT)
+                .chain(self.workspace.page_sizes.iter().copied())
+                .map(str::to_string)
+                .collect(),
             CreateRow::LitellmConn => (self.connection.connections.iter())
                 .map(|c| c.name.clone())
                 .chain(self.found_offered().iter().map(found_label))
@@ -544,6 +561,12 @@ impl CreateForm {
             CreateRow::Folder(i) if i < self.workspace.extra_folders.len() => {
                 Some(usize::from(!self.folder_read_only(i)))
             }
+            CreateRow::PageSize => match self.workspace.page_size {
+                None => Some(0),
+                Some(size) => (self.workspace.page_sizes.iter())
+                    .position(|s| *s == size)
+                    .map(|at| at + 1),
+            },
             _ => None,
         }
     }
@@ -555,6 +578,13 @@ impl CreateForm {
             CreateRow::Skills => match SKILLS_MODES.get(value) {
                 Some(crate::sbx::SkillsMode::Readwrite) | None => return false,
                 Some(mode) => self.workspace.skills = *mode,
+            },
+            CreateRow::PageSize => match value.checked_sub(1) {
+                None => self.workspace.page_size = None,
+                Some(at) => match self.workspace.page_sizes.get(at) {
+                    Some(size) => self.workspace.page_size = Some(size),
+                    None => return false,
+                },
             },
             CreateRow::LitellmConn => {
                 let saved = self.connection.connections.len();
@@ -918,6 +948,9 @@ pub fn found_label(found: &crate::local::Found) -> String {
 /// What a picked folder's choice row offers, tightest first.
 pub const FOLDER_ACCESS: [crate::folders::Access; 2] =
     [crate::folders::Access::Read, crate::folders::Access::Write];
+
+/// The first value of the page size row: no `--page-size`, so sbx picks.
+pub const PAGE_SIZE_DEFAULT: &str = "default";
 
 /// The skills modes in the order a choice row offers them, tightest first.
 pub const SKILLS_MODES: [crate::sbx::SkillsMode; 3] = [
@@ -1412,6 +1445,9 @@ impl CreateForm {
         if !ws.deny_network.value.trim().is_empty() {
             let deny = ws.deny_network.value.trim().to_string();
             answer(CreateStep::Workspace, "Blocked hosts", deny, false);
+        }
+        if let Some(size) = ws.page_size {
+            answer(CreateStep::Workspace, "Page size", size.into(), false);
         }
         let picked = self.selected_mcp();
         if let Some(mcp) = match (ws.no_mcp, picked.is_empty()) {
@@ -1918,6 +1954,7 @@ impl CreateForm {
                     CreateRow::Clone => self.workspace.clone = !self.workspace.clone,
                     CreateRow::GitGuard => self.workspace.git_guard = !self.workspace.git_guard,
                     CreateRow::Skills => self.workspace.skills = self.workspace.skills.toggled(),
+                    CreateRow::PageSize => self.cycle_page_size(true),
                     // A folder is not a toggle: space opens the picker, the same as ↵.
                     CreateRow::StartDir => return FieldEffect::OpenStartDir,
                     CreateRow::AuthOauth => self.connection.account = AccountChoice::Login,
@@ -1979,6 +2016,7 @@ impl CreateForm {
                 CreateRow::Clone => self.workspace.clone = !self.workspace.clone,
                 CreateRow::GitGuard => self.workspace.git_guard = !self.workspace.git_guard,
                 CreateRow::Skills => self.workspace.skills = self.workspace.skills.toggled(),
+                CreateRow::PageSize => self.cycle_page_size(true),
                 CreateRow::LitellmConn => match self.connection.litellm {
                     Some(_) => return FieldEffect::Next,
                     None => opened = true,
@@ -2043,6 +2081,9 @@ impl CreateForm {
                 self.workspace.skills = self.workspace.skills.toggled();
             }
             KeyCode::Char('w') if row == CreateRow::Skills => return FieldEffect::AskReadwrite,
+            KeyCode::Left | KeyCode::Right if row == CreateRow::PageSize => {
+                self.cycle_page_size(key.code == KeyCode::Right);
+            }
             // So is the connection: ←→ walk the host's connections.
             KeyCode::Left | KeyCode::Right if row == CreateRow::LitellmConn => {
                 self.cycle_litellm(key.code == KeyCode::Right);
@@ -2362,6 +2403,7 @@ pub fn field_gloss(row: CreateRow) -> &'static str {
         CreateRow::SkillsFold => "which skills the agent gets",
         CreateRow::Ports => "for example 8080:3000",
         CreateRow::DenyNetwork => "for example api.example.com",
+        CreateRow::PageSize => "the memory page size of the sandbox's kernel",
         CreateRow::McpNone => "the agent gets no MCP servers",
         CreateRow::TokenName => "a–z, 0–9 and “-”; later sandboxes pick it by this name",
         CreateRow::Token => "the output of claude setup-token",
@@ -2430,6 +2472,27 @@ impl CreateForm {
         Help::new(harness.label, text.trim_start()).warn(warn)
     }
 
+    /// Does the engine the Engine step is on have a key: one stored for the picked engine, one
+    /// the found engine has, or one typed for a new engine? A sandbox sends it none.
+    fn engine_key(&self, app: &crate::app::App) -> bool {
+        match self.litellm_choice() {
+            Some(conn) => (app.secrets.as_ref())
+                .and_then(|s| s.litellm_key(&conn.name))
+                .is_some_and(|k| k.targets_host(crate::litellm::host(&conn.url))),
+            None => match self
+                .connection
+                .found_pick
+                .and_then(|k| self.connection.found.get(k))
+            {
+                Some(found) => found.key_source.is_some() || found.needs_key,
+                None => {
+                    let new = &self.connection.new_conn;
+                    new.needs_key || !new.key.value.trim().is_empty()
+                }
+            },
+        }
+    }
+
     /// What the picked backend still lacks on this host, with the commands that store it.
     fn missing_warning(&self, app: &crate::app::App) -> Option<String> {
         let missing = (app.catalog.backends.get(self.harness.backend))
@@ -2496,7 +2559,11 @@ impl CreateForm {
                          it has one.",
                     ),
                 },
-            },
+            }
+            .warn(
+                self.engine_key(app)
+                    .then(|| crate::local::KEY_NOT_SENT.to_string()),
+            ),
             CreateRow::LitellmConn => match self.litellm_choice() {
                 Some(conn) => {
                     let host = crate::litellm::host(&conn.url);
@@ -2757,6 +2824,12 @@ impl CreateForm {
                  opens sandbox port 3000 at localhost:8080. Otherwise, nothing in the sandbox is \
                  reachable. The server must listen on 0.0.0.0.",
             ),
+            CreateRow::PageSize => Help::new(
+                "page size",
+                "The memory page size of the sandbox's kernel. Default boots this computer's own \
+                 size where sbx has that kernel, else 4k. Pick 4k for a build tool that needs \
+                 4 KB pages. It is set at creation; a rebuild keeps it.",
+            ),
             CreateRow::DenyNetwork => Help::new(
                 "blocked hosts",
                 "When set, the sandbox cannot reach these hosts, for example api.example.com or \
@@ -2889,8 +2962,13 @@ mod tests {
         }
         assert!(refused("acme", "https://h", "k").starts_with("connection acme exists"));
         assert!(refused("beta", "https://h", " ").starts_with("paste the gateway's key"));
+        assert_eq!(
+            refused("beta", "https://h", " sk-1234 "),
+            "sbx takes a key of 8 characters or more",
+            "sbx 0.55.0 refuses a shorter custom secret"
+        );
         for url in ["https://h", "https://h:443/litellm"] {
-            let conn = typed("beta", url, "k").check(&existing).expect("accepted");
+            let conn = (typed("beta", url, "sk-12345").check(&existing)).expect("accepted");
             assert_eq!(conn, crate::litellm::Connection::new("beta", url));
         }
         // An edit: the name is the old one's, and the key may stay empty.
@@ -3873,10 +3951,15 @@ mod tests {
         assert!(problems[1].contains("https://"));
         assert!(problems[2].starts_with("paste the gateway's key"));
         assert_eq!(typed.check(&existing).unwrap_err(), problems[0]);
-        let fine = super::tests::typed("beta", "https://h", "k");
+        let fine = super::tests::typed("beta", "https://h", "sk-12345");
         for field in ConnField::ALL {
             assert_eq!(fine.field_problem(field, &existing), None, "{field:?}");
         }
+        let short = super::tests::typed("beta", "https://h", "k");
+        assert_eq!(
+            short.field_problem(ConnField::Key, &existing).as_deref(),
+            Some("sbx takes a key of 8 characters or more")
+        );
     }
 
     /// The values a choice row offers, and which one is picked.
@@ -3964,6 +4047,11 @@ mod tests {
         };
         let f = form_mut(&mut app);
         f.add_folder(Path::new("/srv/docs"));
+        f.workspace.page_sizes = &["4k", "16k"];
+        assert!(
+            f.rows(&catalog).contains(&CreateRow::PageSize),
+            "the row is visited"
+        );
         check(f, "defaults");
         f.connection.litellm = None;
         check(f, "new connection");
@@ -4046,6 +4134,11 @@ mod tests {
         form_mut(&mut app).connection.token_name = TextInput::new("personal");
         assert_eq!(connection(&app).as_deref(), Some(NO_VALUE));
         form_mut(&mut app).connection.token = TextInput::new("x");
+        assert_eq!(
+            connection(&app).as_deref(),
+            Some("sbx takes a key of 8 characters or more")
+        );
+        form_mut(&mut app).connection.token = TextInput::new("sk-ant-oat01-x");
         assert_eq!(connection(&app), None);
         // An existing token has nothing to check.
         let f = form_mut(&mut app);

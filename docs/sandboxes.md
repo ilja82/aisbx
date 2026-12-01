@@ -40,13 +40,19 @@ change, to remove a kit, or to leave detached mode.
 
 A rebuild deletes the container and everything you installed in it. It keeps the workspace files, the `/login`, a
 named setup token, and the agent's session history. It carries over
-published ports, clone mode, the skills mode, the MCP servers the sandbox has loaded, the CPU and memory limits, the
-sandbox's own folders ([`f`](#a-sandboxs-own-folders-f)), `sbx mount` folders, the
-sandbox's own network rules and detached mode. The confirmation names each one.
+published ports (a stopped sandbox's too), clone mode, the skills mode, the MCP servers the sandbox has loaded, the CPU
+and memory limits, the [page size](#memory-page-size), the sandbox's own folders
+([`f`](#a-sandboxs-own-folders-f)), `sbx mount` folders, the sandbox's own network rules and detached mode. The
+confirmation names each one.
 
 #### Limits
 
 - **A sandbox whose folder is gone is not rebuilt.** Restore the folder, or delete the sandbox.
+- **A sandbox on your home folder, or on a folder that holds it, is not rebuilt.** sbx no longer creates such a
+  sandbox, and the rebuild would delete it first. It keeps running as it is. Create a sandbox for a project folder
+  instead. To keep the home folder, let sbx mount it first: `sbx settings set mounts.allowSensitiveState true`. The
+  agent can then read sbx's own files and the credentials under your home folder. The dashboard does not create a
+  sandbox there either.
 - **A sandbox whose name another sandbox has in other upper and lower case is not rebuilt.** sbx would refuse to create
   it again ([Names](#names)). Delete the other sandbox first.
 - **A kit change that removes a feature another kit needs is not rebuilt.** A kit can name the features it needs in
@@ -89,6 +95,10 @@ open the URL that `4 Ports` lists. Press `u` to remove a port. The create wizard
 
 Make the service listen on `0.0.0.0`. Keep the sandbox running with [`b`](#keeping-a-sandbox-running-b).
 
+A stopped sandbox keeps its ports. The Ports tab lists them as `inactive`, and they work again when the sandbox starts.
+A port whose host port the OS picks gets a new one at that start. `p` on a stopped sandbox starts it and publishes the
+port. Then the sandbox stops again soon after, unless you keep it running with `b`.
+
 ## Keeping a sandbox running (`b`)
 
 A sandbox stops about half a minute after its last session. Press `b` to keep it running, for example for a dev
@@ -113,13 +123,14 @@ shows `⚑ N approvals waiting`.
 
 Press `P` to delete **every stopped sandbox on the host**. A running sandbox is never deleted. The confirmation lists
 each sandbox that will go, with the size of its container's own files. It then gives what `sbx df` counts in unused
-images, containers and volumes on the host. That count is sbx's estimate: `sbx prune` alone frees less.
+images, containers and volumes on the host, and the size of the kit registry cache. That count is sbx's estimate:
+`sbx prune` alone frees less. A size that sbx cannot measure is left out.
 
 | Deleted | Kept |
 | --- | --- |
 | the container | workspace files |
 | sandbox-scoped secrets | named tokens, the `/login`, the skills store, kit volumes (the session history) |
-| [kit images no sandbox runs](#unused-kit-images) | the base images, such as `docker/sandbox-templates` |
+| [kit images no sandbox runs](#unused-kit-images), and older base images without a tag | the base images in use, and every tagged one, such as `docker/sandbox-templates` |
 
 ## Unused kit images
 
@@ -136,6 +147,11 @@ An image is removed only if all of these are true:
 - it is at least one hour old, so another create can still use it.
 
 sbx builds a removed image again at the next create with the same kits. This takes time, but loses no data.
+
+Then aisbx runs `sbx template prune`, which removes the base images that have no tag and that no sandbox uses, at
+least one hour old. An example is an older `docker.io/sbx/shell` that a newer pull replaced. sbx keeps every image
+that a sandbox or a kept image needs, every tagged image and every saved template. Preview it with
+`sbx template prune --dry-run`.
 
 ## Always starting on the current agent
 
@@ -379,6 +395,13 @@ it out.
 Deleting the sandbox also deletes the agent's commits that you have not fetched yet, so fetch first. The delete
 confirmation says so and shows the command.
 
+### Fetching your commits into a clone (`T`)
+
+By default, `origin` in a clone-mode sandbox is your repository's own origin URL. Turn on **clone origin** in `T`
+(the setting `clone.originFromSource`) to make `origin` your checkout on this computer, mounted read-only. Then commit
+on this computer and run `git fetch origin` in the sandbox, and merge or rebase when you are ready. The setting
+applies to every clone-mode sandbox from its next start.
+
 ## Mountless sandboxes
 
 A mountless sandbox has no host folder. The agent works in `/home/agent/workspace`, and the files go with the sandbox:
@@ -401,12 +424,20 @@ less: never more CPUs than it has, and never more memory than half the host. To 
 sbx's default gives each sandbox every CPU and half the memory, so two busy sandboxes can fill a 16 GiB host. A C
 build and a Gradle build ran as fast at 4 CPUs and 4 GiB.
 
+## Memory page size
+
+The sandbox's kernel uses the page size of this computer where sbx has a kernel for it, else 4 KB pages. On Apple
+silicon the default is 16 KB. Pick **4k** for a build tool that needs 4 KB pages: *Page size* under the wizard's
+*More options*, or [`aisbx up --page-size 4k`](headless.md). The wizard shows the row only where this computer boots
+more than one size: Apple silicon takes 4k and 16k, Linux on arm64 also 64k. The size is fixed at creation, and a
+rebuild keeps it.
+
 ## Without the dashboard
 
 | Task | Command |
 | --- | --- |
 | Add a kit (absolute path, no trailing slash) | `sbx kit add <sandbox> "$PWD/kits/jdk25"` |
-| Rebuild | `sbx rm`, then `sbx create` with the same name, workspace and kits |
+| Rebuild | `sbx rm --force`, then `sbx create` with the same name, workspace and kits |
 | Publish a port | `sbx port publish <name> 8080:3000` |
 | List or remove ports | `sbx port ls <name>`, `sbx port unpublish <name> 8080:3000` |
 | Keep running | `sbx run --detach --name <sandbox>` |
@@ -414,6 +445,9 @@ build and a Gradle build ran as fast at 4 CPUs and 4 GiB.
 | Prune | `sbx prune --dry-run`, then `sbx prune`; add `--filter until=168h` to keep what stopped in the last week |
 | Disk use | `sbx df`; `--verbose` lists each image, container and volume |
 | Remove a kit image | `sbx df --verbose` to find an image no container runs, then `sbx template rm --force <image id>` |
+| Remove unused base images | `sbx template prune --dry-run`, then `sbx template prune --force` |
+| Set the page size | `sbx create --page-size 4k …` at creation |
+| Fetch your commits into a clone | `sbx settings set clone.originFromSource true`, then `git fetch origin` in the sandbox |
 | Connect over SSH | `sbx setup ssh` once, then `ssh <name>.sbx` |
 | Load or unload an MCP server | `sbx mcp load notion --sandbox my-sandbox`, `sbx mcp unload notion --sandbox my-sandbox` |
 | Create without MCP servers (the wizard's default) | `sbx create --static-mcp none …` |

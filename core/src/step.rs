@@ -2900,12 +2900,17 @@ pub fn doctor_json() -> serde_json::Value {
         Some(_) => diagnose_part(sbx::diagnose(), &mut problems),
         None => serde_json::Value::Null,
     };
+    let daemon_log = match wants_daemon_log(&diagnosis, sbx_version.is_some()) {
+        true => daemon_log_part(sbx::daemon_log(sbx::DAEMON_LOG_LINES)),
+        false => serde_json::Value::Null,
+    };
     let max = max_concurrent().map_err(|e| problems.push(e)).ok();
     serde_json::json!({
         "aisbx_version": crate::version(),
         "step_protocol": PROTOCOL,
         "sbx": {"version": sbx_version, "required": sbx::REQUIRED_VERSION, "ok": sbx_ok, "signed_in": signed_in},
         "sbx_diagnose": diagnosis,
+        "daemon_log": daemon_log,
         "policy": {"fallback_rule": fallback},
         "kits": {"user_dirs": user_dirs, "found": kits, "skipped": skipped},
         "proofs_dir": proofs_dir(&state::state_dir()),
@@ -2951,6 +2956,46 @@ fn diagnose_part(
         })
         .collect();
     serde_json::json!({"checks": diagnosis.checks.len(), "findings": findings})
+}
+
+/// Whether the doctor shows the daemon's last log lines: when one of sbx's checks failed, or sbx
+/// answered its version but no diagnosis (`diagnosis` is the `sbx_diagnose` part).
+fn wants_daemon_log(diagnosis: &serde_json::Value, sbx_answered: bool) -> bool {
+    match diagnosis["findings"].as_array() {
+        Some(findings) => findings.iter().any(|f| f["status"] == "fail"),
+        None => sbx_answered && diagnosis.is_null(),
+    }
+}
+
+/// The `daemon_log` part of the doctor's document: `{"lines": [...]}`, sbx's own lines, or
+/// `{"error": "..."}` when sbx could not give them.
+fn daemon_log_part(lines: anyhow::Result<Vec<String>>) -> serde_json::Value {
+    match lines {
+        Ok(lines) => serde_json::json!({ "lines": lines }),
+        Err(e) => serde_json::json!({ "error": format!("{e:#}") }),
+    }
+}
+
+/// One line of the daemon's log, short: its time, level and message, then its error if it names
+/// one. sbx writes JSON lines; any other line stays as it is.
+fn daemon_log_line(line: &str) -> String {
+    let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
+        return line.to_string();
+    };
+    let Some(msg) = entry["msg"].as_str() else {
+        return line.to_string();
+    };
+    let mut out = format!(
+        "{} {} {msg}",
+        entry["time"].as_str().unwrap_or(""),
+        entry["level"].as_str().unwrap_or("")
+    );
+    for key in ["error", "err"] {
+        if let Some(error) = entry[key].as_str() {
+            out.push_str(&format!(" ({key}: {error})"));
+        }
+    }
+    out.trim_start().to_string()
 }
 
 /// `aisbx doctor` without `--json`: one line per fact.
@@ -3007,6 +3052,19 @@ pub fn doctor_text(doc: &serde_json::Value) -> String {
             finding["id"].as_str().unwrap_or(""),
             finding["message"].as_str().unwrap_or("")
         ));
+    }
+    let log = &doc["daemon_log"];
+    if let Some(error) = log["error"].as_str() {
+        lines.push(format!("sbx daemon log: not read ({error})"));
+    }
+    if let Some(log_lines) = log["lines"].as_array() {
+        lines.push(format!("sbx daemon log, last {} lines:", log_lines.len()));
+        for line in log_lines {
+            lines.push(format!(
+                "  {}",
+                daemon_log_line(line.as_str().unwrap_or(""))
+            ));
+        }
     }
     let steps = &doc["step_concurrency"];
     if !steps.is_null() {
@@ -3894,6 +3952,63 @@ mod tests {
         );
         assert!(none.is_null());
         assert_eq!(problems, ["sbx diagnose said nothing usable"]);
+    }
+
+    #[test]
+    fn the_doctor_shows_the_daemon_log_when_a_check_fails_or_sbx_gave_no_diagnosis() {
+        let findings = |status: &str| serde_json::json!({"checks": 20, "findings": [{"id": "daemon", "status": status}]});
+        assert!(wants_daemon_log(&findings("fail"), true));
+        assert!(
+            !wants_daemon_log(&findings("warn"), true),
+            "a warning is no failure"
+        );
+        assert!(!wants_daemon_log(
+            &serde_json::json!({"checks": 20, "findings": []}),
+            true
+        ));
+        assert!(
+            wants_daemon_log(&serde_json::Value::Null, true),
+            "sbx gave no diagnosis"
+        );
+        assert!(
+            !wants_daemon_log(&serde_json::Value::Null, false),
+            "no sbx: no log to ask"
+        );
+
+        let lines = vec![
+            r#"{"time":"2026-12-01T08:54:46.211366+01:00","level":"ERROR","msg":"backend failed","error":"no VFIO","version":"v0.55.0"}"#.to_string(),
+            "plain text line".to_string(),
+        ];
+        let part = daemon_log_part(Ok(lines.clone()));
+        assert_eq!(
+            part["lines"],
+            serde_json::json!(lines),
+            "the JSON keeps sbx's own lines"
+        );
+        let failed = daemon_log_part(Err(anyhow::anyhow!("sbx daemon logs failed: no log")));
+        assert_eq!(failed["error"], "sbx daemon logs failed: no log");
+
+        assert_eq!(
+            daemon_log_line(&lines[0]),
+            "2026-12-01T08:54:46.211366+01:00 ERROR backend failed (error: no VFIO)"
+        );
+        assert_eq!(daemon_log_line("plain text line"), "plain text line");
+        assert_eq!(daemon_log_line(r#"{"no":"msg"}"#), r#"{"no":"msg"}"#);
+
+        let doc = |log: serde_json::Value| serde_json::json!({"sbx_diagnose": findings("fail"), "daemon_log": log, "problems": []});
+        let text = doctor_text(&doc(part));
+        assert!(text.contains("sbx daemon log, last 2 lines:\n"), "{text}");
+        assert!(
+            text.contains("\n  2026-12-01T08:54:46.211366+01:00 ERROR backend failed (error: no VFIO)\n  plain text line\n"),
+            "{text}"
+        );
+        let text = doctor_text(&doc(failed));
+        assert!(
+            text.contains("sbx daemon log: not read (sbx daemon logs failed: no log)"),
+            "{text}"
+        );
+        let quiet = doctor_text(&doc(serde_json::Value::Null));
+        assert!(!quiet.contains("daemon log"), "{quiet}");
     }
 
     #[test]

@@ -159,6 +159,16 @@ fn host_home() -> Option<PathBuf> {
 const WORKSPACE_GONE: &str = "its folder no longer exists on this computer, so it cannot be \
      rebuilt: restore the folder, or delete the sandbox with d";
 
+/// Why a sandbox on the home folder is not rebuilt — see [`App::rebuild_blocker`].
+const HOME_WORKSPACE: &str = "its folder is your home folder or holds it, and sbx no longer \
+     creates such a sandbox, so it is not rebuilt. It still runs as it is. Create a sandbox for a \
+     narrower folder, or let sbx mount it: sbx settings set mounts.allowSensitiveState true";
+
+/// Why no sandbox is created on the home folder — see [`App::sensitive_workspace`].
+const HOME_WORKSPACE_CREATE: &str = "sbx creates no sandbox on your home folder or a folder \
+     holding it. Start aisbx in a project folder, or let sbx mount it: sbx settings set \
+     mounts.allowSensitiveState true";
+
 /// Why a sandbox with a case twin is not rebuilt — see [`App::rebuild_blocker`].
 const CASE_TWIN: &str = "another sandbox has this name in other upper and lower case, so it \
      cannot be rebuilt: sbx refuses the name while that sandbox exists. Delete the other one \
@@ -521,6 +531,7 @@ impl CreateRow {
             CreateRow::StatusLine
             | CreateRow::Ports
             | CreateRow::DenyNetwork
+            | CreateRow::PageSize
             | CreateRow::McpNone
             | CreateRow::Mcp(_) => Some(CreateRow::AdvancedFold),
             _ => None,
@@ -600,6 +611,9 @@ pub enum CreateRow {
     Ports,
     /// Hosts to deny this one sandbox (`--deny-network`).
     DenyNetwork,
+    /// The guest's memory page size (`--page-size`), sbx's default or one of the sizes this host
+    /// can boot ([`WorkspaceAnswers::page_sizes`]). Only where there is more than one.
+    PageSize,
     /// No MCP server and no tools to find one (`--static-mcp none`). On every host.
     McpNone,
     /// One MCP server registered on this host, for the sandbox's fixed set (`--static-mcp`). Only
@@ -687,6 +701,8 @@ impl CreateForm {
                 store_own: Default::default(),
                 ports: TextInput::default(),
                 deny_network: TextInput::default(),
+                page_size: None,
+                page_sizes: crate::sbx::host_page_sizes(),
                 static_mcp: vec![false; mcp.len()],
                 no_mcp: true,
                 mcp,
@@ -977,6 +993,9 @@ impl CreateForm {
         }
         rows.push(CreateRow::Ports);
         rows.push(CreateRow::DenyNetwork);
+        if !self.workspace.page_sizes.is_empty() {
+            rows.push(CreateRow::PageSize);
+        }
         rows.push(CreateRow::McpNone);
         rows.extend((0..self.workspace.mcp.len()).map(CreateRow::Mcp));
         rows
@@ -1093,6 +1112,18 @@ impl CreateForm {
     }
 
     /// Space, ↵ and a click on *none*: flip it. Ticked, it clears every server's tick.
+    /// Step the page size row to the next (`forward`) or the previous value, round from the
+    /// last to the default.
+    pub(crate) fn cycle_page_size(&mut self, forward: bool) {
+        let values = self.workspace.page_sizes.len() + 1;
+        let now = self.chosen(CreateRow::PageSize).unwrap_or(0);
+        let next = match forward {
+            true => (now + 1) % values,
+            false => (now + values - 1) % values,
+        };
+        self.pick_choice(CreateRow::PageSize, next);
+    }
+
     pub(crate) fn toggle_no_mcp(&mut self) {
         let ws = &mut self.workspace;
         ws.no_mcp = !ws.no_mcp;
@@ -1927,7 +1958,7 @@ pub enum SettingTone {
 }
 
 /// The settings the screen offers, in its order.
-pub const SETTINGS: [SettingSpec; 7] = [
+pub const SETTINGS: [SettingSpec; 8] = [
     SettingSpec {
         key: sbx::TELEMETRY_DISABLED,
         label: "telemetry",
@@ -2022,6 +2053,20 @@ pub const SETTINGS: [SettingSpec; 7] = [
                if a firewall or a TLS-inspecting proxy drops or stalls sbx's HTTPS connections. A \
                change takes effect after `sbx daemon restart`.",
         cautious: Some(true),
+    },
+    SettingSpec {
+        key: sbx::CLONE_ORIGIN_FROM_SOURCE,
+        label: "clone origin",
+        words: ["on", "off"],
+        meanings: [
+            "in clone mode, git fetch origin gets your commits from this computer",
+            "in clone mode, origin is your repository's own origin URL; sbx's default",
+        ],
+        note: "When on, origin in a clone-mode sandbox is your checkout on this computer, \
+               mounted read-only: commit here, then run `git fetch origin` in the sandbox. \
+               Otherwise, origin is the origin URL of your repository. A change takes effect when \
+               a sandbox starts.",
+        cautious: None,
     },
 ];
 
@@ -2841,7 +2886,8 @@ impl Ask {
                 "[[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]   e.g.  8080:3000  ·  3000",
                 "A bare sandbox port gets an ephemeral host port, reassigned on each restart.",
                 "No protocol binds 127.0.0.1 only (tcp4, so http://localhost:<port> works);",
-                "add /tcp to bind ::1 as well. A stopped sandbox is started first.",
+                "add /tcp to bind ::1 as well. A stopped sandbox is started first, and it",
+                "stops again soon after unless it is kept running (b).",
                 "The service inside must listen on 0.0.0.0 (or [::]) — not on 127.0.0.1.",
             ],
             Ask::UnpublishPort => &[
@@ -2983,6 +3029,8 @@ pub struct Registered {
     pub extra_folders: Vec<String>,
     /// Its own store-skill switches, from the form ([`store_skills::Own`]).
     pub store_skills: store_skills::Own,
+    /// The guest page size it was created with (`--page-size`); `None` is sbx's default.
+    pub page_size: Option<&'static str>,
 }
 
 /// Where the skills of a finished store job came from, recorded once the store is read again.
@@ -3104,6 +3152,13 @@ pub struct RebuildPlan {
     pub skills: Option<sbx::SkillsMode>,
     /// Host folders an addon wanted that the new container will not mount, and why.
     pub mount_notes: Vec<String>,
+    /// The `-p` arguments it comes back with ([`sbx::republish_specs`]).
+    pub ports: Vec<String>,
+    /// `sbx port ls` answered, so `ports` are all the mappings sbx keeps for it, a stopped
+    /// sandbox's too. Otherwise they are the ones `sbx ls` reports: a running sandbox's only.
+    pub ports_read: bool,
+    /// The guest page size it was created with and comes back with, where aisbx recorded one.
+    pub page_size: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -3262,6 +3317,9 @@ pub struct App {
     /// The host's `skills.defaultMode`: what a new create form opens its skills row on. sbx's
     /// built-in value until the first refresh answers, and where the read fails.
     pub skills_default: sbx::SkillsMode,
+    /// The host's `mounts.allowSensitiveState`, re-read every refresh: on, sbx creates a sandbox
+    /// on the home folder too. Off until the first refresh answers, and where the read fails.
+    pub sensitive_mounts: bool,
     /// Which store skills each sandbox gets, where each came from and when the store's Git skills
     /// were last updated (`store-skills.json`): read with each snapshot and after each change.
     /// Under `cargo test` they live here only.
@@ -3382,6 +3440,7 @@ impl App {
             mcp: Vec::new(),
             skills: None,
             skills_default: sbx::SkillsMode::default(),
+            sensitive_mounts: false,
             switches: Switches::default(),
             switches_error: None,
             host_skill_folders: Vec::new(),
@@ -3734,6 +3793,7 @@ impl App {
                         None => false,
                     };
                     self.skills_default = snapshot.skills_default;
+                    self.sensitive_mounts = snapshot.sensitive_mounts;
                     if snapshot.policy_needs_init.is_some() {
                         self.policy_needs_init = snapshot.policy_needs_init;
                     }
@@ -4197,6 +4257,7 @@ impl App {
                 .set_static_mcp(&made.name, made.static_mcp.clone());
             self.registry
                 .set_extra_folders(&made.name, made.extra_folders.clone());
+            self.registry.set_page_size(&made.name, made.page_size);
         }
         if let Some(name) = post.auth.as_ref().and_then(|r| r.token_name.as_ref()) {
             self.registry.set_last_token(name);
@@ -4796,7 +4857,8 @@ impl App {
     }
 
     /// Is the create form focused on a row whose answer is one of several named values: the
-    /// shared-skills mode or the LiteLLM connection? There Left and Right pick a value.
+    /// shared-skills mode, the LiteLLM connection, a picked folder's access or the page size?
+    /// There Left and Right pick a value.
     pub fn on_create_choice_row(&self) -> bool {
         let Screen::Create(form) = &self.screen else {
             return false;
@@ -4806,7 +4868,10 @@ impl App {
         matches!(
             rows.get(focus),
             Some(WizardRow::Field(
-                CreateRow::Skills | CreateRow::LitellmConn | CreateRow::Folder(_)
+                CreateRow::Skills
+                    | CreateRow::LitellmConn
+                    | CreateRow::Folder(_)
+                    | CreateRow::PageSize
             ))
         )
     }
@@ -5232,6 +5297,12 @@ impl App {
                     (true, _) => format!("{place} · key stored for another host"),
                     (false, 0) => place,
                     (false, n) => format!("{place} · {n} model{}", if n == 1 { "" } else { "s" }),
+                };
+                let local_key = read.as_ref().is_some_and(|c| c.is_local())
+                    && key.is_some_and(|k| k.targets_host(host));
+                let note = match local_key {
+                    true => format!("{note} · {}", crate::local::KEY_NOT_SENT_SHORT),
+                    false => note,
                 };
                 (
                     conn.clone(),
@@ -9441,6 +9512,11 @@ impl App {
                 });
             }
             Ask::SetSecret(target) => {
+                let custom = matches!(target, SecretTarget::Token(_));
+                if let Some(short) = custom.then(|| sbx::custom_secret_problem(&value)).flatten() {
+                    self.set_error(short);
+                    return;
+                }
                 let job = self.store_secret_job(target, value);
                 self.start_job(job);
             }
@@ -9573,6 +9649,10 @@ impl App {
             "Each one is deleted. Your files stay, and a running sandbox is never pruned.".into(),
         );
         body.push(
+            "Then the kit images and the base images that no sandbox needs go, in the background."
+                .into(),
+        );
+        body.push(
             "Claude Code's earlier sessions stay, and come back to a new sandbox of the same name \
              and kit; the other agents' sessions are deleted with them."
                 .into(),
@@ -9629,8 +9709,8 @@ impl App {
                 line.push_str(" (missing)");
             }
         }
-        if let Some(container) = disk.and_then(|d| d.container_of(&c.name)) {
-            line.push_str(&format!(" · {}", crate::stats::disk_size(container.size)));
+        if let Some(size) = disk.and_then(|d| d.container_of(&c.name)?.size) {
+            line.push_str(&format!(" · {}", crate::stats::disk_size(size)));
         }
         line
     }
@@ -11008,6 +11088,7 @@ impl App {
             git_guard,
             typed_folders,
             store_own,
+            page_size,
         ) = {
             let Screen::Create(form) = &self.screen else {
                 return;
@@ -11058,6 +11139,7 @@ impl App {
                     true => form.workspace.store_own.clone(),
                     false => store_skills::Own::default(),
                 },
+                form.workspace.page_size,
             )
         };
         // Checked first: sbx would refuse the create only at the very end.
@@ -11067,6 +11149,10 @@ impl App {
         }
         if let Some(problem) = problem {
             self.set_error(problem);
+            return;
+        }
+        if self.sensitive_workspace(&workspace) {
+            self.set_error(HOME_WORKSPACE_CREATE);
             return;
         }
         // Read again now: `aisbx litellm add`, or another dashboard, may have made it meanwhile.
@@ -11179,6 +11265,7 @@ impl App {
             // None: `sbx::create_argv` passes the default limits.
             cpus: None,
             memory: None,
+            page_size,
             template: None,
         });
 
@@ -11232,6 +11319,7 @@ impl App {
                     static_mcp: static_mcp.clone(),
                     extra_folders,
                     store_skills: store_own.clone(),
+                    page_size,
                 }),
                 auth: use_token.then(|| AuthRecord::named(&name, &token_name)),
                 attach_start: attach
@@ -11623,12 +11711,16 @@ impl App {
     }
 
     /// Why a rebuild of this sandbox must not start, if it must not: its workspace folder is gone
-    /// from the host (a mountless sandbox has no folder to lose), or another sandbox has its name
-    /// in another case, which `sbx create` refuses after the rebuild's `sbx rm`.
+    /// from the host (a mountless sandbox has no folder to lose), or is the home folder or holds
+    /// it, or another sandbox has its name in another case. `sbx create` refuses each after the
+    /// rebuild's `sbx rm`.
     pub fn rebuild_blocker(&self, name: &str) -> Option<&'static str> {
         let sb = self.sandboxes.iter().find(|s| s.name == name)?;
         if sb.workspace_missing && !sb.mountless() {
             return Some(WORKSPACE_GONE);
+        }
+        if self.sensitive_workspace(&sb.workspace) {
+            return Some(HOME_WORKSPACE);
         }
         if self.kits_unsettled.contains(name) {
             return Some(KITS_UNSETTLED);
@@ -11710,6 +11802,13 @@ impl App {
                 _ => "them",
             }
         ))
+    }
+
+    /// Is `workspace` a folder sbx refuses to mount: the home folder or one holding it, while
+    /// `mounts.allowSensitiveState` is off? sbx refuses the create only after pulling the image.
+    fn sensitive_workspace(&self, workspace: &Path) -> bool {
+        !self.sensitive_mounts
+            && (self.host_home.as_deref()).is_some_and(|home| model::holds_home(workspace, home))
     }
 
     /// Every reason a rebuild is refused, worded for the status line: the folder is gone, or the
@@ -11852,7 +11951,13 @@ impl App {
             },
         };
         // Repeat the ports and the skills mode; an unrecorded mode passes no `--skills`.
-        let ports = sbx::republish_specs(&sb.ports, sb.clone);
+        let kept = match cfg!(any(test, feature = "test-support")) {
+            true => Some(sb.ports.clone()),
+            false => sbx::ports(name).ok(),
+        };
+        let (kept, ports_read) = rebuild_ports(kept, &sb.ports);
+        let ports = sbx::republish_specs(&kept, sb.clone);
+        let page_size = self.registry.page_size(name);
         let new_skills = skills;
         let skills = new_skills.or_else(|| sb.skills.and_then(model::Skills::mode));
         // A failed read means no rules, not a failed rebuild.
@@ -11888,6 +11993,7 @@ impl App {
             static_mcp: &static_mcp,
             cpus: sb.cpus,
             memory: sb.memory_spec.as_deref(),
+            page_size,
             template: None,
         });
         let keep = keep_running.unwrap_or(sb.keep_running);
@@ -11958,6 +12064,9 @@ impl App {
             keep_running: keep,
             skills: new_skills,
             mount_notes,
+            ports,
+            ports_read,
+            page_size,
         })
     }
 
@@ -12066,20 +12175,22 @@ impl App {
             ),
             false => format!("Your files in {} stay.", model::tilde(&sb.workspace)),
         });
-        let ports = sbx::republish_specs(&sb.ports, sb.clone);
-        if !ports.is_empty() {
-            body.push(format!("Its ports come back: {}.", ports.join(", ")));
+        if !plan.ports.is_empty() {
+            body.push(format!("Its ports come back: {}.", plan.ports.join(", ")));
             body.push(
                 "A port number sbx picked itself may be taken by then; the job says so if it is."
                     .into(),
             );
-        } else if !sb.running {
-            // sbx reports no ports for a stopped sandbox: nothing to carry over.
+        } else if !plan.ports_read && !sb.running {
+            // `sbx ls` reports no ports for a stopped sandbox, and `sbx port ls` gave no answer.
             body.push(
-                "sbx shows no ports while a sandbox is stopped, so any it has are lost. Start it \
-                 first to keep them."
+                "sbx did not list the ports of this stopped sandbox, so any it has are lost. Start \
+                 it first to keep them."
                     .into(),
             );
+        }
+        if let Some(size) = plan.page_size {
+            body.push(format!("It keeps its {size} memory pages."));
         }
         let mode_words = |mode: sbx::SkillsMode| match mode {
             sbx::SkillsMode::Off => "off",
@@ -12360,6 +12471,7 @@ impl App {
             mcp: Vec::new(),
             skills: None,
             skills_default: sbx::SkillsMode::default(),
+            sensitive_mounts: false,
             switches: Switches::default(),
             switches_error: None,
             host_skill_folders: Vec::new(),
@@ -12581,17 +12693,30 @@ fn on_token(sb: &Sandbox, token: &str) -> bool {
     sb.token.as_deref() == Some(token)
 }
 
+/// The ports a rebuild republishes: what `sbx port ls` answered (`kept`, a stopped sandbox's too),
+/// else the ones `sbx ls` reported (`listed`, a running sandbox's only). The flag says which.
+fn rebuild_ports(kept: Option<Vec<sbx::Port>>, listed: &[sbx::Port]) -> (Vec<sbx::Port>, bool) {
+    match kept {
+        Some(kept) => (kept, true),
+        None => (listed.to_vec(), false),
+    }
+}
+
 /// The prune confirmation's disk lines, from `sbx df`: what the containers of the sandboxes
-/// `names` hold, then what sbx estimates the host's unused images, containers and volumes hold.
+/// `names` hold, then what sbx estimates the host's unused images, containers and volumes hold,
+/// then the kit registry cache. A size sbx could not measure is left out, never counted as 0.
 fn prune_disk_lines(disk: &sbx::DiskUsage, names: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
-    let sizes: Vec<u64> = (names.iter())
-        .filter_map(|n| disk.container_of(n))
-        .map(|c| c.size)
-        .collect();
+    let containers: Vec<&sbx::DiskContainer> =
+        names.iter().filter_map(|n| disk.container_of(n)).collect();
+    let sizes: Vec<u64> = containers.iter().filter_map(|c| c.size).collect();
     if !sizes.is_empty() {
+        let at_least = match sizes.len() < containers.len() {
+            true => "at least ",
+            false => "",
+        };
         out.push(format!(
-            "The containers of these sandboxes hold {}.",
+            "The containers of these sandboxes hold {at_least}{}.",
             crate::stats::disk_size(sizes.iter().sum())
         ));
     }
@@ -12602,18 +12727,35 @@ fn prune_disk_lines(disk: &sbx::DiskUsage, names: &[&str]) -> Vec<String> {
     ]
     .into_iter()
     .filter_map(|(kind, what)| {
-        let size = crate::stats::disk_size(disk.summary(kind)?.reclaimable);
+        let size = crate::stats::disk_size(disk.summary(kind)?.reclaimable?);
         Some(format!("{size} in unused {what}"))
     })
     .collect();
     let listed = match parts.as_slice() {
-        [] => return out,
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [] => None,
+        [one] => Some(one.clone()),
+        [rest @ .., last] => Some(format!("{} and {last}", rest.join(", "))),
     };
-    out.push(format!(
-        "sbx df estimates {listed} on this computer. sbx prune alone frees less."
-    ));
+    if let Some(listed) = listed {
+        out.push(format!(
+            "sbx df estimates {listed} on this computer. sbx prune alone frees less."
+        ));
+    }
+    if let Some(cache) = disk.summary(sbx::DISK_KIT_CACHE) {
+        if let Some(size) = cache.size {
+            let unused = match cache.reclaimable {
+                Some(free) => format!(
+                    "; sbx df estimates {} of it unused",
+                    crate::stats::disk_size(free)
+                ),
+                None => String::new(),
+            };
+            out.push(format!(
+                "The kit registry cache holds {}{unused}.",
+                crate::stats::disk_size(size)
+            ));
+        }
+    }
     out
 }
 
@@ -13979,6 +14121,7 @@ mod tests {
                 sandbox_port: 3000,
                 protocol: "tcp".into(),
                 ephemeral: false,
+                inactive: false,
             });
         }
         sb.skills = Some(model::Skills::Known(sbx::SkillsMode::Off));
@@ -14033,6 +14176,7 @@ mod tests {
                 sandbox_port,
                 protocol: "tcp4".into(),
                 ephemeral: false,
+                inactive: false,
             });
         }
         let name = sb.name.clone();
@@ -14059,6 +14203,288 @@ mod tests {
         assert!(
             body.contains("Its ports come back: 18080:3000/tcp4."),
             "{body}"
+        );
+    }
+
+    /// sbx 0.55.0 refuses a workspace on the home folder only after the rebuild's `sbx rm`
+    /// (measured on a create): such a rebuild is refused before anything runs, unless
+    /// `mounts.allowSensitiveState` lets sbx mount it.
+    #[test]
+    fn a_sandbox_on_the_home_folder_is_not_rebuilt_and_none_is_created_there() {
+        let home = crate::testkit::scratch("home-guard");
+        let mut on_home = model::sample("claude-anthropic-u", Some("claude-anthropic"), &[]);
+        on_home.workspace = home.clone();
+        let mut above = model::sample("claude-anthropic-root", Some("claude-anthropic"), &[]);
+        above.workspace = home.parent().unwrap().to_path_buf();
+        let mut below = model::sample("claude-anthropic-proj", Some("claude-anthropic"), &[]);
+        below.workspace = home.join("proj");
+        let mut mountless = model::sample("claude-anthropic-none", Some("claude-anthropic"), &[]);
+        mountless.workspace = PathBuf::new();
+        let mut app = App::for_test(
+            Catalog::load().unwrap(),
+            vec![on_home, above, below, mountless],
+        );
+        assert_eq!(
+            app.rebuild_blocker("claude-anthropic-u"),
+            None,
+            "no home under test"
+        );
+        app.host_home = Some(home.clone());
+        assert_eq!(
+            app.rebuild_blocker("claude-anthropic-u"),
+            Some(HOME_WORKSPACE)
+        );
+        assert_eq!(
+            app.rebuild_blocker("claude-anthropic-root"),
+            Some(HOME_WORKSPACE)
+        );
+        assert_eq!(app.rebuild_blocker("claude-anthropic-proj"), None);
+        assert_eq!(app.rebuild_blocker("claude-anthropic-none"), None);
+        assert!(app.recreate_job("claude-anthropic-u", &[], None).is_none());
+        assert!(
+            HOME_WORKSPACE.contains("mounts.allowSensitiveState"),
+            "{HOME_WORKSPACE}"
+        );
+        app.sensitive_mounts = true;
+        assert_eq!(
+            app.rebuild_blocker("claude-anthropic-u"),
+            None,
+            "sbx mounts it then"
+        );
+
+        app.sensitive_mounts = false;
+        app.cwd = home.clone();
+        let steps = submit_create_form(&mut app, |_| {});
+        assert!(steps.is_empty(), "no create starts: {steps:?}");
+        let said = |app: &App| app.status.as_ref().map(|(t, e, _)| (t.clone(), *e));
+        assert_eq!(said(&app), Some((HOME_WORKSPACE_CREATE.to_string(), true)));
+        app.sensitive_mounts = true;
+        let steps = submit_create_form(&mut app, |_| {});
+        assert!(
+            steps.iter().any(|argv| argv[..2] == ["sbx", "create"]),
+            "allowed: {steps:?}"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A rebuild republishes what `sbx port ls` lists, a stopped sandbox's kept ports too (sbx
+    /// 0.55.0), and repeats the page size the registry recorded.
+    #[test]
+    fn a_rebuild_keeps_a_stopped_sandboxs_ports_and_its_page_size() {
+        let mut sb = model::sample("claude-anthropic-proj", Some("claude-anthropic"), &[]);
+        sb.running = false;
+        // Under test the plan reads the sandbox's own rows as `sbx port ls`'s answer.
+        sb.ports = vec![
+            sbx::Port {
+                host_ip: "127.0.0.1".into(),
+                host_port: 18555,
+                sandbox_port: 8080,
+                protocol: "tcp4".into(),
+                inactive: true,
+                ..Default::default()
+            },
+            sbx::Port {
+                host_ip: "127.0.0.1".into(),
+                sandbox_port: 8082,
+                protocol: "tcp4".into(),
+                inactive: true,
+                ..Default::default()
+            },
+        ];
+        let name = sb.name.clone();
+        let mut app = App::for_test(Catalog::load().unwrap(), vec![sb]);
+        app.registry.set_page_size(&name, Some("4k"));
+        let job = app.recreate_job(&name, &[], None).expect("a plan");
+        let create = (job.steps.iter())
+            .find(|s| s.argv[..2] == ["sbx", "create"])
+            .expect("a create step")
+            .argv
+            .join(" ");
+        assert!(
+            create.contains("-p 18555:8080/tcp4 -p 8082/tcp4"),
+            "{create}"
+        );
+        assert!(create.contains("--page-size 4k"), "{create}");
+        let body = (app.recreate_confirm(&name, &[], None, "Rebuild", Vec::new()))
+            .expect("a plan")
+            .body
+            .join("\n");
+        assert!(
+            body.contains("Its ports come back: 18555:8080/tcp4, 8082/tcp4."),
+            "{body}"
+        );
+        assert!(body.contains("It keeps its 4k memory pages."), "{body}");
+        assert!(!body.contains("are lost"), "{body}");
+
+        // When `sbx port ls` gave no answer, `sbx ls` lists no port of a stopped sandbox.
+        let mut plan = app.recreate_plan(&name, &[], None, None, None).unwrap();
+        plan.ports.clear();
+        plan.ports_read = false;
+        plan.page_size = None;
+        let body = (app.rebuild_confirm(&name, plan, "Rebuild", Vec::new()))
+            .unwrap()
+            .body
+            .join("\n");
+        assert!(
+            body.contains("sbx did not list the ports of this stopped sandbox"),
+            "{body}"
+        );
+        assert!(!body.contains("memory pages"), "{body}");
+    }
+
+    #[test]
+    fn the_ports_a_rebuild_republishes_come_from_sbx_port_ls_when_it_answered() {
+        let port = |host_port| sbx::Port {
+            host_port,
+            sandbox_port: 3000,
+            ..Default::default()
+        };
+        let listed = [port(8080)];
+        let (ports, read) = rebuild_ports(Some(vec![port(9090), port(0)]), &listed);
+        assert!(read);
+        assert_eq!(
+            ports.iter().map(|p| p.host_port).collect::<Vec<_>>(),
+            [9090, 0]
+        );
+        let (ports, read) = rebuild_ports(Some(Vec::new()), &listed);
+        assert!(read && ports.is_empty(), "sbx keeps none: none");
+        let (ports, read) = rebuild_ports(None, &listed);
+        assert!(!read);
+        assert_eq!(ports[0].host_port, 8080, "no answer: what sbx ls listed");
+    }
+
+    /// Where the host boots more than one page size, the wizard offers them under *more
+    /// options*; the create passes the pick and records it for a rebuild.
+    #[test]
+    fn the_wizard_offers_the_hosts_page_sizes_and_the_create_records_the_pick() {
+        let mut app = App::for_test(Catalog::load().unwrap(), Vec::new());
+        app.open_create();
+        let catalog = Arc::clone(&app.catalog);
+        let Screen::Create(form) = &mut app.screen else {
+            panic!("the form opens")
+        };
+        assert!(
+            !form.rows(&catalog).contains(&CreateRow::PageSize),
+            "none under test"
+        );
+        form.workspace.page_sizes = &["4k", "16k"];
+        assert!(form.rows(&catalog).contains(&CreateRow::PageSize));
+        assert_eq!(CreateRow::PageSize.fold(), Some(CreateRow::AdvancedFold));
+        assert_eq!(form.choices(CreateRow::PageSize), ["default", "4k", "16k"]);
+        assert_eq!(form.chosen(CreateRow::PageSize), Some(0));
+        form.cycle_page_size(true);
+        assert_eq!(form.workspace.page_size, Some("4k"));
+        form.cycle_page_size(false);
+        form.cycle_page_size(false);
+        assert_eq!(
+            form.workspace.page_size,
+            Some("16k"),
+            "round from the default"
+        );
+        assert!(form.pick_choice(CreateRow::PageSize, 0));
+        assert_eq!(form.workspace.page_size, None);
+        assert!(!form.pick_choice(CreateRow::PageSize, 3), "no fourth value");
+
+        let steps = submit_create_form(&mut app, |f| {
+            f.workspace.page_sizes = &["4k", "16k"];
+            f.workspace.page_size = Some("16k");
+        });
+        let create = (steps.iter())
+            .find(|argv| argv[..2] == ["sbx", "create"])
+            .expect("a create")
+            .join(" ");
+        assert!(create.contains("--page-size 16k"), "{create}");
+        let steps = submit_create_form(&mut app, |_| {});
+        let create = steps.iter().find(|a| a[..2] == ["sbx", "create"]).unwrap();
+        assert!(!create.iter().any(|a| a == "--page-size"), "{create:?}");
+
+        let mut app = App::for_test(Catalog::load().unwrap(), Vec::new());
+        app.apply_post(&PostJob {
+            register: Some(Registered {
+                name: "box".into(),
+                label: "box".into(),
+                clone: false,
+                skills: None,
+                start_dir: None,
+                static_mcp: Vec::new(),
+                extra_folders: Vec::new(),
+                store_skills: Default::default(),
+                page_size: Some("16k"),
+            }),
+            ..Default::default()
+        });
+        assert_eq!(app.registry.page_size("box"), Some("16k"));
+    }
+
+    /// A stored or found engine key reaches no sandbox on sbx 0.55.0 (measured): the Engine
+    /// step and the Secrets screen say so; a short setup token is refused before sbx is asked.
+    #[test]
+    fn an_engine_key_is_flagged_and_a_short_token_is_refused() {
+        use crate::local::Engine;
+        let mut app = app_on(&[crate::testkit::acme()], Vec::new());
+        app.open_create();
+        wizard_for(&mut app, "pi-local", CreateStep::Connection);
+        let catalog = Arc::clone(&app.catalog);
+        let form = create_form(&mut app);
+        form.take_found(
+            &catalog,
+            vec![found(Engine::LlamaServer, 8095, Some("key-0001"))],
+        );
+        let Screen::Create(form) = &app.screen else {
+            panic!("the form")
+        };
+        let help = form.help(&app, WizardRow::Field(CreateRow::LitellmConn));
+        assert_eq!(help.warn.as_deref(), Some(crate::local::KEY_NOT_SENT));
+        let form = create_form(&mut app);
+        form.connection.new_conn.key = TextInput::new("key-0001");
+        form.connection.found_pick = None;
+        let Screen::Create(form) = &app.screen else {
+            panic!("the form")
+        };
+        let help = form.help(&app, WizardRow::Field(CreateRow::LitellmConn));
+        assert_eq!(
+            help.warn.as_deref(),
+            Some(crate::local::KEY_NOT_SENT),
+            "a typed key"
+        );
+        let mut keyless = app_on(&[crate::testkit::acme()], Vec::new());
+        keyless.open_create();
+        wizard_for(&mut keyless, "pi-local", CreateStep::Connection);
+        let form = create_form(&mut keyless);
+        form.take_found(&catalog, vec![found(Engine::LlamaServer, 8095, None)]);
+        let Screen::Create(form) = &keyless.screen else {
+            panic!("the form")
+        };
+        let help = form.help(&keyless, WizardRow::Field(CreateRow::LitellmConn));
+        assert_eq!(help.warn, None, "a keyless engine works");
+
+        let engine = crate::litellm::Connection::new("k2", "http://localhost:8095");
+        crate::litellm::save_in(&app.litellm_root, &engine).unwrap();
+        app.secrets = Some(sbx::Secrets {
+            custom: vec![sbx::CustomSecret {
+                scope: sbx::GLOBAL_SCOPE.into(),
+                targets: vec!["localhost".into()],
+                placeholder: crate::litellm::placeholder("k2"),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let note = app.secret_view(&SecretRow::Connection("k2".into())).note;
+        assert!(note.ends_with(crate::local::KEY_NOT_SENT_SHORT), "{note}");
+        let gateway = app.secret_view(&SecretRow::Connection("acme".into())).note;
+        assert!(!gateway.contains("HTTP"), "{gateway}");
+
+        app.screen = Screen::List;
+        app.submit_prompt(&Prompt {
+            ask: Ask::SetSecret(SecretTarget::Token("work".into())),
+            subject: String::new(),
+            input: TextInput::new("short"),
+            help: Vec::new(),
+        });
+        assert!(app.modal.is_none(), "no job for a token sbx would refuse");
+        assert_eq!(
+            app.status.as_ref().map(|(t, e, _)| (t.as_str(), *e)),
+            Some(("sbx takes a key of 8 characters or more", true))
         );
     }
 
@@ -15263,6 +15689,14 @@ mod tests {
             prompt.help
         );
         assert!(
+            prompt
+                .help
+                .iter()
+                .any(|l| l.contains("stops again soon after")),
+            "and that it stops again unless kept running: {:?}",
+            prompt.help
+        );
+        assert!(
             prompt.help.iter().any(|l| l.contains("tcp4")),
             "and what a bare spec binds since 0.42: {:?}",
             prompt.help
@@ -15299,27 +15733,30 @@ mod tests {
 
     #[test]
     fn the_prune_list_says_what_the_containers_hold() {
-        let container = |name: &str, size| sbx::DiskContainer {
+        let container = |name: &str, size: Option<u64>| sbx::DiskContainer {
             name: name.into(),
             size,
             state: "stopped".into(),
             ..Default::default()
         };
-        let summary = |kind: &str, reclaimable| sbx::DiskSummary {
+        let summary = |kind: &str, size: Option<u64>, reclaimable: Option<u64>| sbx::DiskSummary {
             kind: kind.into(),
+            size,
             reclaimable,
             ..Default::default()
         };
         let disk = sbx::DiskUsage {
             summaries: vec![
-                summary(sbx::DISK_IMAGES, 21_390_205_840),
-                summary(sbx::DISK_CONTAINERS, 4_896_145_408),
-                summary(sbx::DISK_VOLUMES, 243_466_240),
+                summary(sbx::DISK_IMAGES, None, Some(21_390_205_840)),
+                summary(sbx::DISK_CONTAINERS, None, Some(4_896_145_408)),
+                summary(sbx::DISK_VOLUMES, None, Some(243_466_240)),
+                summary(sbx::DISK_KIT_CACHE, Some(5_462_421_504), Some(0)),
             ],
             containers: vec![
-                container("old", 3_218_194_432),
-                container("swapped-swap-dc5b1b77", 900_000_000),
-                container("running", 9),
+                container("old", Some(3_218_194_432)),
+                container("swapped-swap-dc5b1b77", Some(900_000_000)),
+                container("running", Some(9)),
+                container("unmeasured", None),
             ],
             ..Default::default()
         };
@@ -15329,7 +15766,29 @@ mod tests {
                 "The containers of these sandboxes hold 4.1 GB.",
                 "sbx df estimates 21.4 GB in unused images, 4.9 GB in unused containers and \
                  243.5 MB in unused volumes on this computer. sbx prune alone frees less.",
+                "The kit registry cache holds 5.5 GB; sbx df estimates 0 B of it unused.",
             ]
+        );
+        assert_eq!(
+            prune_disk_lines(&disk, &["old", "unmeasured"])[0],
+            "The containers of these sandboxes hold at least 3.2 GB.",
+            "a container sbx could not measure is never 0 B"
+        );
+        assert!(
+            prune_disk_lines(&disk, &["unmeasured"])[0].starts_with("sbx df estimates"),
+            "no container size at all: no line"
+        );
+        let mut unknown = disk.clone();
+        unknown.summaries[1].reclaimable = None;
+        unknown.summaries[3].reclaimable = None;
+        assert_eq!(
+            prune_disk_lines(&unknown, &[]),
+            [
+                "sbx df estimates 21.4 GB in unused images and 243.5 MB in unused volumes on this \
+                 computer. sbx prune alone frees less.",
+                "The kit registry cache holds 5.5 GB.",
+            ],
+            "an estimate sbx could not make is left out"
         );
         let no_summaries = sbx::DiskUsage {
             containers: disk.containers.clone(),
@@ -16427,6 +16886,7 @@ mod tests {
             mcp: Vec::new(),
             skills: None,
             skills_default: sbx::SkillsMode::default(),
+            sensitive_mounts: false,
             approvals: None,
             policy_needs_init: None,
             fetchers: Vec::new(),
@@ -18311,6 +18771,7 @@ mod tests {
                 static_mcp: Vec::new(),
                 extra_folders: Vec::new(),
                 store_skills: own.clone(),
+                page_size: None,
             }),
             ..Default::default()
         });
@@ -19230,10 +19691,10 @@ mod tests {
         assert!(form.connection.connections.is_empty());
         form.take_found(
             &catalog,
-            vec![found(Engine::LlamaServer, 8095, Some("k-1"))],
+            vec![found(Engine::LlamaServer, 8095, Some("key-0001"))],
         );
         assert_eq!(form.chosen(CreateRow::LitellmConn), Some(0));
-        assert_eq!(form.connection.new_conn.key.value, "k-1");
+        assert_eq!(form.connection.new_conn.key.value, "key-0001");
         assert_eq!(form.step_problem(CreateStep::Connection, &catalog), None);
         let problem = |form: &mut CreateForm, name: &str, url: &str, key: &str, needs: bool| {
             let typed = &mut form.connection.new_conn;
@@ -19271,7 +19732,7 @@ mod tests {
     #[test]
     fn next_on_a_found_engine_stores_its_key_if_any_and_reads_its_list_on_the_host() {
         use crate::local::Engine;
-        for key in [Some("k-1"), None] {
+        for key in [Some("key-0001"), None] {
             let mut app = app_on(&[crate::testkit::acme()], Vec::new());
             app.open_create();
             wizard_for(&mut app, "pi-local", CreateStep::Connection);
@@ -20930,6 +21391,7 @@ mod action_tests {
                 SettingsRow::Setting(4),
                 SettingsRow::Setting(5),
                 SettingsRow::Setting(6),
+                SettingsRow::Setting(7),
                 SettingsRow::SkillsDefault,
                 SettingsRow::Close
             ]
@@ -21086,21 +21548,23 @@ mod action_tests {
         let Screen::Settings(form) = &mut app.screen else {
             panic!("T opens the settings")
         };
+        // No row's setting has a variable on sbx 0.55.0 (it stopped reading the clipboard's);
+        // one that gets one again is drawn as set there.
         let mut set = crate::testkit::bool_setting(sbx::CLIPBOARD_IMAGE_PASTE, true);
+        set.env_var = "DOCKER_SANDBOXES_EXAMPLE".into();
         set.source = "envvar".into();
         form.values[2] = Some(set);
         form.focus = 2;
         let (state, meaning) = form.view(2);
         assert_eq!(state, "on");
         assert!(
-            meaning.contains("set by DOCKER_SANDBOXES_CLIPBOARD_IMAGE_PASTE"),
+            meaning.contains("set by DOCKER_SANDBOXES_EXAMPLE"),
             "{meaning}"
         );
         app.on_key(KeyEvent::from(KeyCode::Enter));
         assert!(app.modal.is_none(), "a stored value would not apply");
-        assert!(said(&app).is_some_and(|(text, error)| {
-            error && text.contains("DOCKER_SANDBOXES_CLIPBOARD_IMAGE_PASTE")
-        }));
+        assert!(said(&app)
+            .is_some_and(|(text, error)| { error && text.contains("DOCKER_SANDBOXES_EXAMPLE") }));
     }
 
     #[test]
@@ -21116,6 +21580,7 @@ mod action_tests {
         let chrome = |value| crate::testkit::bool_setting(sbx::CLAUDE_CHROME, value);
         let remote = |value| crate::testkit::bool_setting(sbx::CLAUDE_REMOTE_CONTROL, value);
         let tls = |value| crate::testkit::bool_setting(sbx::TLS_POST_QUANTUM, value);
+        let origin = |value| crate::testkit::bool_setting(sbx::CLONE_ORIGIN_FROM_SOURCE, value);
         form.values = vec![
             Some(telemetry(true)),
             Some(copy(true)),
@@ -21124,6 +21589,7 @@ mod action_tests {
             Some(chrome(true)),
             Some(remote(true)),
             Some(tls(true)),
+            Some(origin(true)),
         ];
         assert_eq!(form.view(0), ("off", SETTINGS[0].meanings[0].to_string()));
         for (i, spec) in SETTINGS.iter().enumerate().skip(1) {
@@ -21141,10 +21607,11 @@ mod action_tests {
                 SettingTone::Plain,
                 SettingTone::Warn,
                 SettingTone::Warn,
-                SettingTone::Calm
+                SettingTone::Calm,
+                SettingTone::Plain
             ],
             "telemetry off and post-quantum TLS on are calm; an opened clipboard, browser or \
-             remote control a warning; FUSE neither"
+             remote control a warning; FUSE and the clone origin neither"
         );
         assert_eq!(SETTINGS[0].tone(None), SettingTone::Unknown);
         form.values = vec![
@@ -21155,6 +21622,7 @@ mod action_tests {
             Some(chrome(false)),
             Some(remote(false)),
             Some(tls(false)),
+            Some(origin(false)),
         ];
         assert_eq!(
             form.view(0).0,
@@ -21186,6 +21654,12 @@ mod action_tests {
         assert!(
             SETTINGS[6].note.contains("sbx daemon restart"),
             "what the TLS switch needs"
+        );
+        assert_eq!(SETTINGS[7].tone(Some(false)), SettingTone::Plain);
+        assert!(
+            SETTINGS[7].note.contains("git fetch origin")
+                && SETTINGS[7].note.contains("when a sandbox starts"),
+            "what the clone origin does and when"
         );
         let note = |key: &str| SETTINGS.iter().find(|s| s.key == key).unwrap().note;
         assert!(
@@ -22595,6 +23069,7 @@ mod history_tests {
             mcp: Vec::new(),
             skills: None,
             skills_default: sbx::SkillsMode::default(),
+            sensitive_mounts: false,
             approvals: None,
             policy_needs_init: None,
             fetchers: Vec::new(),
@@ -22622,6 +23097,7 @@ mod history_tests {
             mcp: Vec::new(),
             skills: None,
             skills_default: sbx::SkillsMode::default(),
+            sensitive_mounts: false,
             approvals: None,
             policy_needs_init: None,
             fetchers: Vec::new(),
@@ -22670,6 +23146,7 @@ mod refresh_tests {
             mcp: Vec::new(),
             skills: None,
             skills_default: sbx::SkillsMode::default(),
+            sensitive_mounts: false,
             approvals: None,
             policy_needs_init: None,
             fetchers: Vec::new(),

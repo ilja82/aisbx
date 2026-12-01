@@ -46,6 +46,9 @@ HEADLESS USE — the same kits and names as the dashboard, for scripts:
                                never your home folder, a folder holding it, or one with credentials)
         --cpus N, --memory SIZE    resource limits (default: 4 CPUs, 4g; `auto` for sbx's own:
                                every host CPU, half the host's memory)
+        --page-size SIZE       the guest's memory page size, 4k, 16k or 64k, at creation only
+                               (default: the host's where sbx has that kernel, else 4k; Apple
+                               silicon takes 4k or 16k)
         --template REF         refused: every backend is a v3 kit workload, and sbx
                                builds no sandbox from a saved template under one
         --tmpfs-volumes        keep the kits' volumes in RAM: nothing of the sandbox stays on
@@ -578,6 +581,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
             "mount",
             "cpus",
             "memory",
+            "page-size",
             "label",
             "template",
             "skill",
@@ -588,6 +592,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
     if !args.trailing.is_empty() {
         return Err(Fail::usage("up takes no agent arguments"));
     }
+    let page_size = page_size_arg(args.one("page-size")?)?;
     check_mcp_flags(&args)?;
     let skill_specs = args.all("skill");
     if let Some(line) = up_skill_note(&skill_specs) {
@@ -673,6 +678,9 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
                 conn.name,
                 litellm::place(&conn.url)
             );
+            if conn.is_local() && engine_key_stored(&conn) {
+                eprintln!("aisbx: warning: {}", crate::local::KEY_NOT_SENT);
+            }
             Some((conn, agent))
         }
         _ => None,
@@ -966,6 +974,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
         static_mcp: &static_mcp,
         cpus,
         memory: memory.as_deref(),
+        page_size,
         template: template.as_deref(),
     });
     eprintln!("aisbx: {}", argv.join(" "));
@@ -993,6 +1002,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
     registry.set_clone(&name, args.has("clone"));
     registry.set_skills(&name, skills);
     registry.set_static_mcp(&name, static_mcp);
+    registry.set_page_size(&name, page_size);
     if let Some(token) = &token {
         registry.set_last_token(token);
     }
@@ -1229,6 +1239,24 @@ fn mount_arg(raw: &str, home: Option<&Path>) -> Result<String, Fail> {
     } else {
         text.to_string()
     })
+}
+
+/// `--page-size`: one of [`sbx::PAGE_SIZES`], on any host; sbx says why it refuses one the host
+/// cannot boot.
+fn page_size_arg(size: Option<String>) -> Result<Option<&'static str>, Fail> {
+    let Some(size) = size else {
+        return Ok(None);
+    };
+    sbx::PAGE_SIZES
+        .into_iter()
+        .find(|s| *s == size)
+        .map(Some)
+        .ok_or_else(|| {
+            Fail::usage(format!(
+                "--page-size {size:?}: one of {}",
+                sbx::PAGE_SIZES.join(", ")
+            ))
+        })
 }
 
 /// `--cpus` / `--memory`: absent is aisbx's default, `auto` is sbx's own, which
@@ -2269,7 +2297,8 @@ fn forget_store_switches(state_dir: &Path, name: &str) -> anyhow::Result<Switche
     })
 }
 
-/// `aisbx prune-images [--dry-run]`: [`sbx::DiskUsage::unused_kit_images`], removed.
+/// `aisbx prune-images [--dry-run]`: [`sbx::DiskUsage::unused_kit_images`], removed, then the
+/// unused base images [`sbx::template_prune_argv`] selects.
 fn prune_images(raw: &[String]) -> Outcome {
     let args = Args::parse(raw, &["dry-run"], &[])?;
     if let Some(extra) = args.positional.first().or(args.trailing.first()) {
@@ -2283,24 +2312,41 @@ fn prune_images(raw: &[String]) -> Outcome {
         .map(|s| s.name)
         .collect();
     let mut remove = |argv: &[String]| step(argv, false).is_ok_and(|s| s.success());
+    let mut base = |argv: &[String]| captured(argv);
     prune_images_in(
         &disk,
         &names,
         state::now_epoch(),
         args.has("dry-run"),
         &mut remove,
+        &mut base,
         &mut std::io::stdout(),
     )
 }
 
-/// [`prune_images`] on what sbx reported. It removes nothing when `sbx df` lists no container for
-/// one of `sandboxes`: the images that sandbox runs would look unused.
+/// Run an sbx step whose stdout is an answer to read, its stderr on ours. `None` when it could
+/// not run or did not exit 0.
+fn captured(argv: &[String]) -> Option<Vec<u8>> {
+    let out = sbx_command(argv, false)
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+/// [`prune_images`] on what sbx reported: one stdout line per image, `<size>\t<name>`, the size
+/// `unknown` where sbx could not measure it. It removes nothing when `sbx df` lists no container
+/// for one of `sandboxes`: the images that sandbox runs would look unused. `base` runs
+/// [`sbx::template_prune_argv`] and hands back its stdout; when it cannot (sbx refuses while it
+/// builds an image), a warning says so and the base images wait for the next run.
 pub(crate) fn prune_images_in(
     disk: &sbx::DiskUsage,
     sandboxes: &[String],
     now: u64,
     dry_run: bool,
     remove: &mut dyn FnMut(&[String]) -> bool,
+    base: &mut dyn FnMut(&[String]) -> Option<Vec<u8>>,
     out: &mut dyn Write,
 ) -> Outcome {
     if let Some(name) = sandboxes.iter().find(|n| disk.container_of(n).is_none()) {
@@ -2308,21 +2354,60 @@ pub(crate) fn prune_images_in(
             "sbx df lists no container for {name}: no image removed"
         )));
     }
-    let (mut freed, mut failed) = (0, 0);
+    let (mut freed, mut unknown, mut failed) = (0, 0, 0);
+    let mut report = |out: &mut dyn Write, size: Option<u64>, name: &str| {
+        match size {
+            Some(bytes) => freed += bytes,
+            None => unknown += 1,
+        }
+        let shown = size.map_or_else(|| "unknown".to_string(), crate::stats::disk_size);
+        let _ = writeln!(out, "{shown}\t{name}");
+    };
     for image in disk.unused_kit_images(now) {
         if !dry_run && !remove(&sbx::template_rm_argv(&image.id)) {
             failed += 1;
             continue;
         }
-        freed += image.unique_size;
         let tag = image
             .names
             .first()
             .map_or(image.id.as_str(), |n| n.as_str());
-        let _ = writeln!(out, "{}\t{tag}", crate::stats::disk_size(image.unique_size));
+        report(out, image.unique_size, tag);
+    }
+    let answer = base(&sbx::template_prune_argv(dry_run))
+        .and_then(|stdout| sbx::parse_template_prune(&stdout).ok());
+    if answer.is_none() {
+        eprintln!(
+            "aisbx: warning: sbx template prune did not run: the unused base images stay until \
+             the next prune-images"
+        );
+    }
+    if let Some(answer) = answer {
+        let images = if dry_run {
+            answer.candidates()
+        } else {
+            answer.removed()
+        };
+        for image in images {
+            let size = (disk.images.iter())
+                .find(|i| !image.id.is_empty() && i.id == image.id)
+                .and_then(|i| i.unique_size);
+            report(out, size, &image.name);
+        }
+        let skipped = answer.skipped().len();
+        if skipped > 0 {
+            eprintln!("aisbx: sbx kept {skipped} image(s) that changed or came into use meanwhile");
+        }
     }
     let verb = if dry_run { "would free" } else { "freed" };
-    eprintln!("aisbx: {verb} {}", crate::stats::disk_size(freed));
+    let unmeasured = match unknown {
+        0 => String::new(),
+        n => format!(", and {n} image(s) sbx could not measure"),
+    };
+    eprintln!(
+        "aisbx: {verb} {}{unmeasured}",
+        crate::stats::disk_size(freed)
+    );
     match failed {
         0 => Ok(0),
         n => Err(Fail::failed(format!("{n} image(s) not removed"))),
@@ -2781,6 +2866,9 @@ fn local_discover(raw: &[String]) -> Outcome {
     let found = crate::local::discover();
     let all = litellm::load_all();
     print!("{}", discover_output(&found, &all, args.has("json")));
+    if found.iter().any(|f| f.key_source.is_some() || f.needs_key) {
+        eprintln!("aisbx: warning: {}", crate::local::KEY_NOT_SENT);
+    }
     if found.is_empty() && !args.has("json") {
         eprintln!(
             "aisbx: no engine answers on this computer — start one, or name its port: aisbx \
@@ -2858,6 +2946,12 @@ fn local_ls(raw: &[String]) -> Outcome {
         "{}",
         local_ls_output(&all, secrets.as_ref(), args.has("json"))
     );
+    if all
+        .iter()
+        .any(|c| key_stored(secrets.as_ref(), c) == Some(true))
+    {
+        eprintln!("aisbx: warning: {}", crate::local::KEY_NOT_SENT);
+    }
     if all.is_empty() && !args.has("json") {
         eprintln!("aisbx: no local engine — add one: aisbx local add");
     }
@@ -2905,6 +2999,14 @@ fn local_ls_output(
         ));
     }
     out
+}
+
+/// Whether sbx holds a key for this local engine. A failed read is no key: the warning it gates
+/// only explains.
+fn engine_key_stored(conn: &litellm::Connection) -> bool {
+    sbx::secrets()
+        .ok()
+        .is_some_and(|s| key_stored(Some(&s), conn) == Some(true))
 }
 
 /// Store a connection's key with sbx, on stdin: the half that must succeed before
@@ -2978,6 +3080,7 @@ fn local_add(raw: &[String]) -> Outcome {
             eprintln!("aisbx: the key comes from {source}");
         }
         store_key(&conn, key)?;
+        eprintln!("aisbx: warning: {}", crate::local::KEY_NOT_SENT);
     }
     litellm::save(&conn).map_err(|e| Fail::failed(format!("{e:#}")))?;
     eprintln!(
@@ -6015,6 +6118,20 @@ mod tests {
     }
 
     #[test]
+    fn a_page_size_is_one_sbx_knows_and_the_help_names_it() {
+        assert_eq!(page_size_arg(None).unwrap(), None);
+        for size in sbx::PAGE_SIZES {
+            assert_eq!(page_size_arg(Some(size.into())).unwrap(), Some(size));
+        }
+        for bad in ["8k", "4K", "4096", ""] {
+            let fail = page_size_arg(Some(bad.into())).unwrap_err();
+            assert_eq!(fail.code, EXIT_USAGE, "{bad:?}");
+            assert!(fail.message.contains("4k, 16k, 64k"), "{}", fail.message);
+        }
+        assert!(HELP.contains("--page-size SIZE"), "{HELP}");
+    }
+
+    #[test]
     fn limits_default_to_aisbx_and_auto_is_sbx_own() {
         let argv = |cpus: Option<&str>, memory: Option<&str>| {
             let (cpus, memory) =
@@ -6033,6 +6150,7 @@ mod tests {
                 static_mcp: &[],
                 cpus,
                 memory: memory.as_deref(),
+                page_size: None,
                 template: None,
             })
             .join(" ")
@@ -6885,7 +7003,9 @@ mod tests {
      "unique_size": 2500000000,
      "names": ["docker.io/library/sandbox-kit-assembled:1107f060e5a014e8"]},
     {"containers": 0, "id": "sha256:two", "created_at": "2026-10-01T00:00:00Z",
-     "unique_size": 1000, "names": ["docker.io/library/sbx-kit-src:sfprobe-0123456789ab"]}
+     "unique_size": 1000, "names": ["docker.io/library/sbx-kit-src:sfprobe-0123456789ab"]},
+    {"containers": 0, "id": "sha256:base", "created_at": "2026-10-01T00:00:00Z",
+     "unique_size": 214000000, "names": ["docker.io/sbx/shell@sha256:aa"]}
   ]
 }"#,
         )
@@ -6894,9 +7014,19 @@ mod tests {
 
     const KIT_NOW: u64 = 1_794_700_000;
 
+    /// `sbx template prune --json` as 0.55.0 answers it, with these removed and candidates.
+    fn base_answer(removed: &str, candidates: &str) -> Vec<u8> {
+        format!(r#"{{"candidates": [{candidates}], "removed": [{removed}], "skipped": []}}"#)
+            .into_bytes()
+    }
+
+    const BASE_IMAGES: &str = r#"{"id": "sha256:base", "name": "docker.io/sbx/shell@sha256:aa"},
+        {"id": "sha256:gone", "name": "docker.io/sbx/claude@sha256:bb"}"#;
+
     #[test]
-    fn prune_images_removes_each_unused_kit_image_by_id_and_prints_it() {
+    fn prune_images_removes_each_unused_kit_image_by_id_then_the_base_images_and_prints_them() {
         let mut ran: Vec<Vec<String>> = Vec::new();
+        let mut asked: Vec<Vec<String>> = Vec::new();
         let mut out = Vec::new();
         let code = prune_images_in(
             &kit_disk(),
@@ -6906,6 +7036,10 @@ mod tests {
             &mut |argv| {
                 ran.push(argv.to_vec());
                 true
+            },
+            &mut |argv| {
+                asked.push(argv.to_vec());
+                Some(base_answer(BASE_IMAGES, ""))
             },
             &mut out,
         );
@@ -6917,15 +7051,20 @@ mod tests {
                 sbx::template_rm_argv("sha256:two")
             ]
         );
+        assert_eq!(asked, [sbx::template_prune_argv(false)]);
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "2.5 GB\tdocker.io/library/sandbox-kit-assembled:1107f060e5a014e8\n\
-             1.0 kB\tdocker.io/library/sbx-kit-src:sfprobe-0123456789ab\n"
+             1.0 kB\tdocker.io/library/sbx-kit-src:sfprobe-0123456789ab\n\
+             214.0 MB\tdocker.io/sbx/shell@sha256:aa\n\
+             unknown\tdocker.io/sbx/claude@sha256:bb\n",
+            "a base image sbx df does not list has no size"
         );
     }
 
     #[test]
-    fn prune_images_dry_run_removes_nothing() {
+    fn prune_images_dry_run_removes_nothing_and_previews_the_base_images() {
+        let mut asked: Vec<Vec<String>> = Vec::new();
         let mut out = Vec::new();
         let code = prune_images_in(
             &kit_disk(),
@@ -6933,10 +7072,18 @@ mod tests {
             KIT_NOW,
             true,
             &mut |argv| panic!("ran {argv:?}"),
+            &mut |argv| {
+                asked.push(argv.to_vec());
+                Some(base_answer("", BASE_IMAGES))
+            },
             &mut out,
         );
         assert_eq!(code.unwrap(), 0);
-        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 2);
+        assert_eq!(asked, [sbx::template_prune_argv(true)]);
+        assert!(asked[0].contains(&"--dry-run".to_string()));
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out.lines().count(), 4, "{out}");
+        assert!(out.contains("\tdocker.io/sbx/shell@sha256:aa\n"), "{out}");
     }
 
     #[test]
@@ -6946,6 +7093,7 @@ mod tests {
             &["keep".into(), "lost".into()],
             KIT_NOW,
             false,
+            &mut |argv| panic!("ran {argv:?}"),
             &mut |argv| panic!("ran {argv:?}"),
             &mut Vec::new(),
         )
@@ -6963,6 +7111,7 @@ mod tests {
             KIT_NOW,
             false,
             &mut |argv| argv.last().is_some_and(|id| id == "sha256:two"),
+            &mut |_| Some(base_answer("", "")),
             &mut out,
         )
         .unwrap_err();
@@ -6970,6 +7119,48 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "1.0 kB\tdocker.io/library/sbx-kit-src:sfprobe-0123456789ab\n"
+        );
+    }
+
+    #[test]
+    fn prune_images_keeps_its_exit_when_sbx_template_prune_cannot_run() {
+        // sbx 0.55.0 refuses `template prune` while it builds an image ("images are in use by
+        // another operation; retry after it finishes", measured): the kit images still go.
+        for answer in [None, Some(b"not json".to_vec())] {
+            let mut out = Vec::new();
+            let code = prune_images_in(
+                &kit_disk(),
+                &["keep".into()],
+                KIT_NOW,
+                false,
+                &mut |_| true,
+                &mut |_| answer.clone(),
+                &mut out,
+            );
+            assert_eq!(code.unwrap(), 0, "{answer:?}");
+            assert_eq!(String::from_utf8(out).unwrap().lines().count(), 2);
+        }
+    }
+
+    #[test]
+    fn prune_images_prints_a_size_sbx_could_not_measure_as_unknown() {
+        let mut disk = kit_disk();
+        disk.images[1].unique_size = None;
+        let mut out = Vec::new();
+        prune_images_in(
+            &disk,
+            &["keep".into()],
+            KIT_NOW,
+            true,
+            &mut |_| true,
+            &mut |_| Some(base_answer("", "")),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "unknown\tdocker.io/library/sandbox-kit-assembled:1107f060e5a014e8\n\
+             1.0 kB\tdocker.io/library/sbx-kit-src:sfprobe-0123456789ab\n"
         );
     }
 
@@ -7291,6 +7482,7 @@ mod tests {
             static_mcp: &static_mcp,
             cpus: None,
             memory: None,
+            page_size: None,
             template: None,
         })
     }
