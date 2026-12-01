@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aisbx_core::step::Emitter;
-use aisbx_core::step_relay::{relay, Adapter, Config, LocalAdapter, Outcome};
+use aisbx_core::step_relay::{
+    relay, Adapter, Config, LocalAdapter, Outcome, ADAPTER_STDERR_LIMIT, RAW_LOG_LIMIT, WARN_LINES,
+};
 use serde_json::{json, Value};
 
 const FAKE: &str = env!("CARGO_BIN_EXE_aisbx-fake-acp");
@@ -72,6 +74,8 @@ impl Caller {
 
 /// Every event line, and each one to the caller as it is written.
 struct Sink {
+    /// How long the first write waits: a caller that is slow once.
+    stall: Option<Duration>,
     partial: Vec<u8>,
     all: Arc<Mutex<Vec<Value>>>,
     text: Arc<Mutex<String>>,
@@ -80,6 +84,9 @@ struct Sink {
 
 impl Write for Sink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Some(stall) = self.stall.take() {
+            std::thread::sleep(stall);
+        }
         self.partial.extend_from_slice(buf);
         while let Some(i) = self.partial.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = self.partial.drain(..=i).collect();
@@ -125,6 +132,8 @@ struct Session {
     log: Vec<Value>,
     /// What the adapter read on its stdin, line by line.
     record: Vec<String>,
+    /// `acp-stderr.txt`.
+    stderr_text: String,
     elapsed: Duration,
 }
 
@@ -173,6 +182,8 @@ struct Setup {
     grace: Duration,
     /// A caller that never reads stdout.
     stuck: bool,
+    /// A caller that takes nothing from stdout for this long, once.
+    stall: Option<Duration>,
     /// A stop that waits for the adapter to end by itself, as one in a sandbox does after its
     /// TERM; it kills only after [`POLITE`].
     polite: bool,
@@ -208,6 +219,7 @@ impl Setup {
             stop_in: Duration::from_secs(60),
             grace: Duration::from_secs(5),
             stuck: false,
+            stall: None,
             polite: false,
         }
     }
@@ -224,6 +236,7 @@ fn session(setup: Setup, script: impl FnOnce(&mut Caller) + Send + 'static) -> S
     let mut emit = match setup.stuck {
         true => Emitter::new(Box::new(Stuck)),
         false => Emitter::new(Box::new(Sink {
+            stall: setup.stall,
             partial: Vec::new(),
             all: Arc::clone(&all),
             text: Arc::clone(&text),
@@ -270,7 +283,10 @@ fn session(setup: Setup, script: impl FnOnce(&mut Caller) + Send + 'static) -> S
         &config,
     );
     let elapsed = start.elapsed();
-    let finished = emit.finish_within(Duration::from_millis(200));
+    let finished = emit.finish_within(match setup.stall {
+        Some(stall) => stall + Duration::from_secs(5),
+        None => Duration::from_millis(200),
+    });
     assert_eq!(
         finished, !setup.stuck,
         "only a stuck caller leaves events unwritten"
@@ -285,6 +301,7 @@ fn session(setup: Setup, script: impl FnOnce(&mut Caller) + Send + 'static) -> S
     let events: Vec<Value> = all.lock().unwrap().clone();
     let stdout_text = text.lock().unwrap().clone();
     let log_text = read("acp.ndjson");
+    let stderr_text = read("acp-stderr.txt");
     let _ = std::fs::remove_dir_all(&dir);
     let stdin_text = sent.lock().unwrap().clone();
     Session {
@@ -295,6 +312,7 @@ fn session(setup: Setup, script: impl FnOnce(&mut Caller) + Send + 'static) -> S
         log_text,
         log,
         record,
+        stderr_text,
         elapsed,
     }
 }
@@ -815,4 +833,76 @@ fn a_grace_of_0_still_lets_the_adapter_end_after_the_caller_closed() {
         (o.exit, o.closed_by, o.forced, o.error.clone()),
         (Some(0), Some("caller"), false, None)
     );
+}
+
+/// Junk from the adapter gives [`WARN_LINES`] warnings and one count, so that a caller that does
+/// not read stderr cannot block the loop on it, and `acp.ndjson` keeps [`RAW_LOG_LIMIT`] of it.
+#[test]
+fn junk_from_the_adapter_gives_a_few_warnings_and_a_count() {
+    let s = session(Setup::new("junk"), |c| {
+        c.send(INITIALIZE);
+        c.reply(0);
+        c.close();
+    });
+    let each = s.warnings("adapter: a line was not forwarded");
+    assert_eq!(each.len() as u64, WARN_LINES, "{each:?}");
+    let more = s.warnings("adapter: 5990 more lines were not forwarded");
+    assert_eq!(more.len(), 1, "{:?}", s.warnings(""));
+    let cut = s.warnings("adapter: acp.ndjson keeps 4 MiB");
+    assert_eq!(cut.len(), 1, "{:?}", s.warnings(""));
+    let raw = s.log.iter().filter(|m| m.get("raw").is_some()).count();
+    assert!(raw > 0 && raw < 6000, "{raw}");
+    assert!(
+        s.log_text.len() <= RAW_LOG_LIMIT + 4096,
+        "{}",
+        s.log_text.len()
+    );
+    assert_eq!(s.replies().len(), 1, "the session still works");
+    assert_eq!(s.outcome.closed_by, Some("caller"));
+}
+
+/// `acp-stderr.txt` keeps [`ADAPTER_STDERR_LIMIT`] and says how much it left out.
+#[test]
+fn the_adapters_stderr_is_cut_at_its_limit() {
+    let s = session(Setup::new("noisy"), |c| {
+        c.send(INITIALIZE);
+        c.reply(0);
+        c.close();
+    });
+    let limit = ADAPTER_STDERR_LIMIT as usize;
+    assert!(
+        s.stderr_text.len() > limit && s.stderr_text.len() < limit + 200,
+        "{}",
+        s.stderr_text.len()
+    );
+    assert!(
+        s.stderr_text
+            .ends_with("of the adapter's stderr; 2097152 more bytes are not in it]\n"),
+        "{}",
+        &s.stderr_text[limit..]
+    );
+    assert_eq!(s.replies().len(), 1, "the session still works");
+}
+
+/// Lines the adapter sent before it ended, which stdout did not take in time, are counted in a
+/// `warn`, never lost without a word.
+#[test]
+fn lines_left_when_the_adapter_ended_are_counted() {
+    let mut setup = Setup::new("parting");
+    setup.stall = Some(Duration::from_secs(5));
+    let s = session(setup, |_| {});
+    let forwarded = s.replies().len() as u64;
+    let left: u64 = s
+        .warnings("adapter: ")
+        .iter()
+        .filter_map(|w| {
+            w.strip_suffix(
+                " lines were not forwarded: stdout took no more before the session ended",
+            )
+        })
+        .map(|n| n.trim_start_matches("adapter: ").parse::<u64>().unwrap())
+        .sum();
+    assert_eq!(forwarded + left, 11, "{:?}", s.warnings(""));
+    assert!(left > 0, "the caller's stall left lines over");
+    assert_eq!(s.outcome.closed_by, Some("adapter"));
 }

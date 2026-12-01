@@ -49,7 +49,8 @@ imported skill does not update, and an edit on the host reaches the sandboxes on
 | Deprecated in | 0.55.0.0 |
 
 A spec with `protocol` 1 or 2 still runs; the step ignores the value, runs by the current rules and prints one warning
-on stderr. `report.json` repeats the value as `protocol`, as before. Any other value exits 2. `aisbx step --protocol`
+on stderr. One old rule stays: a protocol 1 step refused because as many steps as may run at once run already exits
+`3`, not `5`. `report.json` repeats the value as `protocol`, as before. Any other value exits 2. `aisbx step --protocol`
 prints `2` on stdout, with one warning on stderr. `aisbx doctor --json` keeps `step_protocol: 2`.
 
 ### `mcp-default`

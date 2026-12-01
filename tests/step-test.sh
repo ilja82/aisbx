@@ -10,7 +10,7 @@
 #   4. pre-warm (work.before does not run), then the continued step, whose work.before fails (the
 #      checks and work.after do not run);
 #   5. the spec errors (exit 2, nothing created): the removed fields, the ACP kit rules, the grace
-#      window, and `step --protocol`;
+#      window, a `protocol` other than 1 or 2; and the deprecated `step --protocol` (prints 2);
 #   6. kits_prebuilt. `aisbx kit build` builds a probe kit in a user kit folder, the step creates
 #      without building; a changed kit file makes the next step fail in create at once (exit 125,
 #      error_kind kit_image), and `kit build` fixes it;
@@ -20,7 +20,8 @@
 #      list of it; a spec error; a pre-warm that runs the open proof;
 #   9. three open steps and one closed step at once (kits_prebuilt, so nothing builds while they
 #      run): own rules, own logs, one shared proof written at the same moment;
-#  10. the concurrency limit: exit 5 before create, also under --prewarm;
+#  10. the concurrency limit: exit 5 before create, also under --prewarm; exit 3 for a spec with
+#      the deprecated protocol 1;
 #  11. Ctrl-C to the caller's whole process group while the agent's tool runs: aisbx opens the
 #      grace window, the caller's session/cancel reaches the adapter, the caller ends the session,
 #      exit 130, and the agent is gone before work.after runs;
@@ -483,15 +484,17 @@ cat > "$work/5/spec.json" <<EOF
 {"name": "$name", "backend": "claude-anthropic", "kits": ["claude-acp"], "workspace": "$work/5/ws",
  "allow_hosts": ["api.anthropic.com"], "work": {"agent": {}}, "timeout_seconds": 120}
 EOF
-"$bin" step --protocol > /dev/null 2>&1
-check "5: step --protocol is no command (exit 2)" [ $? -eq 2 ]
+"$bin" step --protocol > "$work/5/protocol.out" 2> "$work/5/protocol.err"
+code=$?
+check "5: the deprecated step --protocol prints 2, exit 0, one warning naming the row" \
+  sh -c "[ $code -eq 0 ] && [ \"\$(cat '$work/5/protocol.out')\" = 2 ] && [ \$(wc -l < '$work/5/protocol.err') -eq 1 ] && grep -q 'deprecations.md#step-protocol' '$work/5/protocol.err'"
 refused() {   # refused <label> <sed expression>: the spec with that change is exit 2, naming <grep>
   sed "$2" "$work/5/spec.json" > "$work/5/$1.json"
   "$bin" step --spec "$work/5/$1.json" --dir "$work/5/refused" > "$work/5/$1.out" 2> "$work/5/$1.err"
   code=$?
   check "5: $1 is exit 2 and named ($3)" sh -c "[ $code -eq 2 ] && grep -q -- '$3' '$work/5/$1.err' && [ ! -s '$work/5/$1.out' ]"
 }
-refused protocol 's/"name"/"protocol": 3, "name"/' 'unknown field `protocol`'
+refused protocol 's/"name"/"protocol": 3, "name"/' 'protocol 3 is not one'
 for field in prompt_file:'"p.md"' model:'"haiku"' effort:'"high"' max_turns:3 args:'["--tools"]' usage_stop:'{"five_hour": 0.9}'; do
   refused "${field%%:*}" "s/\"agent\": {}/\"agent\": {\"${field%%:*}\": ${field#*:}}/" "unknown field \`${field%%:*}\`"
 done
@@ -850,6 +853,9 @@ check "10: the report says refuse, error_kind concurrency, and nothing was creat
 check "10: no create" sh -c "! grep -q '\"phase\":\"create\"' '$work/10/events.ndjson'"
 AISBX_STEP_MAX_CONCURRENT=1 "$bin" step --prewarm --spec "$work/10/spec.json" --dir "$work/10/warm" > /dev/null 2>&1
 check "10: --prewarm is refused the same way" [ $? -eq 5 ]
+sed 's/"name"/"protocol": 1, "name"/' "$work/10/spec.json" > "$work/10/spec1.json"
+AISBX_STEP_MAX_CONCURRENT=1 "$bin" step --spec "$work/10/spec1.json" --dir "$work/10/run1" > /dev/null 2> "$work/10/stderr1.txt"
+check "10: a spec with the deprecated protocol 1 keeps exit 3" [ $? -eq 3 ]
 AISBX_STEP_MAX_CONCURRENT=1 "$bin" doctor --json > "$work/10/doctor.json"
 check "10: doctor names the limit and the running step" \
   json_ok "$work/10/doctor.json" "d['step_concurrency']['max'] == 1 and d['step_concurrency']['running'] >= 1 and d['step_concurrency']['exit'] == 5"

@@ -1078,7 +1078,7 @@ impl Emitter {
     }
 
     pub fn warn(&mut self, phase: &str, message: &str) {
-        eprintln!("aisbx: warning: {message}");
+        let _ = writeln!(std::io::stderr(), "aisbx: warning: {message}");
         self.emit("warn", phase, serde_json::json!({"message": message}));
     }
 
@@ -1209,7 +1209,11 @@ fn ms(since: Instant) -> u64 {
 fn write_json(path: &Path, doc: &serde_json::Value) {
     let text = serde_json::to_string_pretty(doc).unwrap_or_default();
     if let Err(e) = fs::write(path, text + "\n") {
-        eprintln!("aisbx: could not write {}: {e}", path.display());
+        let _ = writeln!(
+            std::io::stderr(),
+            "aisbx: could not write {}: {e}",
+            path.display()
+        );
     }
 }
 
@@ -1751,7 +1755,8 @@ impl Step {
                     "the most steps that may run at once run already ({max}, {MAX_CONCURRENT_VAR}); start this one again once one has ended"
                 );
                 self.emit.phase("refuse", "fail", ms(at), &message);
-                return Err(Stop::new("refuse", EXIT_BUSY, message).kind("concurrency"));
+                let code = crate::compat::step_protocol_busy_exit(self.spec.protocol);
+                return Err(Stop::new("refuse", code, message).kind("concurrency"));
             }
             Err(e) => {
                 let message = format!("the step slots cannot be used: {e}");

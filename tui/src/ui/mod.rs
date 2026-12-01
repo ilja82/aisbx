@@ -1860,8 +1860,6 @@ mod tests {
         assert!(picked(&app).is_empty(), "nothing ticked: the dynamic mode");
     }
 
-    /// Put the create wizard on the step that owns `want`, with its cursor on it, found by identity,
-    /// not by a count. Returns where the row sits among the step's rows, as its click target carries.
     /// Where the host boots more than one page size, *more options* holds a page size row: the
     /// value between arrows, ←→ step it, and the footer says so.
     #[test]
@@ -1890,6 +1888,8 @@ mod tests {
         assert!(screen.contains("‹ 4k ›"), "{screen}");
     }
 
+    /// Put the create wizard on the step that owns `want`, with its cursor on it, found by identity,
+    /// not by a count. Returns where the row sits among the step's rows, as its click target carries.
     fn focus_row(app: &mut App, want: CreateRow) -> usize {
         let catalog = std::sync::Arc::clone(&app.catalog);
         let Screen::Create(form) = &mut app.screen else {

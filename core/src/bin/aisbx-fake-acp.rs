@@ -17,6 +17,9 @@
 //! - `burst`: writes 12 MiB of notifications without reading stdin, then exits 0.
 //! - `gone:N`: exits N at once, without reading or writing.
 //! - `stubborn`: as `echo`, but stays after the end of stdin.
+//! - `junk`: first 6000 lines of 1000 bytes that are not JSON, then as `echo`.
+//! - `noisy`: first 6 MiB on stderr, then as `echo`.
+//! - `parting`: one 5 MiB notification and ten small ones, then exits 0 without reading stdin.
 
 use std::io::{BufRead, Write};
 use std::time::Duration;
@@ -58,6 +61,37 @@ fn main() {
             return;
         }
         "gone" => std::process::exit(code),
+        "junk" => {
+            let line = "j".repeat(999);
+            for _ in 0..6000 {
+                writeln!(out, "{line}").unwrap();
+            }
+            out.flush().unwrap();
+        }
+        "noisy" => {
+            let line = "e".repeat(1023);
+            let mut err = std::io::stderr().lock();
+            for _ in 0..6 * 1024 {
+                writeln!(err, "{line}").unwrap();
+            }
+        }
+        "parting" => {
+            let pad = "p".repeat(5 << 20);
+            writeln!(
+                out,
+                r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"n":0,"pad":"{pad}"}}}}"#
+            )
+            .unwrap();
+            for n in 1..=10 {
+                writeln!(
+                    out,
+                    r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"n":{n}}}}}"#
+                )
+                .unwrap();
+            }
+            out.flush().unwrap();
+            return;
+        }
         "burst" => {
             let pad = "p".repeat(1000);
             for n in 0..12 * 1024 {
