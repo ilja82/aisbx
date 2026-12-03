@@ -164,13 +164,21 @@ HEADLESS USE — the same kits and names as the dashboard, for scripts:
                                              the store's Git skills, which the dashboard runs
     aisbx skills update [--track REPO]       bring the skills of each repository added on K
                                              in step: new in, changed replaced, deleted out;
-                                             one line per repository that changed or failed;
-                                             --track keeps REPO in step from now on
+                                             one line per repository that changed, failed
+                                             or is paused; --track keeps REPO in step from
+                                             now on
+    aisbx skills repo ls [--json]            the repositories the update keeps in step: the
+                                             source, updating or paused, its skills
+    aisbx skills repo pause|resume REPO      skip REPO in every update, or take it in again
+    aisbx skills repo rm REPO                remove REPO's skills from the store (sbx skills
+                                             rm) and stop keeping it in step; prints each
+                                             skill removed
         Every skill is off until you switch it on. aisbx run and the dashboard link the
         skills switched on for a sandbox before its agent starts; a sandbox that mounts the
         store read-write gets every skill. A name the store does not hold yet is kept, with
         a note. The switches are store-skills.json in aisbx's state folder. Exit codes: 2 a
-        refused name, 125 no such sandbox or sbx failed, 1 that file cannot be read or written.
+        refused name or a repository not kept in step, 125 no such sandbox or sbx failed, 1
+        that file cannot be read or written.
 
     Deprecated (docs/deprecations.md#skill-repos): aisbx skill-repo, aisbx skill and
     up --skill. They keep working and warn once on stderr. Put the skills into the
@@ -3478,13 +3486,13 @@ fn connection_flag(
 
 // --- skills --------------------------------------------------------------------------------------
 
-/// `aisbx skills ls | on | off | default | auto-update`: which skills of sbx's shared store each
+/// `aisbx skills ls | on | off | default | update | auto-update | repo`: which skills of sbx's shared store each
 /// sandbox gets ([`store_skills`]). `ls`, and `on` / `off` for one sandbox, read sbx; the rest only
 /// read and write `store-skills.json`.
 fn skills_cmd(raw: &[String]) -> Outcome {
     let Some((sub, rest)) = raw.split_first() else {
         return Err(Fail::usage(
-            "skills needs ls, on, off, default, update or auto-update",
+            "skills needs ls, on, off, default, update, auto-update or repo",
         ));
     };
     let state_dir = state::state_dir();
@@ -3510,9 +3518,16 @@ fn skills_cmd(raw: &[String]) -> Outcome {
             &mut |argv| run_sbx_quiet(argv),
         )?,
         "auto-update" => skills_auto_update_in(&state_dir, rest)?,
+        "repo" => skills_repo_in(
+            &state_dir,
+            rest,
+            &mut || sbx::skills_ls().ok().map(|store| store.skills),
+            &mut |argv| run_sbx_quiet(argv),
+        )?,
         other => {
             return Err(Fail::usage(format!(
-                "unknown skills command: {other} (ls, on, off, default, update or auto-update)"
+                "unknown skills command: {other} (ls, on, off, default, update, auto-update or \
+                 repo)"
             )))
         }
     };
@@ -3874,11 +3889,18 @@ fn skills_update_in(
         );
         return Ok(out);
     }
-    let held = store().ok_or_else(|| Fail::sandbox("sbx skills ls failed"))?;
     let mut lines: Vec<String> = Vec::new();
     let mut done: Vec<(String, store_skills::RepoPlan)> = Vec::new();
     let mut failed = false;
+    let held = match switches.repos.values().all(|t| t.paused) {
+        true => Vec::new(),
+        false => store().ok_or_else(|| Fail::sandbox("sbx skills ls failed"))?,
+    };
     for (repo, tracked) in &switches.repos {
+        if tracked.paused {
+            lines.push(store_skills::paused_line(repo));
+            continue;
+        }
         let plan = found(repo).and_then(|found| {
             let fresh = just_added.as_deref() == Some(repo.as_str());
             let plan = store_skills::plan_repo(
@@ -3940,6 +3962,150 @@ fn skills_update_in(
         out.exit = 1;
     }
     Ok(out)
+}
+
+/// `skills repo ls | rm | pause | resume`: the Git repositories the updates keep in step
+/// ([`store_skills::Switches::repos`]). `ls`, `pause` and `resume` only read and write
+/// `store-skills.json`; `rm` reads the store, removes the repository's skills from it and then
+/// forgets what the store no longer holds. The store list and the sbx run are handed in, for the
+/// tests.
+fn skills_repo_in(
+    state_dir: &Path,
+    raw: &[String],
+    store: &mut dyn FnMut() -> Option<Vec<String>>,
+    run: &mut dyn FnMut(&[String]) -> Result<(), String>,
+) -> Result<Printed, Fail> {
+    let Some((sub, rest)) = raw.split_first() else {
+        return Err(Fail::usage("skills repo needs ls, rm, pause or resume"));
+    };
+    let flags: &[&str] = match sub.as_str() {
+        "ls" => &["json"],
+        "rm" | "pause" | "resume" => &[],
+        other => {
+            return Err(Fail::usage(format!(
+                "unknown skills repo command: {other} (ls, rm, pause or resume)"
+            )))
+        }
+    };
+    let args = Args::parse(rest, flags, &[])?;
+    if let Some(extra) = args.trailing.first() {
+        return Err(Fail::usage(format!(
+            "skills repo {sub} takes no argument after --: {extra}"
+        )));
+    }
+    let switches = load_switches(state_dir)?;
+    if sub == "ls" {
+        if !args.positional.is_empty() {
+            return Err(Fail::usage("skills repo ls takes no repository"));
+        }
+        return Ok(skills_repo_ls_output(&switches, args.has("json")));
+    }
+    let [repo] = args.positional.as_slice() else {
+        return Err(Fail::usage(format!(
+            "skills repo {sub} takes one repository, as `aisbx skills repo ls` lists it"
+        )));
+    };
+    if !switches.repos.contains_key(repo) {
+        return Err(Fail::usage(format!(
+            "{repo} is not a repository the updates keep in step; `aisbx skills repo ls` lists them"
+        )));
+    }
+    let path = store_skills::config_path(state_dir);
+    let mut out = Printed::default();
+    if sub == "pause" || sub == "resume" {
+        let paused = sub == "pause";
+        let mut changed = false;
+        store_skills::update(&path, |s| {
+            changed = s.set_paused(repo, paused)?;
+            Ok(())
+        })
+        .map_err(|e| Fail::failed(format!("{e:#}")))?;
+        let state = if paused { "paused" } else { "updating" };
+        out.stderr.push(match changed {
+            true => format!("{repo}: {state}"),
+            false => format!("{repo} is {state} already; nothing changed"),
+        });
+        return Ok(out);
+    }
+    let held = store().ok_or_else(|| Fail::sandbox("sbx skills ls failed"))?;
+    let skills = switches.skills_of(repo, &held);
+    let removed = match skills.is_empty() {
+        true => Ok(()),
+        false => run(&sbx::skills_rm_argv(&skills)),
+    };
+    let left = match skills.is_empty() {
+        true => held,
+        false => store().ok_or_else(|| Fail::sandbox("sbx skills ls failed"))?,
+    };
+    let saved = store_skills::update(&path, |s| {
+        s.forget_repo(repo, &left);
+        Ok(())
+    })
+    .map_err(|e| Fail::failed(format!("{e:#}")))?;
+    for skill in skills.iter().filter(|s| !left.contains(s)) {
+        out.stdout.push_str(&format!("{skill}\n"));
+    }
+    if let Err(why) = removed {
+        out.stderr.push(format!(
+            "{repo}: not every skill was removed: {why}; it stays in the list, run this again"
+        ));
+        out.exit = EXIT_SANDBOX;
+        return Ok(out);
+    }
+    out.stderr.push(match saved.repos.contains_key(repo) {
+        true => format!("{repo}: its skills are still in the store; it stays in the list"),
+        false => format!("{repo}: removed with {} of its skills", skills.len()),
+    });
+    Ok(out)
+}
+
+/// `skills repo ls`: one tab-separated line per tracked repository (the source as typed,
+/// `updating` or `paused`, its recorded skills joined by `,` or `-`), or the `--json` document.
+fn skills_repo_ls_output(switches: &Switches, json: bool) -> Printed {
+    let recorded = |repo: &str| -> Vec<String> {
+        (switches.origins.iter())
+            .filter(|(_, o)| **o == store_skills::Origin::Repo(repo.to_string()))
+            .map(|(skill, _)| skill.clone())
+            .collect()
+    };
+    let mut out = Printed::default();
+    if json {
+        let repos: Vec<serde_json::Value> = (switches.repos.iter())
+            .map(|(repo, tracked)| {
+                serde_json::json!({
+                    "repo": repo,
+                    "paused": tracked.paused,
+                    "skills": recorded(repo),
+                })
+            })
+            .collect();
+        let doc = serde_json::json!({
+            "auto_update": switches.auto_update(),
+            "repos": repos,
+        });
+        out.stdout = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&doc).unwrap_or_default()
+        );
+        return out;
+    }
+    for (repo, tracked) in &switches.repos {
+        let state = if tracked.paused { "paused" } else { "updating" };
+        let skills = recorded(repo);
+        let skills = match skills.is_empty() {
+            true => "-".to_string(),
+            false => skills.join(","),
+        };
+        let repo = repo.replace(['\t', '\n', '\r'], " ");
+        out.stdout.push_str(&format!("{repo}\t{state}\t{skills}\n"));
+    }
+    if switches.repos.is_empty() {
+        out.stderr
+            .push("no repository is kept in step: add skills from one on Skills (K) with a".into());
+    }
+    out.stderr
+        .push(format!("auto-update: {}", on_off(switches.auto_update())));
+    out
 }
 
 /// `skills auto-update [on|off]`: print the daily update switch of the store's Git skills, or set
@@ -5845,6 +6011,272 @@ mod tests {
             &mut |_| Ok(()),
         );
         assert_eq!(usage.unwrap_err().code, EXIT_USAGE);
+    }
+
+    #[test]
+    fn skills_update_skips_a_paused_repository() {
+        use store_skills::Origin;
+        let state = scratch_state("skills-paused");
+        let path = store_skills::config_path(&state);
+        store_skills::update(&path, |s| {
+            s.track("o/a");
+            s.track("o/b");
+            s.record(["pdf", "old"].map(|n| (n.to_string(), Origin::Repo("o/a".into()))));
+            s.record(["web"].map(|n| (n.to_string(), Origin::Repo("o/b".into()))));
+            for (repo, known) in [("o/a", ["pdf", "old"]), ("o/b", ["web", "css"])] {
+                s.repos.get_mut(repo).unwrap().known =
+                    known.iter().map(|k| (k.to_string(), "t1".into())).collect();
+            }
+            s.set_paused("o/a", true)?;
+            Ok(())
+        })
+        .unwrap();
+        let before = store_skills::load(&path).unwrap().repos["o/a"].clone();
+        let mut ran: Vec<Vec<String>> = Vec::new();
+        let mut asked: Vec<String> = Vec::new();
+        let out = skills_update_in(
+            &state,
+            &[],
+            &mut |repo| {
+                asked.push(repo.to_string());
+                Ok(vec![
+                    ("web".into(), "t2".into()),
+                    ("new".into(), "t3".into()),
+                ])
+            },
+            &mut || Some(strings(&["pdf", "old", "web"])),
+            &mut |argv| {
+                ran.push(argv.to_vec());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(asked, ["o/b"], "a paused repository is not fetched");
+        assert_eq!(
+            ran,
+            [sbx::skills_add_argv("o/b", &strings(&["new", "web"]))],
+            "nothing of o/a is added, replaced or deleted"
+        );
+        assert_eq!(
+            out.stdout,
+            "o/a: paused, not updated\no/b: new new (off until you switch it on); changed web\n"
+        );
+        assert_eq!(out.exit, 0);
+        let saved = store_skills::load(&path).unwrap();
+        assert_eq!(saved.repos["o/a"], before, "its known stays as it was");
+        assert_eq!(saved.origins["old"], Origin::Repo("o/a".into()));
+        assert_eq!(saved.repos["o/b"].known["web"], "t2");
+
+        // Every repository paused: no fetch, no store read, no sbx.
+        store_skills::update(&path, |s| {
+            s.set_paused("o/b", true)?;
+            Ok(())
+        })
+        .unwrap();
+        let all = skills_update_in(
+            &state,
+            &[],
+            &mut |_| panic!("no fetch"),
+            &mut || panic!("no store read"),
+            &mut |_| panic!("no sbx"),
+        )
+        .unwrap();
+        assert_eq!(
+            all.stdout,
+            "o/a: paused, not updated\no/b: paused, not updated\n"
+        );
+
+        // Resumed, it is in the next update again.
+        store_skills::update(&path, |s| {
+            s.set_paused("o/a", false)?;
+            Ok(())
+        })
+        .unwrap();
+        let mut ran: Vec<Vec<String>> = Vec::new();
+        let resumed = skills_update_in(
+            &state,
+            &[],
+            &mut |_| Ok(vec![("pdf".into(), "t1".into())]),
+            &mut || Some(strings(&["pdf", "old", "web"])),
+            &mut |argv| {
+                ran.push(argv.to_vec());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(ran, [sbx::skills_rm_argv(&strings(&["old"]))]);
+        assert!(resumed.stdout.starts_with("o/a: deleted old\n"));
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn skills_repo_lists_pauses_resumes_and_removes_a_repository() {
+        use store_skills::Origin;
+        let state = scratch_state("skills-repo");
+        let path = store_skills::config_path(&state);
+        let empty = skills_repo_in(
+            &state,
+            &strings(&["ls"]),
+            &mut || panic!("ls reads no store"),
+            &mut |_| panic!("no sbx"),
+        )
+        .unwrap();
+        assert_eq!(empty.stdout, "");
+        assert!(empty.stderr[0].starts_with("no repository is kept in step"));
+
+        store_skills::update(&path, |s| {
+            s.track("o/a");
+            s.track("o/b");
+            s.record(["pdf", "docx"].map(|n| (n.to_string(), Origin::Repo("o/a".into()))));
+            s.record([("web".to_string(), Origin::Repo("o/b".into()))]);
+            s.record([(
+                "notes".to_string(),
+                Origin::Folder("~/.claude/skills".into()),
+            )]);
+            s.set(store_skills::Scope::All, "pdf", true);
+            Ok(())
+        })
+        .unwrap();
+        let no_store = &mut || -> Option<Vec<String>> { panic!("no store read") };
+        let no_sbx = &mut |_: &[String]| -> Result<(), String> { panic!("no sbx") };
+
+        let paused = skills_repo_in(&state, &strings(&["pause", "o/a"]), no_store, no_sbx).unwrap();
+        assert_eq!(paused.stdout, "");
+        assert_eq!(paused.stderr, ["o/a: paused"]);
+        assert!(store_skills::load(&path).unwrap().repos["o/a"].paused);
+        let again = skills_repo_in(&state, &strings(&["pause", "o/a"]), no_store, no_sbx).unwrap();
+        assert_eq!(again.stderr, ["o/a is paused already; nothing changed"]);
+
+        let ls = skills_repo_in(&state, &strings(&["ls"]), no_store, no_sbx).unwrap();
+        assert_eq!(ls.stdout, "o/a\tpaused\tdocx,pdf\no/b\tupdating\tweb\n");
+        assert_eq!(ls.stderr, ["auto-update: on"]);
+        let json = skills_repo_in(&state, &strings(&["ls", "--json"]), no_store, no_sbx).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+        assert_eq!(
+            doc,
+            serde_json::json!({
+                "auto_update": true,
+                "repos": [
+                    {"repo": "o/a", "paused": true, "skills": ["docx", "pdf"]},
+                    {"repo": "o/b", "paused": false, "skills": ["web"]},
+                ],
+            })
+        );
+        assert!(json.stderr.is_empty(), "--json is one document on stdout");
+
+        let resumed =
+            skills_repo_in(&state, &strings(&["resume", "o/a"]), no_store, no_sbx).unwrap();
+        assert_eq!(resumed.stderr, ["o/a: updating"]);
+        assert!(!store_skills::load(&path).unwrap().repos["o/a"].paused);
+
+        // A failing rm keeps the repository and what the store still holds.
+        let mut store = strings(&["pdf", "docx", "web", "notes"]);
+        let mut ran: Vec<Vec<String>> = Vec::new();
+        let failed = skills_repo_in(
+            &state,
+            &strings(&["rm", "o/a"]),
+            &mut || Some(store.clone()),
+            &mut |argv| {
+                ran.push(argv.to_vec());
+                Err("sbx skills rm exited 1: busy".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(ran, [sbx::skills_rm_argv(&strings(&["docx", "pdf"]))]);
+        assert_eq!(failed.exit, EXIT_SANDBOX);
+        assert_eq!(failed.stdout, "");
+        let saved = store_skills::load(&path).unwrap();
+        assert!(saved.repos.contains_key("o/a"));
+        assert!(saved.global("pdf"));
+
+        // sbx removed only pdf before it failed: pdf is forgotten, docx keeps o/a tracked.
+        let mut reads = 0;
+        let partial = skills_repo_in(
+            &state,
+            &strings(&["rm", "o/a"]),
+            &mut || {
+                reads += 1;
+                Some(match reads {
+                    1 => store.clone(),
+                    _ => strings(&["docx", "web", "notes"]),
+                })
+            },
+            &mut |_| Err("sbx skills rm exited 1: busy".into()),
+        )
+        .unwrap();
+        assert_eq!(partial.stdout, "pdf\n");
+        let saved = store_skills::load(&path).unwrap();
+        assert!(!saved.global("pdf") && !saved.origins.contains_key("pdf"));
+        assert!(saved.repos.contains_key("o/a"), "docx still comes from it");
+        store = strings(&["docx", "web", "notes"]);
+
+        let mut ran: Vec<Vec<String>> = Vec::new();
+        let mut reads = 0;
+        let removed = skills_repo_in(
+            &state,
+            &strings(&["rm", "o/a"]),
+            &mut || {
+                reads += 1;
+                Some(match reads {
+                    1 => store.clone(),
+                    _ => strings(&["web", "notes"]),
+                })
+            },
+            &mut |argv| {
+                ran.push(argv.to_vec());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(ran, [sbx::skills_rm_argv(&strings(&["docx"]))]);
+        assert_eq!(removed.stdout, "docx\n");
+        assert_eq!(removed.exit, 0);
+        assert_eq!(removed.stderr, ["o/a: removed with 1 of its skills"]);
+        let saved = store_skills::load(&path).unwrap();
+        assert!(!saved.repos.contains_key("o/a"));
+        assert!(saved.repos.contains_key("o/b"), "another repository stays");
+        assert_eq!(saved.origins["web"], Origin::Repo("o/b".into()));
+        assert_eq!(
+            saved.origins["notes"],
+            Origin::Folder("~/.claude/skills".into())
+        );
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn skills_repo_refusals_exit_2_and_leave_the_file_as_it_was() {
+        let state = scratch_state("skills-repo-refusals");
+        let path = store_skills::config_path(&state);
+        store_skills::update(&path, |s| {
+            s.track("o/a");
+            Ok(())
+        })
+        .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        for raw in [
+            vec![],
+            strings(&["frob"]),
+            strings(&["rm"]),
+            strings(&["rm", "o/x"]),
+            strings(&["rm", "o/a", "o/b"]),
+            strings(&["pause", "o/x"]),
+            strings(&["resume", "o/x"]),
+            strings(&["pause", "o/a", "--json"]),
+            strings(&["pause", "--", "o/a"]),
+            strings(&["ls", "o/a"]),
+            strings(&["ls", "--bogus"]),
+        ] {
+            let fail = skills_repo_in(
+                &state,
+                &raw,
+                &mut || panic!("no store read before a refusal"),
+                &mut |_| panic!("no sbx before a refusal"),
+            )
+            .unwrap_err();
+            assert_eq!(fail.code, EXIT_USAGE, "{raw:?}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before, "byte-identical");
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]

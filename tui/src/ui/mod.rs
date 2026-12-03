@@ -407,6 +407,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect, caps: theme::Caps) ->
             ("a", "add repo", KeyCode::Char('a')),
             ("i", "import", KeyCode::Char('i')),
             ("u", "update", KeyCode::Char('u')),
+            ("p", "pause repo", KeyCode::Char('p')),
             ("d", "remove", KeyCode::Char('d')),
             ("esc", "back", KeyCode::Esc),
         ],
@@ -5153,6 +5154,32 @@ mod tests {
             .find(|l| l.contains(text))
             .unwrap_or_else(|| panic!("{text} is on screen:\n{screen}"))
             .to_string()
+    }
+
+    #[test]
+    fn the_skills_screen_lists_each_repository_with_its_state() {
+        let mut app = app_with(populated());
+        switched_store(&mut app);
+        app.switches.track("anthropics/skills");
+        app.switches.track("o/paused");
+        app.switches.set_paused("o/paused", true).unwrap();
+        app.screen = Screen::Skills(crate::app::SkillsForm::default());
+        let screen = super::tests_support::render_at(&mut app, 110, 40);
+        let row = line_with(&screen, "o/paused");
+        assert!(row.contains("paused") && row.contains("○ off"), "{screen}");
+        let rows: Vec<&str> = (screen.lines())
+            .filter(|l| l.contains("anthropics/skills"))
+            .collect();
+        assert!(
+            rows.iter()
+                .any(|l| l.contains("updating · 2 skills in the store") && l.contains("● on")),
+            "{screen}"
+        );
+        assert!(
+            screen.find("Update daily") < screen.find("Repositories"),
+            "{screen}"
+        );
+        assert!(screen.contains("pause repo"), "{screen}");
     }
 
     #[test]

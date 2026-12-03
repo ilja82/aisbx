@@ -112,6 +112,9 @@ pub struct Tracked {
     /// until the first update.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub known: BTreeMap<String, String>,
+    /// Every update skips it: its skills stay in the store as they are. Absent is not paused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 impl Default for Switches {
@@ -265,11 +268,11 @@ impl Switches {
         self.auto_update.unwrap_or(true)
     }
 
-    /// Whether the daily update is due at `now`: switched on, a repository to keep in step, and no
-    /// update started in the last [`UPDATE_EVERY`].
+    /// Whether the daily update is due at `now`: switched on, a repository to keep in step that is
+    /// not paused, and no update started in the last [`UPDATE_EVERY`].
     pub fn update_due(&self, now: u64) -> bool {
         self.auto_update()
-            && !self.repos.is_empty()
+            && self.repos.values().any(|t| !t.paused)
             && self
                 .updated_at
                 .is_none_or(|at| now.saturating_sub(at) >= UPDATE_EVERY)
@@ -510,6 +513,40 @@ impl Switches {
             .any(|(skill, o)| *o == Origin::Repo(repo.to_string()) && store.contains(skill));
         !held && self.repos.remove(repo).is_some()
     }
+
+    /// Pause or resume the updates of `repo`. `Ok(false)` when it already was so; an error when
+    /// `repo` is not tracked.
+    pub fn set_paused(&mut self, repo: &str, paused: bool) -> Result<bool> {
+        let Some(tracked) = self.repos.get_mut(repo) else {
+            bail!("{repo} is not a repository the updates keep in step");
+        };
+        let changed = tracked.paused != paused;
+        tracked.paused = paused;
+        Ok(changed)
+    }
+
+    /// The skills recorded as coming from `repo` that `store` holds, sorted.
+    pub fn skills_of(&self, repo: &str, store: &[String]) -> Vec<String> {
+        (self.origins.iter())
+            .filter(|(skill, o)| **o == Origin::Repo(repo.to_string()) && store.contains(skill))
+            .map(|(skill, _)| skill.clone())
+            .collect()
+    }
+
+    /// After `repo`'s skills were removed from the store, which now holds `store`: forget every
+    /// skill recorded as coming from it that the store no longer holds, then stop tracking it once
+    /// none of its skills is left. A skill the store still holds keeps its switches and origin.
+    pub fn forget_repo(&mut self, repo: &str, store: &[String]) -> bool {
+        let gone: Vec<String> = (self.origins.iter())
+            .filter(|(skill, o)| **o == Origin::Repo(repo.to_string()) && !store.contains(skill))
+            .map(|(skill, _)| skill.clone())
+            .collect();
+        let mut changed = false;
+        for skill in &gone {
+            changed |= self.forget_skill(skill);
+        }
+        changed | self.untrack_if_gone(repo, store)
+    }
 }
 
 /// What one repository's update changes in the store.
@@ -604,6 +641,11 @@ pub fn report_line(repo: &str, plan: &RepoPlan) -> Option<String> {
         parts.push(format!("deleted {}", plan.deleted.join(", ")));
     }
     (!parts.is_empty()).then(|| format!("{repo}: {}", parts.join("; ")))
+}
+
+/// The report line of a repository the update skipped because it is paused.
+pub fn paused_line(repo: &str) -> String {
+    format!("{repo}: paused, not updated")
 }
 
 /// Where the update keeps its mirrors of the repositories: apart from the deprecated skill
@@ -821,6 +863,109 @@ mod tests {
     }
 
     #[test]
+    fn a_file_without_pause_reads_every_repository_updating_and_a_pause_round_trips() {
+        let dir = scratch("paused");
+        let path = config_path(&dir);
+        let older = r#"{
+  "version": 1,
+  "origins": {"pdf": {"repo": "o/a"}},
+  "repos": {"o/a": {"known": {"pdf": "t1"}}, "o/b": {}}
+}"#;
+        fs::write(&path, older).unwrap();
+        let read = load(&path).unwrap();
+        assert!(read.repos.values().all(|t| !t.paused), "absent is updating");
+        assert_eq!(read.repos["o/a"].known["pdf"], "t1");
+
+        let saved = update(&path, |s| {
+            assert!(s.set_paused("o/a", true)?);
+            assert!(!s.set_paused("o/a", true)?, "already paused");
+            assert!(s.set_paused("o/c", true).is_err(), "not tracked");
+            Ok(())
+        })
+        .unwrap();
+        assert!(saved.repos["o/a"].paused);
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("\"paused\": true").count(), 1, "{text}");
+        assert!(
+            !text.contains("false"),
+            "an updating repo writes no key: {text}"
+        );
+        assert_eq!(load(&path).unwrap(), saved);
+
+        let resumed = update(&path, |s| {
+            s.set_paused("o/a", false)?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!resumed.repos["o/a"].paused);
+        assert!(!fs::read_to_string(&path).unwrap().contains("paused"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_daily_update_counts_only_repositories_that_are_not_paused() {
+        let mut s = Switches::default();
+        s.track("o/a");
+        s.track("o/b");
+        s.set_paused("o/a", true).unwrap();
+        assert!(s.update_due(10_000_000), "o/b is due");
+        s.set_paused("o/b", true).unwrap();
+        assert!(!s.update_due(10_000_000), "every repository is paused");
+        s.auto_update = Some(false);
+        s.set_paused("o/b", false).unwrap();
+        assert!(!s.update_due(10_000_000), "the switch for all still counts");
+        s.auto_update = None;
+        assert!(s.update_due(10_000_000));
+    }
+
+    #[test]
+    fn deleting_a_repository_forgets_only_its_skills_that_left_the_store() {
+        let mut s = Switches::default();
+        s.track("o/a");
+        s.track("o/b");
+        s.record([
+            ("pdf".to_string(), Origin::Repo("o/a".into())),
+            ("docx".to_string(), Origin::Repo("o/a".into())),
+            ("gone".to_string(), Origin::Repo("o/a".into())),
+            ("web".to_string(), Origin::Repo("o/b".into())),
+            (
+                "notes".to_string(),
+                Origin::Folder("~/.claude/skills".into()),
+            ),
+        ]);
+        s.set(Scope::All, "pdf", true);
+        s.set(Scope::Sandbox("box"), "docx", true);
+        s.set(Scope::All, "web", true);
+        let store = strings(&["pdf", "docx", "web", "notes"]);
+        assert_eq!(s.skills_of("o/a", &store), ["docx", "pdf"]);
+        assert_eq!(s.skills_of("o/b", &store), ["web"]);
+        assert!(s.skills_of("o/c", &store).is_empty());
+
+        // One `rm` failed: docx is still in the store and keeps its records; o/a stays tracked.
+        assert!(s.forget_repo("o/a", &strings(&["docx", "web", "notes"])));
+        assert!(!s.global("pdf"));
+        assert!(!s.origins.contains_key("pdf") && !s.origins.contains_key("gone"));
+        assert!(s.is_on("box", "docx"));
+        assert!(s.repos.contains_key("o/a"), "docx still comes from it");
+
+        assert!(s.forget_repo("o/a", &strings(&["web", "notes"])));
+        assert!(!s.repos.contains_key("o/a"));
+        assert!(s.sandboxes.is_empty());
+        assert!(
+            s.global("web") && s.repos.contains_key("o/b"),
+            "o/b untouched"
+        );
+        assert_eq!(
+            s.origins["notes"],
+            Origin::Folder("~/.claude/skills".into())
+        );
+        assert!(
+            !s.forget_repo("o/a", &strings(&["web", "notes"])),
+            "nothing left"
+        );
+    }
+
+    #[test]
     fn a_repository_is_tracked_whole_and_untracked_once_its_skills_are_gone() {
         let mut s = Switches::default();
         assert!(s.track("o/a"));
@@ -880,6 +1025,7 @@ mod tests {
 
         let tracked = Tracked {
             known: plan.known.clone(),
+            ..Tracked::default()
         };
         let mut origins = from(&["pdf", "docx", "old"]);
         origins.insert("web".into(), Origin::Folder("~/.claude/skills".into()));
@@ -889,6 +1035,7 @@ mod tests {
                 .map(|(a, b)| (a.to_string(), b.to_string()))
                 .chain(tracked.known)
                 .collect(),
+            ..Tracked::default()
         };
         let found = pairs(&[
             ("pdf", "t1"),

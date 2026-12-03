@@ -13,12 +13,14 @@ use eframe::egui;
 use crate::form::{self, Look, Rows};
 use crate::page::{self, Item};
 
-/// What a row of the store's page can do, as its buttons: a skill is removed (`d`), each of the
-/// store's commands and the repo skills picker run by ↵, as the TUI's rows do. A skill's and the
-/// daily update's switch is Space ([`App::skill_switch`]).
+/// What a row of the store's page can do, as its buttons: a skill or a repository is removed
+/// (`d`), each of the store's commands and the repo skills picker run by ↵, as the TUI's rows do.
+/// A skill's, the daily update's and a repository's switch is Space ([`App::skill_switch`]).
 pub fn row_actions(row: &SkillRow) -> Vec<(&'static str, KeyCode, Look)> {
     match row {
-        SkillRow::Skill(_) => vec![("Remove", KeyCode::Char('d'), Look::Danger)],
+        SkillRow::Skill(_) | SkillRow::Repo(_) => {
+            vec![("Remove", KeyCode::Char('d'), Look::Danger)]
+        }
         SkillRow::Import => vec![("Import…", KeyCode::Enter, Look::Plain)],
         SkillRow::AddRepo => vec![("Add…", KeyCode::Enter, Look::Plain)],
         SkillRow::Update => vec![("Update…", KeyCode::Enter, Look::Plain)],
