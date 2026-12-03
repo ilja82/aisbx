@@ -464,6 +464,7 @@ These commands manage what the dashboard manages on its own screens. Each page d
 | Command | Dashboard | Page |
 | --- | --- | --- |
 | `aisbx litellm ls \| add \| fetch \| rm` | **Secrets** (`S`), **Refresh models** (`L`) | [LiteLLM connections](litellm.md#adding-a-connection) |
+| `aisbx litellm models NAME [--json]`: the fetched model list, one id per line or JSON | the create wizard's Models step | [In scripts](litellm.md#in-scripts), [Testing a gateway from a script](litellm.md#testing-a-gateway-from-a-script) |
 | `aisbx local discover \| add \| ls \| fetch \| rm` | the create wizard's Engine step, **Refresh models** (`L`) | [Local inference engines](local.md#in-scripts) |
 | `aisbx kits` | the create wizard's kit list | [Your own kits](kits.md#your-own-kits) |
 | `aisbx folders ls \| add \| on \| off \| rm` | **Host folders** (`F`) | [Host folders](sandboxes.md#host-folders-f-and-companionjson) |

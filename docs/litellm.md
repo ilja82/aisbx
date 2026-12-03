@@ -30,10 +30,20 @@ $ aisbx litellm add acme.json --key-stdin < key.txt   # refuses a name that exis
 $ aisbx litellm add acme.json --key-stdin --replace   # replaces the connection and its key
 $ aisbx litellm ls [--json]                           # name, url, models, key stored, last used
 $ aisbx litellm fetch acme                            # reads the gateway's model list now
+$ aisbx litellm models acme [--json]                  # the fetched model list, see below
 $ aisbx litellm rm acme [--force]                     # refused while a sandbox uses it, unless --force
 ```
 
 A `--replace` onto another host needs the key again.
+
+`aisbx litellm models <name>` prints the [model list](#the-gateways-model-list) aisbx fetched last, in the order of
+the Models step: one model id per line. With `--json` it prints one object: `name`, `url`, `fetched_at` (epoch
+seconds) and `models`, one object per model with `id` and `name`, and where the gateway gave them `context`, `input`,
+`output`, `reasoning`, `tool_call`, `vision`, `caching`, `input_cost` and `output_cost` (USD per token), `provider`
+and `upstream`. It lists every fetched model, also the ones switched off in the Models step. It makes no sbx call
+and never reads the key. Without a fetched list it exits 1 and names `aisbx litellm fetch <name>`; a name that is
+no LiteLLM connection (also a [local engine](local.md)) is exit 2. stderr says how many models there are and how
+old the list is. Without aisbx, the list is in `~/.local/state/aisbx/litellm/<name>/models.json`.
 
 ## Where the key lives
 
@@ -120,3 +130,47 @@ serve. Pin each alias to one of the [connection's models](#the-gateways-model-li
 The wizard opens on the pins you used last on that connection. The first pin is added in place. **A change or a
 removal rebuilds the sandbox**; the session history stays. Without the dashboard, add the generated kit
 `~/.local/state/aisbx/models/models-<sandbox>` with one more `--kit`.
+
+## Testing a gateway from a script
+
+A script can test a gateway with the connection saved in aisbx, inside a fresh sandbox, without ever seeing the
+key. The key stays in sbx's secret store: the sandbox sees only its placeholder, and the host proxy puts in the key
+on requests to the gateway's host.
+
+1. **Pick the connection.** `aisbx litellm ls --json` lists the connections (`name`, `url`, `key_stored`,
+   `last_used`). With one, take it; with several, the script asks the person which one (aisbx never asks in a
+   script). By hand: `ls ~/.local/state/aisbx/litellm/`.
+2. **Read its models.** `aisbx litellm fetch acme` refreshes the list (optional), then
+   `aisbx litellm models acme --json > /tmp/smoke/ws/models.json` writes it into the step's workspace. Hand the
+   list to the tests as this file, not as arguments.
+3. **Run the tests as an [`aisbx step`](headless.md#aisbx-step) checks step** on `claude-litellm`, with the
+   connection in `litellm` and the gateway's host in `allow_hosts`:
+
+   ```json
+   {"name": "smoke-acme-1", "backend": "claude-litellm", "litellm": "acme",
+    "workspace": "/tmp/smoke/ws", "allow_hosts": ["litellm.example.com"], "network": true,
+    "timeout_seconds": 600,
+    "work": {"checks": [{"workdir": "", "argv": ["sh", "smoke.sh"], "env": {}}]}}
+   ```
+
+   ```console
+   $ aisbx step --spec smoke.json --dir runs/smoke-acme-1
+   ```
+
+   The step creates the sandbox, proves that it reaches only the gateway's host, runs the checks and removes the
+   sandbox. Give each run a new `name`. Plain sbx: `sbx create` with the connection's
+   [generated kit](#the-generated-kit), `sbx exec` per test, then `sbx rm`.
+4. **Reach the gateway inside a check** at `$AISBX_LITELLM_URL` with `Authorization: Bearer $ANTHROPIC_AUTH_TOKEN`.
+   That variable holds the placeholder, never the key. For example, in `smoke.sh`:
+
+   ```sh
+   curl -s -o /dev/null -w '%{http_code}\n' \
+     -H "Authorization: Bearer $ANTHROPIC_AUTH_TOKEN" "$AISBX_LITELLM_URL/v1/models"
+   ```
+
+5. **Read the results** from `checks.json` in the run folder: per check `exit`, `stdout` and `stderr`
+   ([Files in the run directory](step-protocol.md#files-in-the-run-directory)). `report.json` says whether every
+   phase held.
+
+A step needs a deny-all fallback rule in the sbx policy, else it exits 3 and creates nothing: `aisbx doctor` says
+whether there is one.

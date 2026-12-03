@@ -125,6 +125,10 @@ HEADLESS USE — the same kits and names as the dashboard, for scripts:
     aisbx litellm fetch NAME
         Fetch the connection's model list now, through its own small sandbox
         (aisbx-models-NAME), which reaches the gateway's host only.
+    aisbx litellm models NAME [--json]
+        The connection's fetched model list, as the dashboard's Models step shows it: one id per
+        line, or one JSON object (name, url, fetched_at, models: id, name and what the gateway
+        said of each). No sbx call; exit 1 when no list was fetched yet.
     aisbx litellm rm NAME [--force]
         Remove a connection and its key; refused (exit 2) while a sandbox uses it, unless --force.
 
@@ -2599,15 +2603,16 @@ fn folders_cmd(state: &Path, raw: &[String], out: &mut dyn Write) -> Outcome {
 
 fn litellm_cmd(raw: &[String]) -> Outcome {
     let Some((sub, rest)) = raw.split_first() else {
-        return Err(Fail::usage("litellm needs ls, add, rm or fetch"));
+        return Err(Fail::usage("litellm needs ls, add, rm, fetch or models"));
     };
     match sub.as_str() {
         "ls" => litellm_ls(rest),
         "add" => litellm_add(rest),
         "rm" => litellm_rm(rest),
         "fetch" => litellm_fetch(rest),
+        "models" => litellm_models(rest),
         other => Err(Fail::usage(format!(
-            "unknown litellm command: {other} (ls, add, rm or fetch)"
+            "unknown litellm command: {other} (ls, add, rm, fetch or models)"
         ))),
     }
 }
@@ -2886,6 +2891,68 @@ fn litellm_fetch(raw: &[String]) -> Outcome {
         false => fetch_models(&conn)?,
     }
     Ok(0)
+}
+
+fn litellm_models(raw: &[String]) -> Outcome {
+    let args = Args::parse(raw, &["json"], &[])?;
+    let name = args.name()?;
+    let (out, note) = litellm_models_in(&litellm::dir(), &name, args.has("json"))?;
+    print!("{out}");
+    eprintln!("aisbx: {note}");
+    Ok(0)
+}
+
+/// `litellm models`' stdout and its stderr line: the fetched list of the gateway connection `name`
+/// under `root`, read as the Models step reads it ([`models::catalog_for`]).
+fn litellm_models_in(root: &Path, name: &str, json: bool) -> Result<(String, String), Fail> {
+    let conn = litellm::load_in(root, name)
+        .ok_or_else(|| Fail::usage(format!("no LiteLLM connection {name}")))?;
+    if conn.is_local() {
+        return Err(Fail::usage(format!(
+            "{name} is a local engine, no LiteLLM connection — see: aisbx local ls"
+        )));
+    }
+    let (list, source) = models::catalog_for(Some(&root.join(name).join("models.json")));
+    let models::Source::Gateway { fetched_at, .. } = source else {
+        return Err(Fail::failed(format!(
+            "no model list for {name} yet — run: aisbx litellm fetch {name}"
+        )));
+    };
+    let note = format!(
+        "{} model(s) of {name}, fetched {} — refresh: aisbx litellm fetch {name}",
+        list.len(),
+        state::ago(u64::try_from(fetched_at).unwrap_or(0))
+    );
+    if !json {
+        let ids: String = list.iter().map(|m| format!("{}\n", m.id)).collect();
+        return Ok((ids, note));
+    }
+    let rows: Vec<serde_json::Value> = list.iter().map(model_json).collect();
+    let doc = serde_json::json!({
+        "name": conn.name,
+        "url": conn.url,
+        "fetched_at": fetched_at,
+        "models": rows,
+    });
+    let text = serde_json::to_string_pretty(&doc).unwrap_or_default();
+    Ok((format!("{text}\n"), note))
+}
+
+/// One model of `litellm models --json`: `id`, `name`, then each field of the stored list that the
+/// model has, under the stored file's name.
+fn model_json(m: &models::Model) -> serde_json::Value {
+    let mut row = serde_json::Map::new();
+    row.insert("id".into(), m.id.clone().into());
+    row.insert("name".into(), m.name.clone().into());
+    if let Ok(serde_json::Value::Object(limits)) = serde_json::to_value(m.limits) {
+        row.extend(limits);
+    }
+    for (key, value) in [("provider", &m.provider), ("upstream", &m.upstream)] {
+        if let Some(v) = value {
+            row.insert(key.into(), v.clone().into());
+        }
+    }
+    serde_json::Value::Object(row)
 }
 
 // --- local engines ---------------------------------------------------------------------------
@@ -7527,6 +7594,149 @@ mod tests {
             lines[1]
         );
         assert_eq!(litellm_ls_output(&[], None, None, true), "[]\n");
+    }
+
+    fn write_models(root: &Path, name: &str, text: &str) {
+        std::fs::write(root.join(name).join("models.json"), text).expect("a model list");
+    }
+
+    #[test]
+    fn litellm_models_prints_the_ids_in_catalog_order() {
+        let beta = crate::testkit::connection("beta", "https://gw.example.org");
+        let root = crate::testkit::litellm_root_with(&[crate::testkit::acme(), beta]);
+        write_models(
+            &root,
+            "beta",
+            r#"{"fetched_at": 1700000000, "models": [
+                {"id": "zeta-1", "name": "Alpha"},
+                {"id": "alpha-2", "name": "Zulu"},
+                {"id": "zeta-1", "name": "Again"},
+                {"id": "mid"}
+            ]}"#,
+        );
+        for (name, want) in [
+            ("acme", "claude-sonnet-5\ngpt-6\n"),
+            ("beta", "zeta-1\nmid\nalpha-2\n"),
+        ] {
+            let (out, note) = litellm_models_in(&root, name, false).expect("a list");
+            assert_eq!(out, want, "{name}");
+            let (catalog, _) = models::catalog_for(Some(&root.join(name).join("models.json")));
+            let ids: String = catalog.iter().map(|m| format!("{}\n", m.id)).collect();
+            assert_eq!(out, ids, "{name}: the dashboard's order");
+            assert!(
+                note.contains("aisbx litellm fetch") && note.contains(name),
+                "{note}"
+            );
+        }
+        let (_, note) = litellm_models_in(&root, "beta", false).unwrap();
+        assert!(note.starts_with("3 model(s) of beta, fetched "), "{note}");
+    }
+
+    #[test]
+    fn litellm_models_json_carries_the_stored_fields() {
+        let root = crate::testkit::litellm_root_with(&[crate::testkit::acme()]);
+        write_models(
+            &root,
+            "acme",
+            r#"{"fetched_at": 1700000000, "sandbox": "aisbx-models-acme", "models": [
+                {"id": "claude-sonnet-5", "name": "Claude Sonnet 5", "context": 200000,
+                 "tool_call": true, "input_cost": 0.000003, "provider": "anthropic",
+                 "upstream": "eu.anthropic.claude-sonnet-5"},
+                {"id": "gpt-6"}
+            ]}"#,
+        );
+        let (out, _) = litellm_models_in(&root, "acme", true).expect("a list");
+        let doc: serde_json::Value = serde_json::from_str(&out).expect("one JSON document");
+        assert_eq!(doc["name"], "acme");
+        assert_eq!(doc["url"], crate::testkit::ACME_URL);
+        assert_eq!(doc["fetched_at"], 1_700_000_000);
+        let models = doc["models"].as_array().expect("models");
+        assert_eq!(models.len(), 2);
+        let full = &models[0];
+        assert_eq!(full["id"], "claude-sonnet-5");
+        assert_eq!(full["name"], "Claude Sonnet 5");
+        assert_eq!(full["context"], 200_000);
+        assert_eq!(full["tool_call"], true);
+        let cost = full["input_cost"].as_f64().expect("a price");
+        assert!((cost - 0.000003).abs() < 1e-12, "{cost}");
+        assert_eq!(full["provider"], "anthropic");
+        assert_eq!(full["upstream"], "eu.anthropic.claude-sonnet-5");
+        let mut keys: Vec<&str> = full
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "context",
+                "id",
+                "input_cost",
+                "name",
+                "provider",
+                "tool_call",
+                "upstream"
+            ]
+        );
+        let bare = models[1].as_object().expect("a model");
+        assert_eq!(bare.len(), 2, "{bare:?}");
+        assert_eq!(bare["id"], "gpt-6");
+        assert_eq!(bare["name"], "gpt-6");
+    }
+
+    #[test]
+    fn litellm_models_without_a_list_exits_1_and_names_fetch() {
+        let names = ["acme", "beta", "gamma"];
+        let conns: Vec<litellm::Connection> = names
+            .iter()
+            .map(|n| crate::testkit::connection(n, "https://litellm.example.com"))
+            .collect();
+        let root = crate::testkit::litellm_root_with(&conns);
+        std::fs::remove_file(root.join("acme").join("models.json")).expect("a stored list");
+        write_models(&root, "beta", "not json");
+        write_models(
+            &root,
+            "gamma",
+            r#"{"fetched_at": 1700000000, "models": []}"#,
+        );
+        for name in names {
+            for json in [false, true] {
+                let fail = litellm_models_in(&root, name, json).expect_err("no list");
+                assert_eq!(fail.code, 1, "{name}: {}", fail.message);
+                assert!(
+                    fail.message
+                        .contains(&format!("aisbx litellm fetch {name}")),
+                    "{}",
+                    fail.message
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn litellm_models_refusals_exit_2() {
+        let engine = crate::testkit::connection("box", "http://localhost:8080");
+        let root = crate::testkit::litellm_root_with(&[crate::testkit::acme(), engine]);
+        for name in ["nope", "Bad_Name", "box"] {
+            let fail = litellm_models_in(&root, name, false).expect_err("refused");
+            assert_eq!(fail.code, EXIT_USAGE, "{name}: {}", fail.message);
+        }
+        let fail = litellm_models_in(&root, "box", true).unwrap_err();
+        assert!(fail.message.contains("aisbx local ls"), "{}", fail.message);
+        for raw in [
+            strings(&["models"]),
+            strings(&["models", "acme", "beta"]),
+            strings(&["models", "acme", "--force"]),
+            strings(&["models", "acme", "--json=yes"]),
+            strings(&["models", "-x", "acme"]),
+        ] {
+            let fail = litellm_cmd(&raw).expect_err("refused");
+            assert_eq!(fail.code, EXIT_USAGE, "{raw:?}: {}", fail.message);
+        }
+        let fail = litellm_cmd(&strings(&["nope"])).unwrap_err();
+        assert!(fail.message.contains("fetch or models"), "{}", fail.message);
     }
 
     #[test]
