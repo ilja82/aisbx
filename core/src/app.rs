@@ -8393,6 +8393,10 @@ impl App {
     /// d on a repository: remove every store skill that came from it and stop keeping it in
     /// step, after a confirmation that names the skills and the sandboxes that have one on.
     fn ask_delete_skill_repo(&mut self, repo: &str) {
+        if self.skills.is_none() {
+            self.set_info("reading `sbx skills ls` — try again once it finishes");
+            return;
+        }
         let skills = self.store_skills_of(repo);
         let users = (self.sandboxes.iter())
             .filter(|sb| skills.iter().any(|k| self.switches.is_on(&sb.name, k)))
@@ -18561,6 +18565,29 @@ mod tests {
         assert!(!confirm.danger);
         app.confirm_answer(true);
         assert!(!app.switches.repos.contains_key("o/c"));
+    }
+
+    #[test]
+    fn deleting_a_repository_waits_for_the_store_to_be_read() {
+        let mut app = App::for_test(Catalog::load().unwrap(), Vec::new());
+        app.switches.track("o/a");
+        app.switches
+            .origins
+            .insert("pdf".into(), store_skills::Origin::Repo("o/a".into()));
+        let before = app.switches.clone();
+        app.skills = None;
+        open_skills(&mut app);
+        focus_skill(&mut app, &SkillRow::Repo("o/a".into()));
+        app.on_key(KeyEvent::from(KeyCode::Char('d')));
+        assert!(
+            app.modal.is_none(),
+            "no confirmation before the store is read"
+        );
+        assert_eq!(app.switches, before);
+        assert!(app
+            .status
+            .as_ref()
+            .is_some_and(|(m, err, _)| !*err && m.contains("sbx skills ls")));
     }
 
     #[test]
