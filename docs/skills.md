@@ -132,6 +132,26 @@ import it again.
 
 **A skill's scripts are code: an update brings new code into every sandbox that has the skill on.**
 
+#### Repositories
+
+`K` lists each repository it keeps in step under *Repositories*, below *Update daily*: the source as you typed it,
+*updating* or *paused*, and how many of its skills the store holds.
+
+- **Pause** (Space or `p`; the row's switch in `aisbx-ui`): every update skips the repository, the daily one,
+  *Update now* and `aisbx skills update`. Its skills stay in the store as they are, with their switches; the report
+  says `owner/repo: paused, not updated`. *Update now* then passes `sbx skills update` the other skills by name, so
+  it does not refresh the paused ones either. Once every repository is paused, the daily update does not run.
+  *Update daily* stays the switch for all of them.
+- **Resume** (the same key): the next update takes the repository in again and brings its new, changed and deleted
+  skills, as before the pause.
+- **Remove** (`d`): asks first, naming the repository, its skills in the store and how many sandboxes have one of
+  them on. Then it removes those skills from the store (`sbx skills rm NAME… --force`), drops their switches and
+  stops keeping the repository in step. A skill of the same name imported or added from elsewhere stays. If the
+  removal fails, the repository stays listed with the skills the store still holds: remove it again.
+
+From a script: `aisbx skills repo ls | pause | resume | rm` ([`aisbx skills`](headless.md#aisbx-skills)). With plain
+`sbx`, `sbx skills rm NAME… --force` removes the skills; sbx has no list of repositories to pause.
+
 ### Share modes
 
 Choose the mode on the *access* row of the create wizard's *Skills* fold. It starts on the host's

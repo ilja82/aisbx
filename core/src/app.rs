@@ -206,6 +206,9 @@ pub const SANDBOX_SKILLS_INTRO: &str = "The agent gets the skills switched on he
 /// The heading over the rows that bring skills into the store, on `K` and on `i`.
 const ADD_SKILLS: &str = "Add skills";
 
+/// The heading over the repositories the updates keep in step, on `K`.
+const REPOS_HEADING: &str = "Repositories";
+
 /// What a sandbox's own switch is called beside its skill: on `i`, in the create wizard.
 pub const SET_HERE: &str = "set here";
 
@@ -2347,6 +2350,9 @@ pub enum SkillRow {
     Update,
     /// The switch of the daily update of the skills added from Git.
     AutoUpdate,
+    /// A repository the updates keep in step, by its source as typed: its switch pauses and
+    /// resumes its updates, `d` removes it with its skills.
+    Repo(String),
     /// Deprecated: the Repo skills screen for every sandbox, the skill repos' global picks. Only
     /// while skill repositories are in use ([`App::skill_repos_in_use`]).
     RepoSkills,
@@ -3215,6 +3221,9 @@ pub struct PostJob {
     pub record_origins: Option<OriginRecord>,
     /// A skill left the store: drop its switches and its origin.
     pub forget_store_skill: Option<String>,
+    /// A repository's skills left the store (`(repo, skills)`): forget them, and the repository
+    /// once none of its skills is left ([`Switches::forget_repo`]).
+    pub forget_store_repo: Option<(String, Vec<String>)>,
     /// The addons whose host files the job's create copies ([`model::stage_host_files_in`]):
     /// staged when the job starts, never while it is only planned or asked about.
     pub stage_host_files: Vec<String>,
@@ -4311,6 +4320,15 @@ impl App {
                 changed
             });
             if let Err(e) = forgot {
+                self.set_error(e);
+            }
+        }
+        if let Some((repo, removed)) = &post.forget_store_repo {
+            let left: Vec<String> = (self.skills.iter())
+                .flat_map(|s| s.skills.clone())
+                .filter(|s| !removed.contains(s))
+                .collect();
+            if let Err(e) = self.change_switches(|s| s.forget_repo(repo, &left)) {
                 self.set_error(e);
             }
         }
@@ -7981,8 +7999,8 @@ impl App {
 
     /// Every line on the skills screen, in the order it draws them: the store's skills under
     /// where they came from, the actions that change the store, the daily update's switch, the
-    /// deprecated Repo skills while skill repositories are in use, and the Close button. `Update`
-    /// only while the store holds a skill.
+    /// repositories the updates keep in step, the deprecated Repo skills while skill repositories
+    /// are in use, and the Close button. `Update` only while the store holds a skill.
     pub fn skill_rows(&self) -> Vec<SkillRow> {
         let mut rows: Vec<SkillRow> = (self.skill_sources().into_iter())
             .flat_map(|(_, skills)| skills)
@@ -7995,6 +8013,7 @@ impl App {
             rows.push(SkillRow::Update);
         }
         rows.push(SkillRow::AutoUpdate);
+        rows.extend(self.switches.repos.keys().cloned().map(SkillRow::Repo));
         if self.skill_repos_in_use {
             rows.push(SkillRow::RepoSkills);
         }
@@ -8114,6 +8133,7 @@ impl App {
             SkillRow::Update | SkillRow::AutoUpdate => {
                 Some(("Updates".into(), "of the skills added from Git".into()))
             }
+            SkillRow::Repo(_) => Some((REPOS_HEADING.into(), "kept in step by the updates".into())),
             SkillRow::RepoSkills => Some(("Skill repositories".into(), "deprecated".into())),
             SkillRow::Close => None,
         }
@@ -8125,6 +8145,7 @@ impl App {
         match row {
             SkillRow::Skill(skill) => Some(self.switches.global(skill)),
             SkillRow::AutoUpdate => Some(self.switches.auto_update()),
+            SkillRow::Repo(repo) => Some(!self.repo_paused(repo)),
             _ => None,
         }
     }
@@ -8159,12 +8180,35 @@ impl App {
                     None => String::new(),
                 },
             ),
+            SkillRow::Repo(repo) => {
+                let state = match self.repo_paused(repo) {
+                    true => "paused",
+                    false => "updating",
+                };
+                let meta = match self.store_skills_of(repo).len() {
+                    0 => state.to_string(),
+                    1 => format!("{state} · 1 skill in the store"),
+                    n => format!("{state} · {n} skills in the store"),
+                };
+                (repo.clone(), meta)
+            }
             SkillRow::RepoSkills => (
                 crate::compat::SKILL_REPOS_ROW.to_string(),
                 "for all sandboxes".to_string(),
             ),
             SkillRow::Close => (String::new(), String::new()),
         }
+    }
+
+    /// Whether the updates skip `repo`.
+    fn repo_paused(&self, repo: &str) -> bool {
+        self.switches.repos.get(repo).is_some_and(|t| t.paused)
+    }
+
+    /// The store's skills recorded as coming from `repo` ([`Switches::skills_of`]).
+    fn store_skills_of(&self, repo: &str) -> Vec<String> {
+        let store: Vec<String> = self.skills.iter().flat_map(|s| s.skills.clone()).collect();
+        self.switches.skills_of(repo, &store)
     }
 
     /// What ↵, d and the letter keys do to the skills-screen row under the cursor.
@@ -8176,6 +8220,9 @@ impl App {
                      switches it off on its skills (i). d removes it from the store."
                 )];
                 match self.skill_source(name) {
+                    store_skills::Source::Repo(repo) if self.repo_paused(&repo) => notes.push(
+                        format!("From {repo}: its updates are paused, so it stays as it is."),
+                    ),
                     store_skills::Source::Repo(repo) if self.switches.repos.contains_key(&repo) => {
                         notes.push(format!(
                             "From {repo}: the daily update and Update now keep it in step."
@@ -8225,6 +8272,19 @@ impl App {
                 }
                 notes
             }
+            SkillRow::Repo(repo) => vec![
+                match self.repo_paused(repo) {
+                    true => format!(
+                        "Paused: the daily update and Update now skip {repo}; its skills stay as \
+                         they are. Space or p resumes it."
+                    ),
+                    false => format!(
+                        "Updating: the daily update and Update now keep the skills of {repo} in \
+                         step with it. Space or p pauses it."
+                    ),
+                },
+                "d removes it and every skill that came from it from the store. Asks first.".into(),
+            ],
             SkillRow::RepoSkills => vec![
                 "Picks skills of the repos `aisbx skill-repo` configured for every sandbox. \
                  Deprecated: add the skills to the store instead and switch them on here."
@@ -8258,11 +8318,17 @@ impl App {
                 SkillRow::AddRepo => self.ask(Ask::AddSkills, String::new(), String::new()),
                 SkillRow::Update => self.action_update_skills(),
                 SkillRow::AutoUpdate => self.switch_auto_update(),
+                SkillRow::Repo(repo) => self.toggle_repo_pause(&repo),
                 SkillRow::RepoSkills => self.open_repo_skills(RepoScope::Global),
             },
-            KeyCode::Char('d') | KeyCode::Delete => {
-                if let SkillRow::Skill(name) = row {
-                    self.delete_skill(&name);
+            KeyCode::Char('d') | KeyCode::Delete => match row {
+                SkillRow::Skill(name) => self.delete_skill(&name),
+                SkillRow::Repo(repo) => self.ask_delete_skill_repo(&repo),
+                _ => {}
+            },
+            KeyCode::Char('p') => {
+                if let SkillRow::Repo(repo) = row {
+                    self.toggle_repo_pause(&repo);
                 }
             }
             KeyCode::Char('i') => self.action_import_skills(),
@@ -8310,6 +8376,80 @@ impl App {
             }),
             Err(why) => self.set_error(why),
         }
+    }
+
+    /// Space, ↵ or p on a repository: pause its updates, or resume them. Only the file changes.
+    fn toggle_repo_pause(&mut self, repo: &str) {
+        let paused = !self.repo_paused(repo);
+        match self.change_switches(|s| s.set_paused(repo, paused).unwrap_or(false)) {
+            Ok(_) => self.set_info(match paused {
+                true => format!("{repo} is paused: the updates leave its skills as they are"),
+                false => format!("{repo} updates again from the next update on"),
+            }),
+            Err(why) => self.set_error(why),
+        }
+    }
+
+    /// d on a repository: remove every store skill that came from it and stop keeping it in
+    /// step, after a confirmation that names the skills and the sandboxes that have one on.
+    fn ask_delete_skill_repo(&mut self, repo: &str) {
+        if self.skills.is_none() {
+            self.set_info("reading `sbx skills ls` — try again once it finishes");
+            return;
+        }
+        let skills = self.store_skills_of(repo);
+        let users = (self.sandboxes.iter())
+            .filter(|sb| skills.iter().any(|k| self.switches.is_on(&sb.name, k)))
+            .count();
+        let mut body = vec![match skills.len() {
+            0 => format!(
+                "{repo} is no longer kept in step. The store holds no skill recorded as coming \
+                 from it, so nothing is removed."
+            ),
+            n => format!(
+                "{repo} is no longer kept in step, and its {} removed from the store every \
+                 sharing sandbox mounts: {}.",
+                if n == 1 { "skill is" } else { "skills are" },
+                skills.join(", ")
+            ),
+        }];
+        if !skills.is_empty() {
+            body.push(match users {
+                0 => "No sandbox here has one of them on.".into(),
+                1 => "1 sandbox here has one of them on.".into(),
+                n => format!("{n} sandboxes here have one of them on."),
+            });
+            body.push(String::new());
+            body.push(
+                "A running agent may be reading them. This cannot be undone — add the repository \
+                 again to get them back."
+                    .into(),
+            );
+        }
+        let steps = match skills.is_empty() {
+            true => Vec::new(),
+            false => vec![Step::new(
+                format!("sbx skills rm {} --force", skills.join(" ")),
+                sbx::skills_rm_argv(&skills),
+            )],
+        };
+        self.modal = Some(Modal::Confirm(Confirm {
+            title: "Remove a repository and its skills".into(),
+            body,
+            danger: !skills.is_empty(),
+            confirm_label: "Remove".into(),
+            yes: false,
+            job: PendingJob {
+                title: format!("Removing the skills of {repo}"),
+                steps,
+                post: PostJob {
+                    forget_store_repo: Some((repo.to_string(), skills)),
+                    ..Default::default()
+                },
+                fallback: None,
+                fallback_hint: None,
+            },
+        }));
     }
 
     // --- one sandbox's skills ----------------------------------------------------------------
@@ -9037,7 +9177,11 @@ impl App {
             self.set_info("the shared store is empty — nothing to update");
             return;
         }
-        let tracked = self.switches.repos.len();
+        let tracked = (self.switches.repos.values()).filter(|t| !t.paused).count();
+        let paused: Vec<String> = (self.switches.repos.iter())
+            .filter(|(_, t)| t.paused)
+            .map(|(repo, _)| repo.clone())
+            .collect();
         let mut body = vec![
             "Brings the skills added from Git in step with their repositories: new skills come in,"
                 .into(),
@@ -9045,6 +9189,7 @@ impl App {
                 .into(),
             String::new(),
             match tracked {
+                0 if !paused.is_empty() => "Every repository added here is paused.".into(),
                 0 => "No repository was added here yet: only `sbx skills update` runs.".into(),
                 1 => "1 repository was added here.".into(),
                 n => format!("{n} repositories were added here."),
@@ -9054,6 +9199,16 @@ impl App {
             "Skills copied from this host with `import` are left alone: import again to".into(),
             "refresh those.".into(),
         ];
+        match paused.len() {
+            0 => {}
+            1 => body.push(format!(
+                "{} is paused: its skills stay as they are.",
+                paused[0]
+            )),
+            n => body.push(format!(
+                "{n} paused repositories are skipped: their skills stay as they are."
+            )),
+        }
         body.push(String::new());
         body.push(self.skills_sharers_line());
         let mut steps = Vec::new();
@@ -9063,7 +9218,26 @@ impl App {
                 crate::headless::job_argv(&["skills", "update"]),
             ));
         }
-        steps.push(Step::new("sbx skills update", sbx::skills_update_argv(&[])));
+        let held_back: Vec<String> = paused
+            .iter()
+            .flat_map(|r| self.store_skills_of(r))
+            .collect();
+        match held_back.is_empty() {
+            true => steps.push(Step::new("sbx skills update", sbx::skills_update_argv(&[]))),
+            false => {
+                let rest: Vec<String> = (self.skill_sources().into_iter())
+                    .filter(|(source, _)| !matches!(source, store_skills::Source::Folder(_)))
+                    .flat_map(|(_, skills)| skills)
+                    .filter(|skill| !held_back.contains(skill))
+                    .collect();
+                if !rest.is_empty() {
+                    steps.push(Step::new(
+                        format!("sbx skills update {}", rest.join(" ")),
+                        sbx::skills_update_argv(&rest),
+                    ));
+                }
+            }
+        }
         self.modal = Some(Modal::Confirm(Confirm {
             title: "Update skills from their repositories".into(),
             body,
@@ -18284,6 +18458,136 @@ mod tests {
             !app.switches.repos.contains_key("o/a"),
             "nothing of it is left: no more updates"
         );
+    }
+
+    #[test]
+    fn a_repository_on_k_pauses_resumes_and_is_removed_with_its_skills() {
+        use store_skills::Origin;
+        let mut on = model::sample("box", Some("claude-anthropic"), &[]);
+        on.name = "box".into();
+        let mut off = model::sample("other", Some("claude-anthropic"), &[]);
+        off.name = "other".into();
+        let mut app = App::for_test(Catalog::load().unwrap(), vec![on, off]);
+        app.skills = Some(store(&["pdf", "docx", "web", "notes"]));
+        app.switches.track("o/a");
+        app.switches.track("o/b");
+        app.switches.record([
+            ("pdf".to_string(), Origin::Repo("o/a".into())),
+            ("docx".to_string(), Origin::Repo("o/a".into())),
+            ("web".to_string(), Origin::Repo("o/b".into())),
+        ]);
+        app.switches
+            .set(store_skills::Scope::Sandbox("box"), "pdf", true);
+        let rows = open_skills(&mut app);
+        let at = rows
+            .iter()
+            .position(|r| *r == SkillRow::AutoUpdate)
+            .unwrap();
+        assert_eq!(
+            rows[at + 1..at + 3],
+            [SkillRow::Repo("o/a".into()), SkillRow::Repo("o/b".into())]
+        );
+        let row = SkillRow::Repo("o/a".into());
+        assert_eq!(
+            app.skill_view(&row),
+            ("o/a".into(), "updating · 2 skills in the store".into())
+        );
+        assert_eq!(app.skill_switch(&row), Some(true));
+        assert_eq!(
+            app.skill_heading(&row),
+            Some((REPOS_HEADING.into(), "kept in step by the updates".into()))
+        );
+
+        focus_skill(&mut app, &row);
+        app.on_key(KeyEvent::from(KeyCode::Char('p')));
+        assert!(app.modal.is_none(), "a pause asks nothing");
+        assert!(app.switches.repos["o/a"].paused);
+        assert_eq!(app.skill_view(&row).1, "paused · 2 skills in the store");
+        assert_eq!(app.skill_switch(&row), Some(false));
+        assert!(app.skill_notes(&row)[0].starts_with("Paused"));
+        assert!(app
+            .status
+            .as_ref()
+            .is_some_and(|(m, _, _)| m.contains("paused")));
+        assert!(app
+            .skill_notes(&SkillRow::Skill("pdf".into()))
+            .iter()
+            .any(|n| n.contains("paused")));
+
+        // Update now skips it: neither aisbx's update nor `sbx skills update` touches its skills.
+        app.on_key(KeyEvent::from(KeyCode::Char('u')));
+        let Some(Modal::Confirm(confirm)) = app.modal.take() else {
+            panic!("u asks first")
+        };
+        let argvs: Vec<Vec<String>> = confirm.job.steps.iter().map(|s| s.argv.clone()).collect();
+        assert_eq!(&argvs[0][1..], ["skills", "update"], "o/b still updates");
+        assert_eq!(
+            argvs[1],
+            sbx::skills_update_argv(&["web".into(), "notes".into()])
+        );
+        assert!(confirm.body.iter().any(|l| l.contains("o/a is paused")));
+
+        app.on_key(KeyEvent::from(KeyCode::Char(' ')));
+        assert!(!app.switches.repos["o/a"].paused, "space resumes it");
+        app.on_key(KeyEvent::from(KeyCode::Char('u')));
+        let Some(Modal::Confirm(confirm)) = app.modal.take() else {
+            panic!("u asks first")
+        };
+        assert_eq!(confirm.job.steps[1].argv, sbx::skills_update_argv(&[]));
+
+        app.on_key(KeyEvent::from(KeyCode::Char('d')));
+        let Some(Modal::Confirm(confirm)) = app.modal.take() else {
+            panic!("d asks first")
+        };
+        assert!(confirm.danger);
+        assert!(confirm.body[0].contains("o/a"), "{:?}", confirm.body);
+        assert!(confirm.body[0].contains("docx, pdf"), "{:?}", confirm.body);
+        assert_eq!(confirm.body[1], "1 sandbox here has one of them on.");
+        assert_eq!(
+            confirm.job.steps[0].argv,
+            sbx::skills_rm_argv(&["docx".into(), "pdf".into()])
+        );
+        app.apply_post(&confirm.job.post);
+        assert!(!app.switches.repos.contains_key("o/a"));
+        assert!(!app.switches.origins.contains_key("pdf"));
+        assert!(app.switches.sandboxes.is_empty(), "its switches are gone");
+        assert_eq!(app.switches.origins["web"], Origin::Repo("o/b".into()));
+        assert!(app.switches.repos.contains_key("o/b"));
+
+        // A repository without a recorded skill: nothing to remove, only the entry goes.
+        app.switches.track("o/c");
+        focus_skill(&mut app, &SkillRow::Repo("o/c".into()));
+        app.on_key(KeyEvent::from(KeyCode::Char('d')));
+        let Some(Modal::Confirm(confirm)) = &app.modal else {
+            panic!("d asks first")
+        };
+        assert!(confirm.job.steps.is_empty());
+        assert!(!confirm.danger);
+        app.confirm_answer(true);
+        assert!(!app.switches.repos.contains_key("o/c"));
+    }
+
+    #[test]
+    fn deleting_a_repository_waits_for_the_store_to_be_read() {
+        let mut app = App::for_test(Catalog::load().unwrap(), Vec::new());
+        app.switches.track("o/a");
+        app.switches
+            .origins
+            .insert("pdf".into(), store_skills::Origin::Repo("o/a".into()));
+        let before = app.switches.clone();
+        app.skills = None;
+        open_skills(&mut app);
+        focus_skill(&mut app, &SkillRow::Repo("o/a".into()));
+        app.on_key(KeyEvent::from(KeyCode::Char('d')));
+        assert!(
+            app.modal.is_none(),
+            "no confirmation before the store is read"
+        );
+        assert_eq!(app.switches, before);
+        assert!(app
+            .status
+            .as_ref()
+            .is_some_and(|(m, err, _)| !*err && m.contains("sbx skills ls")));
     }
 
     #[test]

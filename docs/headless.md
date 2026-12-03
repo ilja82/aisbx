@@ -349,6 +349,9 @@ switch single skills the other way ([Switches](skills.md#switches)). A change ap
 | `skills default SANDBOX [SKILL...]` | drops the sandbox's own switches, or only those of the named skills |
 | `skills auto-update [on\|off]` | prints `on` or `off`, or sets the daily update of the store's Git skills ([Updates](skills.md#updates)) |
 | `skills update [--track REPO]` | brings the skills of each repository added on `K` in step with it: new ones in, changed ones replaced, deleted ones out ([Updates](skills.md#updates)). `--track` adds REPO to them first, as `K` does after `sbx skills add REPO`: the store's skills of REPO are then recorded as its |
+| `skills repo ls [--json]` | lists the repositories the update keeps in step, each `updating` or `paused` ([Repositories](skills.md#repositories)) |
+| `skills repo pause REPO`, `skills repo resume REPO` | every update skips REPO, or takes it in again; its skills stay in the store |
+| `skills repo rm REPO` | removes REPO's skills from the store (`sbx skills rm NAME... --force`), drops their switches and stops keeping REPO in step |
 
 - `on`, `off` and `default` check every name first. A refused name exits 2, and nothing is written.
 - `on` and `off` for one sandbox exit 125 when sbx lists no sandbox of that name. `default` also takes the name of a
@@ -393,11 +396,32 @@ example, with `SANDBOX` (the real output puts each key on its own line, in alpha
 
 If sbx cannot list the store, `skills ls` prints one line to stderr, nothing to stdout, and exits 125.
 
-`skills update` prints one line per repository that changed or failed, for example
-`anthropics/skills: new xlsx (off until you switch it on); changed docx; deleted old` or
-`acme/skills: not updated: <why>`. It prints nothing on stdout when nothing changed. It exits 1 when a repository
+`skills update` prints one line per repository that changed, failed or is paused, for example
+`anthropics/skills: new xlsx (off until you switch it on); changed docx; deleted old`,
+`acme/skills: not updated: <why>` or `acme/tools: paused, not updated`. It prints nothing on stdout when nothing
+changed and no repository is paused. It exits 1 when a repository
 failed (the others are still updated), 125 when sbx cannot list the store, and 1 when the switches file cannot be
 read. It never asks for credentials.
+
+`skills repo ls` prints one line per repository with three tab-separated fields: the repository as it was added,
+`updating` or `paused`, and the skills recorded as coming from it, joined by `,` (or `-`). The last line on stderr is
+`auto-update: on` or `auto-update: off`. With `--json` it prints one JSON document on stdout and nothing on stderr:
+
+```json
+{
+  "auto_update": true,
+  "repos": [
+    { "repo": "anthropics/skills", "paused": false, "skills": ["docx", "pdf"] },
+    { "repo": "acme/tools", "paused": true, "skills": [] }
+  ]
+}
+```
+
+`skills repo pause`, `resume` and `rm` take one repository, written as `skills repo ls` lists it. One that is not
+listed exits 2 and writes nothing. `pause` and `resume` only change `store-skills.json` and print their result on
+stderr. `rm` reads the store, removes the repository's skills that the store holds and prints each removed skill
+on stdout. When `sbx skills rm` fails it exits 125 and keeps the repository listed with the skills the store still
+holds: run it again. It also exits 125 when sbx cannot list the store.
 
 ## The contract and exit codes
 
@@ -467,7 +491,7 @@ These commands manage what the dashboard manages on its own screens. Each page d
 | `aisbx local discover \| add \| ls \| fetch \| rm` | the create wizard's Engine step, **Refresh models** (`L`) | [Local inference engines](local.md#in-scripts) |
 | `aisbx kits` | the create wizard's kit list | [Your own kits](kits.md#your-own-kits) |
 | `aisbx folders ls \| add \| on \| off \| rm` | **Host folders** (`F`) | [Host folders](sandboxes.md#host-folders-f-and-companionjson) |
-| `aisbx skills ls \| on \| off \| default \| auto-update` | **Skills** (`K`), **Sandbox skills** (`i`) | [`aisbx skills`](#aisbx-skills), [Switches](skills.md#switches) |
+| `aisbx skills ls \| on \| off \| default \| auto-update \| update \| repo` | **Skills** (`K`), **Sandbox skills** (`i`) | [`aisbx skills`](#aisbx-skills), [Switches](skills.md#switches) |
 | `aisbx skill-repo add \| rm \| ls \| fetch \| auto-update` (deprecated) | *Repo skills (deprecated)* on `K` | [Skill repositories](skills.md#skill-repositories-aisbx-skill-repo) |
 | `aisbx skill add \| rm \| ls \| sync` (deprecated) | *Repo skills (deprecated)* on `i` | [Skills from skill repos](skills.md#skills-from-skill-repos-aisbx-skill) |
 
