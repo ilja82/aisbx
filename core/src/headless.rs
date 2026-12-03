@@ -140,11 +140,14 @@ HEADLESS USE — the same kits and names as the dashboard, for scripts:
         Read the engine's model list now, on the host (no sandbox).
     aisbx local rm NAME [--force]  as litellm rm
 
-    aisbx folders ls [--json]      the host folders every sandbox mounts beside its workspace
+    aisbx folders ls [--json]      the host folders sandboxes can mount beside their workspace,
+                                   each on or off for all sandboxes
     aisbx folders add DIR [--write] [--purpose TEXT]
         Add a folder, or change one listed: read-only unless --write. The purpose goes into the
-        agent's instructions with the folder's path. A sandbox mounts it from its next create
-        or rebuild, as it mounts the folders its workspace's companion.json names.
+        agent's instructions with the folder's path. A new folder starts off.
+    aisbx folders on DIR           mount it into every sandbox from its next create or rebuild,
+                                   as the folders its workspace's companion.json names
+    aisbx folders off DIR          mount it only into sandboxes switched on for it
     aisbx folders rm DIR           drop it from the list
 
     aisbx skills ls [SANDBOX] [--json]
@@ -908,7 +911,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
     mounts.extend(extra_mounts);
     let folder_plan = match args.has("no-host-folders") {
         true => folders::Plan::default(),
-        false => host_folders(&state::state_dir(), &workspace)?,
+        false => host_folders(&state::state_dir(), &workspace, &name)?,
     };
     for note in &folder_plan.notes {
         eprintln!("aisbx: warning: {note}");
@@ -2298,6 +2301,9 @@ pub(crate) fn rm_inner(name: &str) -> Result<(), Fail> {
     if let Err(e) = forget_store_switches(&state::state_dir(), name) {
         eprintln!("aisbx: warning: the skill switches of {name} were not dropped ({e:#})");
     }
+    if let Err(e) = folders::forget_sandbox(&state::state_dir(), name) {
+        eprintln!("aisbx: warning: the folder switches of {name} were not dropped ({e:#})");
+    }
     Ok(())
 }
 
@@ -2465,14 +2471,15 @@ fn doctor(raw: &[String]) -> Outcome {
 
 /// `aisbx litellm ls | add | rm | fetch` — the LiteLLM connections ([`litellm`]). A key goes to sbx on
 /// stdin, never in argv or a file, and `connection.json` is written only once sbx stored it.
-/// The folders `up` mounts beside `workspace`: its companion.json's and the host's list. A list
-/// that does not load stops `up` (exit 2), as a refused `--mount` does.
-fn host_folders(state: &Path, workspace: &Path) -> Result<folders::Plan, Fail> {
+/// The folders `up` mounts beside `workspace`: its companion.json's and those of the host's list
+/// that are on for `sandbox`. A list that does not load stops `up` (exit 2), as a refused
+/// `--mount` does.
+fn host_folders(state: &Path, workspace: &Path, sandbox: &str) -> Result<folders::Plan, Fail> {
     let config =
         folders::load(&folders::config_path(state)).map_err(|e| Fail::usage(format!("{e:#}")))?;
     Ok(folders::plan(
         workspace,
-        &config.folders,
+        &config.mounted(&config.own(sandbox)),
         model::home_dir().as_deref(),
     ))
 }
@@ -2481,7 +2488,7 @@ fn host_folders(state: &Path, workspace: &Path) -> Result<folders::Plan, Fail> {
 
 fn folders_cmd(state: &Path, raw: &[String], out: &mut dyn Write) -> Outcome {
     let Some((sub, rest)) = raw.split_first() else {
-        return Err(Fail::usage("folders needs ls, add or rm"));
+        return Err(Fail::usage("folders needs ls, add, rm, on or off"));
     };
     let path = folders::config_path(state);
     let typed = |args: &Args| -> Result<PathBuf, Fail> {
@@ -2511,7 +2518,12 @@ fn folders_cmd(state: &Path, raw: &[String], out: &mut dyn Write) -> Outcome {
                             "" => String::new(),
                             p => format!("  {p}"),
                         };
-                        format!("{}\t{}{purpose}\n", f.access.as_str(), f.path.display())
+                        let state = if f.enabled { "on" } else { "off" };
+                        format!(
+                            "{}\t{}\t{state}{purpose}\n",
+                            f.access.as_str(),
+                            f.path.display()
+                        )
                     })
                     .collect(),
             };
@@ -2520,13 +2532,18 @@ fn folders_cmd(state: &Path, raw: &[String], out: &mut dyn Write) -> Outcome {
         }
         "add" => {
             let args = Args::parse(rest, &["write"], &["purpose"])?;
+            let dir = typed(&args)?;
+            let listed = folders::load(&path).map_err(|e| Fail::usage(format!("{e:#}")))?;
+            let was = listed.folders.iter().find(|e| e.path == dir);
+            let enabled = was.is_some_and(|e| e.enabled);
             let entry = folders::Entry {
-                path: typed(&args)?,
+                path: dir,
                 access: match args.has("write") {
                     true => folders::Access::Write,
                     false => folders::Access::Read,
                 },
                 purpose: args.one("purpose")?.unwrap_or_default().trim().to_string(),
+                enabled,
             };
             folders::check_entry(&entry).map_err(|e| Fail::usage(format!("folders add: {e}")))?;
             if !entry.path.is_dir() {
@@ -2535,9 +2552,33 @@ fn folders_cmd(state: &Path, raw: &[String], out: &mut dyn Write) -> Outcome {
                     entry.path.display()
                 );
             }
+            let shown = entry.path.display().to_string();
             folders::put(state, entry).map_err(|e| Fail::usage(format!("{e:#}")))?;
-            eprintln!("aisbx: sandboxes mount it from their next create or rebuild");
+            match enabled {
+                true => eprintln!("aisbx: sandboxes mount it from their next create or rebuild"),
+                false => eprintln!(
+                    "aisbx: it is off; `aisbx folders on {shown}` mounts it into every new or \
+                     rebuilt sandbox"
+                ),
+            }
             Ok(0)
+        }
+        "on" | "off" => {
+            let args = Args::parse(rest, &[], &[])?;
+            let dir = typed(&args)?;
+            let on = sub == "on";
+            match folders::set_enabled(state, &dir, on)
+                .map_err(|e| Fail::usage(format!("{e:#}")))?
+            {
+                true => {
+                    eprintln!("aisbx: sandboxes follow it from their next create or rebuild");
+                    Ok(0)
+                }
+                false => Err(Fail::failed(format!(
+                    "{} is not in the list",
+                    dir.display()
+                ))),
+            }
         }
         "rm" => {
             let args = Args::parse(rest, &[], &[])?;
@@ -2551,7 +2592,7 @@ fn folders_cmd(state: &Path, raw: &[String], out: &mut dyn Write) -> Outcome {
             }
         }
         other => Err(Fail::usage(format!(
-            "unknown folders command: {other} (ls, add or rm)"
+            "unknown folders command: {other} (ls, add, rm, on or off)"
         ))),
     }
 }
@@ -4677,17 +4718,59 @@ mod tests {
         assert_eq!(code, Ok(0));
         assert_eq!(
             text,
-            "write\t/srv/kb  the knowledge base\nread\t/srv/docs\n"
+            "write\t/srv/kb\toff  the knowledge base\nread\t/srv/docs\toff\n"
         );
         let (_, json) = run(&["ls", "--json"]);
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed[0]["access"], "write");
+        assert_eq!(parsed[0]["enabled"], false);
+        assert_eq!(run(&["on", "/srv/kb"]).0, Ok(0));
+        let (_, json) = run(&["ls", "--json"]);
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed[0]["enabled"], true);
+        assert_eq!(parsed[1]["enabled"], false);
+        assert_eq!(run(&["add", "/srv/kb", "--purpose", "kept on"]).0, Ok(0));
+        assert!(run(&["ls"]).1.starts_with("read\t/srv/kb\ton  kept on\n"));
+        assert_eq!(run(&["off", "/srv/kb"]).0, Ok(0));
+        assert!(run(&["ls"]).1.starts_with("read\t/srv/kb\toff  kept on\n"));
+        assert_eq!(run(&["on", "relative"]).0, Err(EXIT_USAGE));
+        assert_eq!(run(&["off"]).0, Err(EXIT_USAGE));
+        assert_eq!(run(&["on", "/srv/none"]).0, Err(1));
         assert_eq!(run(&["add", "relative"]).0, Err(EXIT_USAGE));
         assert_eq!(run(&["add"]).0, Err(EXIT_USAGE));
         assert_eq!(run(&["rm", "/srv/kb"]).0, Ok(0));
         assert_eq!(run(&["rm", "/srv/kb"]).0, Err(1));
-        assert_eq!(run(&["ls"]).1, "read\t/srv/docs\n");
+        assert_eq!(run(&["ls"]).1, "read\t/srv/docs\toff\n");
         assert_eq!(run(&["nope"]).0, Err(EXIT_USAGE));
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn up_mounts_the_host_folders_on_for_its_sandbox() {
+        let state = scratch_state("up-host-folders");
+        let (on, off) = (state.join("on"), state.join("off"));
+        for (dir, enabled) in [(&on, true), (&off, false)] {
+            std::fs::create_dir_all(dir).unwrap();
+            let entry = folders::Entry {
+                path: dir.clone(),
+                access: folders::Access::Read,
+                purpose: String::new(),
+                enabled,
+            };
+            folders::put(&state, entry).unwrap();
+        }
+        let planned = |name: &str| -> Vec<PathBuf> {
+            let plan = host_folders(&state, Path::new(""), name).unwrap();
+            plan.folders.into_iter().map(|f| f.path).collect()
+        };
+        let real = |p: &PathBuf| std::fs::canonicalize(p).map(sbx::plain_path).unwrap();
+        assert_eq!(planned("box"), [real(&on)]);
+        let mut own = folders::Own::default();
+        own.set(&on, false, true);
+        own.set(&off, true, false);
+        folders::set_own(&state, "box", own).unwrap();
+        assert_eq!(planned("box"), [real(&off)]);
+        assert_eq!(planned("other"), [real(&on)]);
         std::fs::remove_dir_all(&state).unwrap();
     }
 

@@ -153,6 +153,15 @@ When the sandbox exists, `up` compares the `--kit` addons with the kits `sbx ins
   keychains, …).
 - Like the dashboard's create, `up` mounts the [host folders](sandboxes.md#host-folders-f-and-companionjson) of
   `aisbx folders` and of the workspace's `companion.json`. `--no-host-folders` leaves them out.
+- Of the `aisbx folders` list, `up` mounts each folder that is
+  [on](sandboxes.md#switching-host-folders-on-and-off) for the sandbox: its own choice from the dashboard, else the
+  switch for all sandboxes. `up` has no flag for that choice; `--mount` adds a folder for one sandbox.
+- `aisbx folders add DIR` adds a folder **off**: `aisbx folders on DIR` switches it on for all sandboxes, `aisbx
+  folders off DIR` off again. Changing a listed folder with `add` keeps its switch. `on` and `off` exit 1 for a folder
+  that is not in the list, and 2 for a folder that is not an absolute path.
+- `aisbx folders ls` prints one line per folder: access, path, `on` or `off`, then the purpose. With `--json`, each
+  entry has `path`, `access`, `purpose` and `enabled`.
+- `aisbx rm` drops the sandbox's own folder choices, as the dashboard's delete does.
 
 #### `up --litellm <name>`
 
@@ -457,7 +466,7 @@ These commands manage what the dashboard manages on its own screens. Each page d
 | `aisbx litellm ls \| add \| fetch \| rm` | **Secrets** (`S`), **Refresh models** (`L`) | [LiteLLM connections](litellm.md#adding-a-connection) |
 | `aisbx local discover \| add \| ls \| fetch \| rm` | the create wizard's Engine step, **Refresh models** (`L`) | [Local inference engines](local.md#in-scripts) |
 | `aisbx kits` | the create wizard's kit list | [Your own kits](kits.md#your-own-kits) |
-| `aisbx folders ls \| add \| rm` | **Host folders** (`F`) | [Host folders](sandboxes.md#host-folders-f-and-companionjson) |
+| `aisbx folders ls \| add \| on \| off \| rm` | **Host folders** (`F`) | [Host folders](sandboxes.md#host-folders-f-and-companionjson) |
 | `aisbx skills ls \| on \| off \| default \| auto-update` | **Skills** (`K`), **Sandbox skills** (`i`) | [`aisbx skills`](#aisbx-skills), [Switches](skills.md#switches) |
 | `aisbx skill-repo add \| rm \| ls \| fetch \| auto-update` (deprecated) | *Repo skills (deprecated)* on `K` | [Skill repositories](skills.md#skill-repositories-aisbx-skill-repo) |
 | `aisbx skill add \| rm \| ls \| sync` (deprecated) | *Repo skills (deprecated)* on `i` | [Skills from skill repos](skills.md#skills-from-skill-repos-aisbx-skill) |

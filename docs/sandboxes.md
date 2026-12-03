@@ -339,7 +339,8 @@ A sandbox can mount more folders beside its workspace, each at its own host path
   repo is read-write. Each related folder is `read` (the default) or `write`, as `access` says. Paths are relative
   to the workspace.
 - **The host's own list**, for every sandbox. Press `F` to edit it. Give each folder a one-line purpose and choose
-  read-only or read-write.
+  read-only or read-write. Each folder has a switch for all sandboxes: see
+  [Switching host folders on and off](#switching-host-folders-on-and-off).
 - **The wizard's *Mount a folder…***, for one sandbox. Pick each folder in the folder picker. A picked folder is
   read-only until you pick read-write on its row. A rebuild mounts them again.
 - **The sandbox's own list**, for one sandbox. Press `f` on a sandbox to change it. See
@@ -355,6 +356,24 @@ The agent's instructions file names each folder, its access and its purpose. A c
 create or rebuild. Read-only holds also for `sudo` in the sandbox. aisbx never mounts a missing folder, one inside the
 workspace, your home folder or a folder above it, or a folder that holds credentials. The folder picker refuses such
 a folder and says why, and the wizard's Review names each one from the lists.
+
+### Switching host folders on and off
+
+Each folder of the host's list is on or off for all sandboxes. A folder you add starts **off**. A folder that is on
+is mounted into every new or rebuilt sandbox. Folders listed by an aisbx without switches stay on, so they are still
+mounted as before.
+
+- On the `F` screen, `Space` on a folder switches it for all sandboxes. `[x]` marks a folder that is on. In the GUI,
+  each folder has a switch at the right edge.
+- The create wizard lists the host's folders on its Workspace step, each ticked as its switch for all sandboxes says.
+  Tick or untick one for this sandbox alone. A choice that differs is marked *set here* (*Own* in the GUI), and
+  Review names the host folders the sandbox mounts.
+- On the `f` screen of an existing sandbox, the host's folders are listed under *Host folders (F)* with this sandbox's
+  state. `Space` switches one for this sandbox. *Apply* saves it and asks to rebuild, as for its own folders.
+- A sandbox keeps its own choices in the host's list file (`mounts.json` in the aisbx state folder), by sandbox name.
+  A rebuild mounts the same folders. A choice equal to the switch for all sandboxes is not kept, and changing the
+  switch for all sandboxes keeps the choices of each sandbox. Deleting the sandbox in aisbx drops its choices.
+- A folder that is switched off for a sandbox can still be added to that sandbox with *Mount a folder…* or `f`.
 
 ### A sandbox's own folders (`f`)
 
@@ -453,7 +472,7 @@ rebuild keeps it.
 | Load or unload an MCP server | `sbx mcp load notion --sandbox my-sandbox`, `sbx mcp unload notion --sandbox my-sandbox` |
 | Create without MCP servers (the wizard's default) | `sbx create --static-mcp none …` |
 | A sandbox's own folders | `sbx create ./kits/claude-anthropic . ~/notes:ro` at creation; later, `sbx mount <name> ~/notes` |
-| Host folders | `aisbx folders add ~/notes --purpose "..."` (`--write` for read-write), `aisbx folders ls`, `aisbx folders rm ~/notes` |
+| Host folders | `aisbx folders add ~/notes --purpose "..."` (`--write` for read-write), `aisbx folders on ~/notes`, `aisbx folders off ~/notes`, `aisbx folders ls`, `aisbx folders rm ~/notes` |
 | A folder at a path of its own | `sbx create ./kits/claude-anthropic . ~/libs:/workspace/libs:ro` |
 | `.git` read-only | `aisbx up --git-readonly` |
 | Clone mode | `sbx run --clone ./kits/claude-anthropic` |

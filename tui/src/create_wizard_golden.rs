@@ -628,6 +628,58 @@ fn refused_on(app: &mut App, owner: CreateStep, message: &str) {
 }
 
 #[test]
+fn w7c_host_folders() {
+    use aisbx_core::folders;
+    let base = aisbx_core::testkit::scratch("wizard-host-folders");
+    for d in ["kb", "notes", "proj-host", "state"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    let base = sbx::plain_path(std::fs::canonicalize(&base).unwrap());
+    let state = base.join("state");
+    for (dir, enabled) in [("kb", true), ("notes", false)] {
+        let entry = folders::Entry {
+            path: base.join(dir),
+            access: folders::Access::Read,
+            purpose: String::new(),
+            enabled,
+        };
+        folders::put(&state, entry).unwrap();
+    }
+    let kb = format!("{}:ro", base.join("kb").display());
+    let notes = format!("{}:ro", base.join("notes").display());
+    let app_on = || {
+        let mut app = new_app();
+        app.cwd = base.join("proj-host");
+        app.mounts_state = state.clone();
+        app
+    };
+
+    let mut app = app_on();
+    open(&mut app);
+    walk_to(&mut app, CreateStep::Workspace);
+    assert!(form(&app).host_folder_on(0) && !form(&app).host_folder_on(1));
+    tick(&mut app, WizardRow::Field(CreateRow::HostFolder(0)));
+    tick(&mut app, WizardRow::Field(CreateRow::HostFolder(1)));
+    assert!(form(&app).host_folder_own(0) && form(&app).host_folder_own(1));
+    let wizard = create_only(&mut app);
+    let create = &wizard.steps[0].argv;
+    assert!(
+        create.contains(&notes) && !create.contains(&kb),
+        "{create:?}"
+    );
+    let own = &wizard.post.register.as_ref().unwrap().folders;
+    assert_eq!(own.off, [base.join("kb")].into());
+    assert_eq!(own.on, [base.join("notes")].into());
+
+    let expected = answered(&mut app_on(), WizardRow::CreateOnly, |catalog, form| {
+        space(catalog, form, CreateRow::HostFolder(0));
+        space(catalog, form, CreateRow::HostFolder(1));
+    });
+    assert_same_job(&wizard, &expected);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
 fn w8_refusals() {
     let mut app = new_app();
     open(&mut app);

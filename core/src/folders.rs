@@ -3,6 +3,7 @@
 //! one is an extra workspace at its own host path, read-only or read-write, and a generated kit
 //! tells the agent where they are and what they are for.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -67,6 +68,70 @@ pub struct Entry {
     pub access: Access,
     #[serde(default)]
     pub purpose: String,
+    /// The switch for all sandboxes: mounted into each new or rebuilt sandbox when on.
+    #[serde(default = "listed_before_switches")]
+    pub enabled: bool,
+}
+
+/// An entry an older aisbx wrote has no switch: it was mounted into every sandbox, and stays on.
+fn listed_before_switches() -> bool {
+    true
+}
+
+/// One sandbox's own switches for folders of the host's list, by the path the list gives.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Own {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub on: BTreeSet<PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub off: BTreeSet<PathBuf>,
+}
+
+impl Own {
+    pub fn is_empty(&self) -> bool {
+        self.on.is_empty() && self.off.is_empty()
+    }
+
+    /// This sandbox's switch for `path`, where it has its own.
+    pub fn get(&self, path: &Path) -> Option<bool> {
+        match (self.on.contains(path), self.off.contains(path)) {
+            (true, _) => Some(true),
+            (_, true) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Whether this sandbox mounts `entry`: its own switch, else the switch for all.
+    pub fn mounts(&self, entry: &Entry) -> bool {
+        self.get(&entry.path).unwrap_or(entry.enabled)
+    }
+
+    /// Make `path` `on` here. `global` is the switch for all sandboxes: matching it drops this
+    /// sandbox's own switch.
+    pub fn set(&mut self, path: &Path, on: bool, global: bool) {
+        self.on.remove(path);
+        self.off.remove(path);
+        match (on, on == global) {
+            (_, true) => {}
+            (true, false) => {
+                self.on.insert(path.to_path_buf());
+            }
+            (false, false) => {
+                self.off.insert(path.to_path_buf());
+            }
+        }
+    }
+
+    /// Only the switches for folders on `list` that differ from their switch for all.
+    fn pruned(&self, list: &[Entry]) -> Own {
+        let mut own = Own::default();
+        for e in list {
+            if let Some(on) = self.get(&e.path) {
+                own.set(&e.path, on, e.enabled);
+            }
+        }
+        own
+    }
 }
 
 /// The host's list as `mounts.json` holds it.
@@ -75,6 +140,9 @@ pub struct Config {
     pub version: u32,
     #[serde(default)]
     pub folders: Vec<Entry>,
+    /// Each sandbox's own switches, by sbx name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sandboxes: BTreeMap<String, Own>,
 }
 
 impl Default for Config {
@@ -82,8 +150,39 @@ impl Default for Config {
         Config {
             version: VERSION,
             folders: Vec::new(),
+            sandboxes: BTreeMap::new(),
         }
     }
+}
+
+impl Config {
+    /// The own switches of `sandbox`; empty when it has none.
+    pub fn own(&self, sandbox: &str) -> Own {
+        self.sandboxes.get(sandbox).cloned().unwrap_or_default()
+    }
+
+    /// The folders of the list a sandbox with `own` switches mounts.
+    pub fn mounted(&self, own: &Own) -> Vec<Entry> {
+        mounted(self, own)
+    }
+
+    fn prune(&mut self) {
+        let list = &self.folders;
+        self.sandboxes = std::mem::take(&mut self.sandboxes)
+            .into_iter()
+            .map(|(name, own)| (name, own.pruned(list)))
+            .filter(|(_, own)| !own.is_empty())
+            .collect();
+    }
+}
+
+/// The folders of the host's list a sandbox mounts: each whose own switch is on, or that has none
+/// and is on for all sandboxes.
+pub fn mounted(config: &Config, own: &Own) -> Vec<Entry> {
+    (config.folders.iter())
+        .filter(|e| own.mounts(e))
+        .cloned()
+        .collect()
 }
 
 pub fn config_path(state: &Path) -> PathBuf {
@@ -129,6 +228,7 @@ pub fn update<T>(path: &Path, f: impl FnOnce(&mut Config) -> Result<T>) -> Resul
     let _lock = crate::skill_repos::lock_file(&path.with_extension("json.lock"))?;
     let mut config = load(path)?;
     let out = f(&mut config)?;
+    config.prune();
     for entry in &config.folders {
         check_entry(entry).map_err(anyhow::Error::msg)?;
     }
@@ -205,6 +305,38 @@ pub fn replace(state: &Path, index: usize, entry: Entry) -> Result<()> {
             .get_mut(index)
             .context("the list changed meanwhile; open it again")?;
         *slot = entry;
+        Ok(())
+    })
+}
+
+/// Set the switch for all sandboxes of the folder with this path; whether one was there.
+pub fn set_enabled(state: &Path, path: &Path, on: bool) -> Result<bool> {
+    update(&config_path(state), |config| {
+        let found = config.folders.iter_mut().find(|e| e.path == path);
+        Ok(found.map(|e| e.enabled = on).is_some())
+    })
+}
+
+/// Keep `own` as the switches of `sandbox`, without those equal to the switch for all. No own
+/// switch only drops those kept before.
+pub fn set_own(state: &Path, sandbox: &str, own: Own) -> Result<()> {
+    if own.is_empty() {
+        return forget_sandbox(state, sandbox);
+    }
+    update(&config_path(state), |config| {
+        config.sandboxes.insert(sandbox.to_string(), own);
+        Ok(())
+    })
+}
+
+/// Drop the own switches of a removed sandbox. Without a file nothing is written.
+pub fn forget_sandbox(state: &Path, sandbox: &str) -> Result<()> {
+    let path = config_path(state);
+    if !path.exists() || !load(&path)?.sandboxes.contains_key(sandbox) {
+        return Ok(());
+    }
+    update(&path, |config| {
+        config.sandboxes.remove(sandbox);
         Ok(())
     })
 }
@@ -768,6 +900,7 @@ mod tests {
             path: data.clone(),
             access: Access::Read,
             purpose: String::new(),
+            enabled: true,
         }];
         let planned = plan(Path::new(""), &host, None);
         let folder = &planned.folders[0];
@@ -816,6 +949,7 @@ mod tests {
             path: path.to_path_buf(),
             access,
             purpose: purpose.into(),
+            enabled: true,
         }
     }
 
@@ -858,6 +992,128 @@ mod tests {
             "left as it is"
         );
         fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_planned_only_where_it_is_on_for_the_sandbox() {
+        let root = scratch("switches");
+        let ws = root.join("ws");
+        fs::create_dir_all(&ws).unwrap();
+        let dirs: Vec<PathBuf> = ["a", "b"].iter().map(|d| root.join(d)).collect();
+        for d in &dirs {
+            fs::create_dir_all(d).unwrap();
+        }
+        let mut config = Config {
+            folders: vec![
+                entry(&dirs[0], Access::Read, ""),
+                entry(&dirs[1], Access::Read, ""),
+            ],
+            ..Config::default()
+        };
+        config.folders[1].enabled = false;
+        let planned = |own: &Own| -> Vec<PathBuf> {
+            let host = config.mounted(own);
+            plan(&ws, &host, None)
+                .folders
+                .into_iter()
+                .map(|f| f.path)
+                .collect()
+        };
+        assert_eq!(
+            planned(&Own::default()),
+            [dirs[0].clone()],
+            "on for all, off for all"
+        );
+        let mut own = Own::default();
+        own.set(&dirs[1], true, false);
+        assert_eq!(planned(&own), dirs, "own on over off for all");
+        own.set(&dirs[0], false, true);
+        assert_eq!(planned(&own), [dirs[1].clone()], "own off over on for all");
+        own.set(&dirs[0], true, true);
+        own.set(&dirs[1], false, false);
+        assert!(
+            own.is_empty(),
+            "a switch equal to the one for all is not kept"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_older_list_loads_with_its_folders_on_and_keeps_its_entries() {
+        let state = scratch("old-list");
+        let path = config_path(&state);
+        let old = r#"{
+  "version": 1,
+  "folders": [
+    {
+      "path": "/srv/kb",
+      "access": "write",
+      "purpose": "the knowledge base"
+    },
+    {
+      "path": "/srv/docs"
+    }
+  ]
+}"#;
+        fs::write(&path, old).unwrap();
+        let config = load(&path).unwrap();
+        assert!(config.folders.iter().all(|e| e.enabled), "{config:?}");
+        assert!(config.sandboxes.is_empty());
+        put(&state, entry(Path::new("/srv/new"), Access::Read, "")).unwrap();
+        let config = load(&path).unwrap();
+        assert_eq!(
+            config.folders[0],
+            entry(Path::new("/srv/kb"), Access::Write, "the knowledge base")
+        );
+        assert_eq!(
+            config.folders[1],
+            entry(Path::new("/srv/docs"), Access::Read, "")
+        );
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"enabled\": true"), "{text}");
+        assert!(!text.contains("sandboxes"), "{text}");
+        fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn own_switches_are_kept_by_sandbox_pruned_and_forgotten() {
+        let state = scratch("own");
+        let path = config_path(&state);
+        let (kb, docs) = (Path::new("/srv/kb"), Path::new("/srv/docs"));
+        put(&state, entry(kb, Access::Read, "")).unwrap();
+        put(&state, entry(docs, Access::Read, "")).unwrap();
+        assert!(set_enabled(&state, docs, false).unwrap());
+        assert!(!set_enabled(&state, Path::new("/srv/none"), true).unwrap());
+        let mut own = Own::default();
+        own.set(kb, false, true);
+        own.set(docs, true, false);
+        own.on.insert(PathBuf::from("/srv/gone"));
+        set_own(&state, "box", own).unwrap();
+        set_own(&state, "other", Own::default()).unwrap();
+        let config = load(&path).unwrap();
+        assert_eq!(config.sandboxes.len(), 1);
+        let kept = config.own("box");
+        assert_eq!(
+            kept.on,
+            [docs.to_path_buf()].into(),
+            "a folder off the list is pruned"
+        );
+        assert_eq!(kept.off, [kb.to_path_buf()].into());
+        assert!(remove(&state, kb).unwrap());
+        assert!(load(&path).unwrap().own("box").off.is_empty());
+        assert!(set_enabled(&state, docs, true).unwrap());
+        assert!(
+            load(&path).unwrap().sandboxes.is_empty(),
+            "equal to the switch for all"
+        );
+        let mut own = Own::default();
+        own.set(docs, false, true);
+        set_own(&state, "box", own).unwrap();
+        forget_sandbox(&state, "box").unwrap();
+        assert!(load(&path).unwrap().sandboxes.is_empty());
+        fs::remove_dir_all(&state).unwrap();
+        forget_sandbox(&state, "box").unwrap();
+        assert!(!path.exists(), "nothing to forget writes no file");
     }
 
     #[test]

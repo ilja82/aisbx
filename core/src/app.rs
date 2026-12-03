@@ -528,6 +528,7 @@ impl CreateRow {
             | CreateRow::ModelOn(_) => Some(CreateRow::ModelsFold),
             CreateRow::ConfigFile(_) => Some(CreateRow::FilesFold),
             CreateRow::Skills | CreateRow::StoreSkill(_) => Some(CreateRow::SkillsFold),
+            CreateRow::HostFolder(_) => None,
             CreateRow::StatusLine
             | CreateRow::Ports
             | CreateRow::DenyNetwork
@@ -601,6 +602,9 @@ pub enum CreateRow {
     /// One of the store's skills, by index into [`WorkspaceAnswers::store_skills`]: on, the
     /// sandbox gets it.
     StoreSkill(usize),
+    /// A folder of the host's list, by index into [`WorkspaceAnswers::host_folders`]: on, the
+    /// sandbox mounts it.
+    HostFolder(usize),
     /// Shows or hides the options seldom needed under it: ports, blocked hosts and the MCP
     /// servers ([`WizardState::advanced_open`]).
     AdvancedFold,
@@ -694,6 +698,10 @@ impl CreateForm {
                 git_guard: false,
                 git_offered: false,
                 folders: Default::default(),
+                folders_root: PathBuf::new(),
+                host_folders: Vec::new(),
+                host_notes: Vec::new(),
+                folders_own: Default::default(),
                 extra_folders: Vec::new(),
                 skills: skills_default.safe(),
                 store_skills: Vec::new(),
@@ -859,6 +867,43 @@ impl CreateForm {
             .is_some_and(|skill| self.workspace.store_own.get(skill).is_some())
     }
 
+    /// Whether the new sandbox mounts host-list folder `i`: its own switch, else the one for all.
+    pub fn host_folder_on(&self, i: usize) -> bool {
+        (self.workspace.host_folders.get(i)).is_some_and(|e| self.workspace.folders_own.mounts(e))
+    }
+
+    /// Whether host-list folder `i`'s switch here is the sandbox's own, not the one for all.
+    pub fn host_folder_own(&self, i: usize) -> bool {
+        (self.workspace.host_folders.get(i))
+            .is_some_and(|e| self.workspace.folders_own.get(&e.path).is_some())
+    }
+
+    /// Space, ↵ and a click on a host folder's row: switch it the other way for this sandbox,
+    /// and plan the folders again.
+    pub(crate) fn toggle_host_folder(&mut self, i: usize) {
+        let on = !self.host_folder_on(i);
+        let Some(entry) = self.workspace.host_folders.get(i).cloned() else {
+            return;
+        };
+        self.workspace
+            .folders_own
+            .set(&entry.path, on, entry.enabled);
+        self.replan_folders();
+    }
+
+    /// [`WorkspaceAnswers::folders`] again from the host's list as read and this sandbox's
+    /// switches.
+    pub fn replan_folders(&mut self) {
+        let ws = &mut self.workspace;
+        let host: Vec<folders::Entry> = (ws.host_folders.iter())
+            .filter(|e| ws.folders_own.mounts(e))
+            .cloned()
+            .collect();
+        let mut plan = folders::plan(&ws.folders_root, &host, model::home_dir().as_deref());
+        plan.notes.splice(0..0, ws.host_notes.iter().cloned());
+        ws.folders = plan;
+    }
+
     /// Space, ↵ and a click on a store skill's row: switch it the other way for this sandbox.
     pub(crate) fn toggle_store_skill(&mut self, i: usize) {
         let on = !self.store_skill_on(i);
@@ -975,6 +1020,7 @@ impl CreateForm {
         if self.start_dir_offered(catalog) {
             rows.push(CreateRow::StartDir);
         }
+        rows.extend((0..self.workspace.host_folders.len()).map(CreateRow::HostFolder));
         rows.extend((0..self.workspace.extra_folders.len()).map(CreateRow::Folder));
         rows.push(CreateRow::FolderAdd);
         rows.push(CreateRow::Clone);
@@ -1632,7 +1678,18 @@ impl FoldersForm {
         };
         match row {
             FoldersRow::Folder(i) => match self.folders.get(i) {
-                Some(f) => Help::new(f.path.display().to_string(), said(f.access)),
+                Some(f) => Help::new(
+                    f.path.display().to_string(),
+                    format!(
+                        "{} {} Space switches it for all sandboxes; a sandbox can differ \
+                         (its create form, or f).",
+                        said(f.access),
+                        match f.enabled {
+                            true => "On: every new or rebuilt sandbox mounts it.",
+                            false => "Off: only a sandbox switched on for it mounts it.",
+                        }
+                    ),
+                ),
                 None => Help::new("", ""),
             },
             FoldersRow::Path => Help::new(
@@ -1657,8 +1714,9 @@ impl FoldersForm {
 }
 
 /// What the host folders screen says under its title.
-pub const FOLDERS_NOTE: &str = "Every sandbox mounts these folders too, from its next create or \
-     rebuild. The agent learns what each folder is for.";
+pub const FOLDERS_NOTE: &str = "Every sandbox mounts the folders switched on here, from its next \
+     create or rebuild; space switches one. A sandbox can differ (its create form, or f). The \
+     agent learns what each folder is for.";
 
 /// A focusable line of one sandbox's folders screen (`f`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1666,6 +1724,9 @@ pub enum SandboxFoldersRow {
     /// One folder of the sandbox's list, by index into [`SandboxFoldersForm::folders`]: ←→ or
     /// space switch its access, `d` drops it.
     Folder(usize),
+    /// One folder of the host's list, by index into [`SandboxFoldersForm::host`]: space switches
+    /// it for this sandbox.
+    Host(usize),
     Path,
     /// Opens the folder picker on the host; Use puts the picked folder into Path.
     Browse,
@@ -1691,6 +1752,12 @@ pub struct SandboxFoldersForm {
     pub folders: Vec<String>,
     /// The list as the registry held it when the screen opened.
     pub original: Vec<String>,
+    /// The host's list when the screen opened, each with its switch for all sandboxes.
+    pub host: Vec<folders::Entry>,
+    /// This sandbox's own switches for those, being edited ([`folders::Own`]).
+    pub own: folders::Own,
+    /// Its own switches as `mounts.json` held them when the screen opened.
+    pub own_original: folders::Own,
     pub path: TextInput,
     pub access: folders::Access,
     pub focus: usize,
@@ -1704,6 +1771,7 @@ impl SandboxFoldersForm {
         let mut rows: Vec<SandboxFoldersRow> = (0..self.folders.len())
             .map(SandboxFoldersRow::Folder)
             .collect();
+        rows.extend((0..self.host.len()).map(SandboxFoldersRow::Host));
         rows.extend([
             SandboxFoldersRow::Path,
             SandboxFoldersRow::Browse,
@@ -1720,9 +1788,34 @@ impl SandboxFoldersForm {
         rows[self.focus.min(rows.len() - 1)]
     }
 
-    /// Has the list changed since the screen opened?
+    /// Has the list or a host folder's switch changed since the screen opened?
     pub fn changed(&self) -> bool {
-        self.folders != self.original
+        self.folders != self.original || self.host_changes().next().is_some()
+    }
+
+    /// Whether this sandbox mounts host folder `i`: its own switch, else the one for all.
+    pub fn host_on(&self, i: usize) -> bool {
+        self.host.get(i).is_some_and(|e| self.own.mounts(e))
+    }
+
+    /// Whether host folder `i`'s switch here is the sandbox's own, not the one for all.
+    pub fn host_own(&self, i: usize) -> bool {
+        (self.host.get(i)).is_some_and(|e| self.own.get(&e.path).is_some())
+    }
+
+    /// The host folders whose switch for this sandbox changed, each with its new state.
+    pub fn host_changes(&self) -> impl Iterator<Item = (&folders::Entry, bool)> {
+        (self.host.iter())
+            .map(|e| (e, self.own.mounts(e)))
+            .filter(|(e, on)| self.own_original.mounts(e) != *on)
+    }
+
+    fn toggle_host(&mut self, i: usize) {
+        let Some(entry) = self.host.get(i) else {
+            return;
+        };
+        let on = !self.own.mounts(entry);
+        self.own.set(&entry.path, on, entry.enabled);
     }
 
     /// The host path of folder `i` with `~` for home, and its access.
@@ -1753,6 +1846,18 @@ impl SandboxFoldersForm {
                 ),
                 None => Help::new("", ""),
             },
+            SandboxFoldersRow::Host(i) => match self.host.get(i) {
+                Some(e) => Help::new(
+                    model::tilde(&e.path),
+                    format!(
+                        "From the host folders (F), {}. Space switches it for this sandbox; for \
+                         all sandboxes it is {}.",
+                        e.access.label(),
+                        if e.enabled { "on" } else { "off" }
+                    ),
+                ),
+                None => Help::new("", ""),
+            },
             SandboxFoldersRow::Path => Help::new(
                 "folder",
                 "A folder on this computer, such as ~/notes. Not in the workspace, not your home \
@@ -1778,8 +1883,8 @@ impl SandboxFoldersForm {
 
 /// What a sandbox's folders screen says under its title.
 pub const SANDBOX_FOLDERS_NOTE: &str = "The folders this sandbox mounts beside its workspace, \
-     each at its own path. A change applies with a rebuild, which keeps the workspace and the \
-     session history. The host folders (F) come on top.";
+     each at its own path, and the host folders (F) switched on for it. A change applies with a \
+     rebuild, which keeps the workspace and the session history.";
 
 /// A focusable line in the `A` form of a LiteLLM sandbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3029,6 +3134,8 @@ pub struct Registered {
     pub extra_folders: Vec<String>,
     /// Its own store-skill switches, from the form ([`store_skills::Own`]).
     pub store_skills: store_skills::Own,
+    /// Its own switches for the host's folders, from the form ([`folders::Own`]).
+    pub folders: folders::Own,
     /// The guest page size it was created with (`--page-size`); `None` is sbx's default.
     pub page_size: Option<&'static str>,
 }
@@ -3574,15 +3681,33 @@ impl App {
     fn refresh_form_folders(&self, form: &mut CreateForm) {
         let root = form.workspace_root(&self.cwd);
         form.workspace.git_offered = root.join(".git").is_dir();
-        form.workspace.folders = self.folder_plan(&root);
+        let (host, notes) = match folders::load(&folders::config_path(&self.mounts_state)) {
+            Ok(config) => (config.folders, Vec::new()),
+            Err(e) => (Vec::new(), vec![format!("{e:#}")]),
+        };
+        form.workspace.folders_root = root;
+        form.workspace.host_folders = host;
+        form.workspace.host_notes = notes;
+        form.replan_folders();
     }
 
-    /// The host folders a sandbox on `workspace` mounts beside it ([`folders::plan`]): those its
-    /// `companion.json` names and the host's list. A host list that does not load mounts none of
-    /// it, and says why.
-    pub fn folder_plan(&self, workspace: &Path) -> folders::Plan {
+    /// The host folders the sandbox `sandbox` on `workspace` mounts beside it
+    /// ([`folders::plan`]): those its `companion.json` names and those of the host's list that are
+    /// on for it ([`folders::mounted`]). A host list that does not load mounts none of it, and
+    /// says why.
+    pub fn folder_plan(&self, workspace: &Path, sandbox: &str) -> folders::Plan {
+        self.folder_plan_with(workspace, |config| config.own(sandbox))
+    }
+
+    /// [`App::folder_plan`] with the own switches `own` gives, for a sandbox still in its
+    /// create form.
+    pub fn folder_plan_with(
+        &self,
+        workspace: &Path,
+        own: impl FnOnce(&folders::Config) -> folders::Own,
+    ) -> folders::Plan {
         let (host, mut notes) = match folders::load(&folders::config_path(&self.mounts_state)) {
-            Ok(config) => (config.folders, Vec::new()),
+            Ok(config) => (config.mounted(&own(&config)), Vec::new()),
             Err(e) => (Vec::new(), vec![format!("{e:#}")]),
         };
         let mut plan = folders::plan(workspace, &host, model::home_dir().as_deref());
@@ -4234,6 +4359,9 @@ impl App {
             if let Err(e) = self.change_switches(|s| s.forget_sandbox(name)) {
                 self.set_error(e);
             }
+            if let Err(e) = folders::forget_sandbox(&self.mounts_state, name) {
+                self.set_error(format!("{e:#}"));
+            }
         }
         if let Some(token) = &post.drop_token_kit {
             if let Err(e) = tokens::remove_kit(token) {
@@ -4246,6 +4374,9 @@ impl App {
             let own = made.store_skills.clone();
             if let Err(e) = self.change_switches(|s| s.replace_own(&made.name, own)) {
                 self.set_error(e);
+            }
+            if let Err(e) = folders::set_own(&self.mounts_state, &made.name, made.folders.clone()) {
+                self.set_error(format!("{e:#}"));
             }
             self.registry
                 .set_display_name(&made.name, Some(made.label.clone()));
@@ -5057,7 +5188,9 @@ impl App {
                 // The folder rows and the Path field only take the cursor.
                 if !matches!(
                     rows[index],
-                    SandboxFoldersRow::Folder(_) | SandboxFoldersRow::Path
+                    SandboxFoldersRow::Folder(_)
+                        | SandboxFoldersRow::Host(_)
+                        | SandboxFoldersRow::Path
                 ) {
                     self.on_key(KeyEvent::from(KeyCode::Enter));
                 }
@@ -10139,6 +10272,11 @@ impl App {
                     self.delete_folder(i);
                 }
             }
+            KeyCode::Char(' ') => {
+                if let FoldersRow::Folder(i) = row {
+                    self.switch_folder(i);
+                }
+            }
             KeyCode::Char('n') => {
                 form.editing = None;
                 form.path = TextInput::default();
@@ -10239,7 +10377,12 @@ impl App {
             Ok(path) => path,
             Err(why) => return self.set_error(why),
         };
+        let enabled = match form.editing {
+            Some(i) => form.folders.get(i).is_some_and(|f| f.enabled),
+            None => (form.folders.iter()).any(|f| f.path == path && f.enabled),
+        };
         let entry = folders::Entry {
+            enabled,
             path: path.clone(),
             access: form.access,
             purpose: form
@@ -10278,6 +10421,35 @@ impl App {
         });
     }
 
+    /// Flip the switch for all sandboxes of the folder at `i` on the host folders screen.
+    pub fn switch_folder(&mut self, i: usize) {
+        let Screen::Folders(form) = &self.screen else {
+            return;
+        };
+        if form.error.is_some() {
+            return self.set_error("the list does not load, so it is left as it is");
+        }
+        let Some((path, on)) = form.folders.get(i).map(|f| (f.path.clone(), !f.enabled)) else {
+            return;
+        };
+        if let Err(e) = folders::set_enabled(&self.mounts_state, &path, on) {
+            return self.set_error(format!("{e:#}"));
+        }
+        self.open_folders(Some(&path));
+        self.set_info(match on {
+            true => format!(
+                "{} on — every sandbox mounts it from its next create or rebuild, unless \
+                 switched off there",
+                path.display()
+            ),
+            false => format!(
+                "{} off — only sandboxes switched on for it mount it, from their next create \
+                 or rebuild",
+                path.display()
+            ),
+        });
+    }
+
     fn delete_folder(&mut self, i: usize) {
         let Screen::Folders(form) = &self.screen else {
             return;
@@ -10304,16 +10476,28 @@ impl App {
     fn action_sandbox_folders(&mut self) {
         let Some(sb) = self.selected() else { return };
         let recorded = self.registry.extra_folders(&sb.name);
-        let form = SandboxFoldersForm {
+        let config = folders::load(&folders::config_path(&self.mounts_state));
+        let (host, own) = match &config {
+            Ok(config) => (config.folders.clone(), config.own(&sb.name)),
+            Err(_) => Default::default(),
+        };
+        let mut form = SandboxFoldersForm {
             sandbox: sb.name.clone(),
             workspace: sb.workspace.clone(),
-            // The cursor opens on the Path field, below the list.
-            focus: recorded.len(),
             folders: recorded.clone(),
             original: recorded,
+            host,
+            own: own.clone(),
+            own_original: own,
             ..Default::default()
         };
+        form.focus = (form.rows().iter())
+            .position(|r| *r == SandboxFoldersRow::Path)
+            .unwrap_or(0);
         self.screen = Screen::SandboxFolders(form);
+        if let Err(e) = config {
+            self.set_error(format!("{e:#}"));
+        }
     }
 
     fn sandbox_folders_key(&mut self, key: KeyEvent) {
@@ -10361,6 +10545,11 @@ impl App {
             {
                 self.browse_sandbox_folder()
             }
+            KeyCode::Char(' ') => {
+                if let SandboxFoldersRow::Host(i) = row {
+                    form.toggle_host(i);
+                }
+            }
             KeyCode::Left | KeyCode::Right => {
                 let delta = if key.code == KeyCode::Left { -1 } else { 1 };
                 if let Some(next) =
@@ -10389,6 +10578,7 @@ impl App {
                 SandboxFoldersRow::Apply => self.apply_sandbox_folders(),
                 SandboxFoldersRow::Close => self.screen = Screen::List,
                 SandboxFoldersRow::Folder(_) => form.focus = step(form.focus, 1),
+                SandboxFoldersRow::Host(i) => form.toggle_host(i),
             },
             _ => {}
         }
@@ -10459,7 +10649,7 @@ impl App {
         if form.access == folders::Access::Read {
             spec.push_str(":ro");
         }
-        let plan = self.folder_plan(&form.workspace);
+        let plan = self.folder_plan(&form.workspace, &form.sandbox);
         let wanted: Vec<&str> = (form.folders.iter().map(String::as_str))
             .chain([spec.as_str()])
             .collect();
@@ -10478,7 +10668,9 @@ impl App {
         form.folders.push(added.sbx_spec());
         form.path = TextInput::default();
         form.access = folders::Access::Read;
-        form.focus = form.folders.len();
+        form.focus = (form.rows().iter())
+            .position(|r| *r == SandboxFoldersRow::Path)
+            .unwrap_or(0);
         self.set_info(format!(
             "{} added ({}) — Apply rebuilds the sandbox to mount it",
             model::tilde(&added.path),
@@ -10495,7 +10687,8 @@ impl App {
             self.screen = Screen::List;
             return self.set_info("No folder changed — the sandbox stays as it is");
         }
-        let plan = self.folder_plan(&form.workspace);
+        let own = form.own.clone();
+        let plan = self.folder_plan_with(&form.workspace, |_| own.clone());
         let home = model::home_dir();
         let (_, problems) = folders::extras_of(
             form.folders.iter().map(String::as_str),
@@ -10538,6 +10731,27 @@ impl App {
         }
         if !dropped.is_empty() {
             body.push(format!("No longer mounting {}.", dropped.join(", ")));
+        }
+        let (on, off): (Vec<_>, Vec<_>) = form.host_changes().partition(|(_, on)| *on);
+        let host = |list: Vec<(&folders::Entry, bool)>| {
+            (list.iter())
+                .map(|(e, _)| format!("{} ({})", model::tilde(&e.path), e.access.label()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if !on.is_empty() {
+            body.push(format!("Mounting the host folders {}.", host(on)));
+        }
+        if !off.is_empty() {
+            body.push(format!(
+                "No longer mounting the host folders {}.",
+                host(off)
+            ));
+        }
+        if form.host_changes().next().is_some() {
+            if let Err(e) = folders::set_own(&self.mounts_state, &name, own) {
+                return self.set_error(format!("could not save the folder switches: {e:#}"));
+            }
         }
         body.push(
             "sbx fixes a sandbox's folders when it creates it, so the sandbox is rebuilt. The \
@@ -11088,6 +11302,7 @@ impl App {
             git_guard,
             typed_folders,
             store_own,
+            folders_own,
             page_size,
         ) = {
             let Screen::Create(form) = &self.screen else {
@@ -11139,6 +11354,7 @@ impl App {
                     true => form.workspace.store_own.clone(),
                     false => store_skills::Own::default(),
                 },
+                form.workspace.folders_own.clone(),
                 form.workspace.page_size,
             )
         };
@@ -11193,7 +11409,7 @@ impl App {
             notes,
         } = model::kit_mounts_in(&addons, self.host_home.as_deref(), &self.mounts_state);
         let stage_mount = model::take_stage_mount(&mut ro_mounts, &self.mounts_state);
-        let mut folder_plan = self.folder_plan(&workspace);
+        let mut folder_plan = self.folder_plan_with(&workspace, |_| folders_own.clone());
         let home = model::home_dir();
         let picked = typed_folders.iter().map(String::as_str);
         let (extra, problems) = folders::extras_of(picked, &folder_plan, home.as_deref());
@@ -11319,6 +11535,7 @@ impl App {
                     static_mcp: static_mcp.clone(),
                     extra_folders,
                     store_skills: store_own.clone(),
+                    folders: folders_own,
                     page_size,
                 }),
                 auth: use_token.then(|| AuthRecord::named(&name, &token_name)),
@@ -11908,7 +12125,7 @@ impl App {
         // The host folders as the lists say now, those picked for this sandbox alone, and the
         // `.git` guard the sandbox has.
         let git_guard = folders::has_git_guard(&sb.workspace, &sb.ro_mounts);
-        let mut folder_plan = self.folder_plan(&sb.workspace);
+        let mut folder_plan = self.folder_plan(&sb.workspace, name);
         let recorded = self.registry.extra_folders(name);
         let home = model::home_dir();
         let (extra, problems) = folders::extras_of(
@@ -13770,6 +13987,7 @@ mod tests {
             path: root.join("kb"),
             access: folders::Access::Read,
             purpose: "the knowledge base".into(),
+            enabled: true,
         };
         folders::put(&state, kb).unwrap();
         let mut app = App::for_test(Catalog::load().unwrap(), Vec::new());
@@ -13809,6 +14027,98 @@ mod tests {
     }
 
     #[test]
+    fn the_wizard_switches_host_folders_for_one_sandbox_and_a_rebuild_keeps_them() {
+        let root = crate::testkit::scratch("host-folder-switches");
+        for d in ["ws", "kb", "notes", "state"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let root = crate::sbx::plain_path(std::fs::canonicalize(&root).unwrap());
+        let state = root.join("state");
+        for (dir, enabled) in [("kb", true), ("notes", false)] {
+            let entry = folders::Entry {
+                path: root.join(dir),
+                access: folders::Access::Read,
+                purpose: String::new(),
+                enabled,
+            };
+            folders::put(&state, entry).unwrap();
+        }
+        let mut app = App::for_test(Catalog::load().unwrap(), Vec::new());
+        app.cwd = root.join("ws");
+        app.mounts_state = state.clone();
+        let kb = format!("{}:ro", root.join("kb").display());
+        let notes = format!("{}:ro", root.join("notes").display());
+
+        app.open_create();
+        let Screen::Create(form) = &mut app.screen else {
+            panic!("the create form");
+        };
+        assert_eq!(form.workspace.host_folders.len(), 2);
+        assert!(form.host_folder_on(0) && !form.host_folder_on(1));
+        assert!(!form.host_folder_own(0) && !form.host_folder_own(1));
+        let rows = form.rows(&app.catalog);
+        assert!(rows.contains(&CreateRow::HostFolder(1)), "{rows:?}");
+        form.toggle_host_folder(1);
+        form.toggle_host_folder(1);
+        assert!(
+            form.workspace.folders_own.is_empty(),
+            "back to the switch for all"
+        );
+        form.toggle_host_folder(0);
+        form.toggle_host_folder(1);
+        assert!(!form.host_folder_on(0) && form.host_folder_on(1));
+        assert!(form.host_folder_own(0) && form.host_folder_own(1));
+        let planned = form.workspace.folders.sbx_specs();
+        assert_eq!(planned, std::slice::from_ref(&notes));
+        let form = form.clone();
+        let review = form.review(&app);
+        let shown = crate::model::tilde(&root.join("notes"));
+        assert!(
+            review.mounts.iter().any(|m| m.contains(&shown)),
+            "{:?}",
+            review.mounts
+        );
+        let hidden = crate::model::tilde(&root.join("kb"));
+        assert!(
+            !review.mounts.iter().any(|m| m.contains(&hidden)),
+            "{:?}",
+            review.mounts
+        );
+
+        press_create_only(&mut app);
+        let Some(Modal::Running(_, pending)) = app.modal.take() else {
+            panic!("a job was started: {:?}", app.status)
+        };
+        let create = &pending.steps[0].argv;
+        assert!(create.contains(&notes), "{create:?}");
+        assert!(!create.contains(&kb), "{create:?}");
+        let name = pending.post.register.as_ref().unwrap().name.clone();
+        app.apply_post(&pending.post);
+        let config = folders::load(&folders::config_path(&state)).unwrap();
+        let own = config.own(&name);
+        assert_eq!(own.off, [root.join("kb")].into());
+        assert_eq!(own.on, [root.join("notes")].into());
+        assert_eq!(
+            app.folder_plan(&root.join("ws"), &name).sbx_specs(),
+            std::slice::from_ref(&notes),
+            "a rebuild mounts what the create did"
+        );
+        folders::set_enabled(&state, &root.join("kb"), false).unwrap();
+        let own = folders::load(&folders::config_path(&state))
+            .unwrap()
+            .own(&name);
+        assert_eq!(own.on, [root.join("notes")].into(), "kept");
+        assert!(own.off.is_empty(), "equal to the switch for all now");
+        app.apply_post(&PostJob {
+            forget: Some(name.clone()),
+            ..Default::default()
+        });
+        let config = folders::load(&folders::config_path(&state)).unwrap();
+        assert!(config.sandboxes.is_empty(), "{:?}", config.sandboxes);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn a_create_mounts_its_own_folders_at_their_targets_and_records_them() {
         let root = std::env::temp_dir().join(format!("aisbx-tests-extras-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -13821,6 +14131,7 @@ mod tests {
             path: root.join("kb"),
             access: folders::Access::Read,
             purpose: String::new(),
+            enabled: true,
         };
         folders::put(&state, kb).unwrap();
         let mut app = App::for_test(Catalog::load().unwrap(), Vec::new());
@@ -13889,12 +14200,15 @@ mod tests {
                 path: "/srv/kb".into(),
                 access: folders::Access::Read,
                 purpose: String::new(),
+                enabled: true,
             }],
             ..Default::default()
         };
         assert_eq!(
             form.help(FoldersRow::Folder(0)).text,
-            "Read-only: nothing in the sandbox can change it."
+            "Read-only: nothing in the sandbox can change it. On: every new or rebuilt sandbox \
+             mounts it. Space switches it for all sandboxes; a sandbox can differ (its create \
+             form, or f)."
         );
         let access = form.help(FoldersRow::Access).text;
         for value in folders::Access::ALL {
@@ -13945,8 +14259,9 @@ mod tests {
             path: PathBuf::from("/srv/kb"),
             access: folders::Access::Write,
             purpose: "the knowledge base".into(),
+            enabled: false,
         };
-        assert_eq!(saved, [kb]);
+        assert_eq!(saved, [kb], "a new folder starts off");
         let Screen::Folders(form) = &app.screen else {
             panic!("still the folders screen");
         };
@@ -13955,6 +14270,15 @@ mod tests {
             FoldersRow::Folder(0),
             "on the folder just saved"
         );
+        key(&mut app, KeyCode::Char(' '));
+        let on =
+            |state: &Path| folders::load(&folders::config_path(state)).unwrap().folders[0].enabled;
+        assert!(on(&state), "space switches it on for all sandboxes");
+        let Screen::Folders(form) = &app.screen else {
+            panic!("still the folders screen");
+        };
+        assert!(form.folders[0].enabled);
+        assert_eq!(form.focused(), FoldersRow::Folder(0));
         // ↵ puts it in the fields; ↵ on the folder field skips Browse; Save changes it in place.
         key(&mut app, KeyCode::Enter);
         key(&mut app, KeyCode::Enter);
@@ -13973,6 +14297,7 @@ mod tests {
             .folders;
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].access, folders::Access::Read);
+        assert!(saved[0].enabled, "an edit keeps the switch");
         // A relative path is refused and saves nothing.
         app.open_folders(None);
         typed(&mut app, "relative");
@@ -14409,6 +14734,7 @@ mod tests {
                 static_mcp: Vec::new(),
                 extra_folders: Vec::new(),
                 store_skills: Default::default(),
+                folders: Default::default(),
                 page_size: Some("16k"),
             }),
             ..Default::default()
@@ -17012,6 +17338,7 @@ mod tests {
             path: root.join("kb"),
             access: folders::Access::Write,
             purpose: String::new(),
+            enabled: true,
         };
         folders::put(&app.mounts_state, kb).unwrap();
         let confirm = app
@@ -17462,6 +17789,55 @@ mod tests {
             body.contains("No longer mounting ") && body.contains("/data"),
             "{body}"
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn f_switches_a_host_folder_for_this_sandbox_and_the_rebuild_follows() {
+        let (mut app, root, name) =
+            on_sandbox_folders("aisbx-tests-sbx-folders-host", &["ROOT/data:ro"]);
+        let more = root.join("more");
+        let entry = folders::Entry {
+            path: more.clone(),
+            access: folders::Access::Read,
+            purpose: String::new(),
+            enabled: true,
+        };
+        folders::put(&app.mounts_state, entry).unwrap();
+        app.screen = Screen::List;
+        app.perform(Action::SandboxFolders);
+        let form = sandbox_folders(&app);
+        assert_eq!(form.host.len(), 1);
+        assert!(form.host_on(0) && !form.host_own(0));
+        assert_eq!(form.focused(), SandboxFoldersRow::Path);
+        let at = (form.rows().iter())
+            .position(|r| *r == SandboxFoldersRow::Host(0))
+            .unwrap();
+        if let Screen::SandboxFolders(form) = &mut app.screen {
+            form.focus = at;
+        }
+        app.on_key(KeyEvent::from(KeyCode::Char(' ')));
+        let form = sandbox_folders(&app);
+        assert!(!form.host_on(0) && form.host_own(0));
+        assert!(form.changed());
+        app.apply_sandbox_folders();
+        let Some(Modal::Confirm(confirm)) = &app.modal else {
+            panic!("no rebuild confirmation: {:?}", app.status);
+        };
+        let create = (confirm.job.steps.iter())
+            .find(|s| s.argv.get(1).is_some_and(|a| a == "create"))
+            .unwrap();
+        let spec = format!("{}:ro", more.display());
+        assert!(!create.argv.contains(&spec), "{:?}", create.argv);
+        let body = confirm.body.join("\n");
+        assert!(
+            body.contains("No longer mounting the host folders"),
+            "{body}"
+        );
+        let own = folders::load(&folders::config_path(&app.mounts_state))
+            .unwrap()
+            .own(&name);
+        assert_eq!(own.off, [more.clone()].into());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -18771,6 +19147,7 @@ mod tests {
                 static_mcp: Vec::new(),
                 extra_folders: Vec::new(),
                 store_skills: own.clone(),
+                folders: Default::default(),
                 page_size: None,
             }),
             ..Default::default()

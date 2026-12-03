@@ -1272,6 +1272,61 @@ fn the_shared_skills_fold_ticks_the_store_skills_as_core_does() {
     assert_eq!(create(&mut w), want);
 }
 
+/// The host's folders on the Workspace step: a tick each, at its switch for all sandboxes, *Own*
+/// where this sandbox differs. A click ticks as Space does through core, and the create carries
+/// the same switches.
+#[test]
+fn the_host_folders_tick_as_core_does() {
+    use aisbx_core::folders;
+    let base = testkit::scratch("gui-host-folders");
+    for d in ["kb", "proj", "state"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    let base = aisbx_core::sbx::plain_path(std::fs::canonicalize(&base).unwrap());
+    let entry = folders::Entry {
+        path: base.join("kb"),
+        access: folders::Access::Read,
+        purpose: String::new(),
+        enabled: false,
+    };
+    folders::put(&base.join("state"), entry).unwrap();
+    let at = base.clone();
+    let setup = move |app: &mut App| {
+        app.cwd = at.join("proj");
+        app.mounts_state = at.join("state");
+    };
+    let mut w = Win::new(golden_app(&setup));
+    w.size = egui::vec2(1200.0, 1100.0);
+    w.type_text("n");
+    run(&mut w, &[Do::Walk(CreateStep::Workspace)]);
+    w.frame(Vec::new());
+    step_text(&w, "Host folders");
+    let kb = step_text(&w, &model::tilde(&base.join("kb")));
+    assert!(!form(&w.app).host_folder_on(0));
+    assert!(!w.drawn.iter().any(|t| t == crate::wizard::OWN));
+    click(&mut w, kb.center());
+    w.frame(Vec::new());
+    assert!(form(&w.app).host_folder_on(0) && form(&w.app).host_folder_own(0));
+    step_text(&w, crate::wizard::OWN);
+
+    let create = |d: &mut dyn Driver| -> String {
+        d.save();
+        let Some(Modal::Running(_, pending)) = d.app_mut().modal.take() else {
+            panic!("the create started: {:?}", d.app().status)
+        };
+        let own = (pending.post.register.as_ref()).map(|r| r.folders.clone());
+        format!("{own:?} {:?}", pending.steps[0].argv)
+    };
+    let mut core = Core(golden_app(&setup));
+    core.0.open_create();
+    let tick = Do::Tick(CreateRow::HostFolder(0));
+    run(&mut core, &[Do::Walk(CreateStep::Workspace), tick]);
+    let want = create(&mut core);
+    assert!(want.contains("kb:ro"), "{want}");
+    assert_eq!(create(&mut w), want);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
 #[test]
 fn a_click_on_a_segment_or_a_tile_picks_that_value() {
     let beta = testkit::connection("beta", "https://beta.example.org");
