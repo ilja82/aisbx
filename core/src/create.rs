@@ -338,6 +338,15 @@ pub struct WorkspaceAnswers {
     /// The host folders the sandbox mounts beside the workspace ([`crate::folders::plan`]), read
     /// when the form opens and when the mounted folder changes.
     pub folders: crate::folders::Plan,
+    /// The workspace `folders` was planned for.
+    pub folders_root: std::path::PathBuf,
+    /// The host's list when the form opened, each with its switch for all sandboxes.
+    pub host_folders: Vec<crate::folders::Entry>,
+    /// Why the host's list did not load, put first in `folders`' notes.
+    pub host_notes: Vec<String>,
+    /// This sandbox's own switches against those ([`crate::folders::Own`]). `App::submit_create`
+    /// keeps them in `mounts.json`, so a rebuild mounts the same folders.
+    pub folders_own: crate::folders::Own,
     /// More host folders for this sandbox alone, picked one at a time, each as sbx takes an extra
     /// workspace: `PATH` or `PATH:ro` ([`CreateForm::extra_folders`]). `App::submit_create`
     /// writes them to the registry, so a rebuild mounts them again.
@@ -398,6 +407,7 @@ impl CreateRow {
             CreateRow::Addon(_) => CreateStep::Kits,
             CreateRow::Name
             | CreateRow::StartDir
+            | CreateRow::HostFolder(_)
             | CreateRow::Folder(_)
             | CreateRow::FolderAdd
             | CreateRow::Clone
@@ -1951,6 +1961,7 @@ impl CreateForm {
                     CreateRow::Mcp(i) => self.toggle_mcp(i),
                     CreateRow::McpNone => self.toggle_no_mcp(),
                     CreateRow::StoreSkill(i) => self.toggle_store_skill(i),
+                    CreateRow::HostFolder(i) => self.toggle_host_folder(i),
                     CreateRow::Clone => self.workspace.clone = !self.workspace.clone,
                     CreateRow::GitGuard => self.workspace.git_guard = !self.workspace.git_guard,
                     CreateRow::Skills => self.workspace.skills = self.workspace.skills.toggled(),
@@ -2061,6 +2072,7 @@ impl CreateForm {
                 CreateRow::Mcp(i) => self.toggle_mcp(i),
                 CreateRow::McpNone => self.toggle_no_mcp(),
                 CreateRow::StoreSkill(i) => self.toggle_store_skill(i),
+                CreateRow::HostFolder(i) => self.toggle_host_folder(i),
                 CreateRow::Name
                 | CreateRow::TokenName
                 | CreateRow::Token
@@ -2788,6 +2800,28 @@ impl CreateForm {
                     }
                 },
             ),
+            CreateRow::HostFolder(i) => {
+                let Some(entry) = ws.host_folders.get(i) else {
+                    return Help::new("", "");
+                };
+                let path = crate::model::tilde(&entry.path);
+                let all = match entry.enabled {
+                    true => "on",
+                    false => "off",
+                };
+                let own = match self.host_folder_own(i) {
+                    true => format!(" This switch is set here; for all sandboxes it is {all}."),
+                    false => format!(" For all sandboxes it is {all} too."),
+                };
+                Help::new(
+                    path.clone(),
+                    format!(
+                        "When on, the sandbox mounts {path} {}, from the host folders (F). \
+                         Otherwise, it does not.{own}",
+                        entry.access.label()
+                    ),
+                )
+            }
             CreateRow::StoreSkill(i) => {
                 let Some(skill) = ws.store_skills.get(i) else {
                     return Help::new("", "");

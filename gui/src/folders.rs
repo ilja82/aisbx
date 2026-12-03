@@ -6,7 +6,7 @@
 //! a field to add one, and Apply, which saves the list and offers the rebuild that mounts it.
 
 use aisbx_core::app::{
-    App, FoldersRow, Hit, SandboxFoldersRow, Screen, FOLDERS_NOTE, SANDBOX_FOLDERS_NOTE,
+    App, FoldersRow, Hit, SandboxFoldersRow, Screen, FOLDERS_NOTE, SANDBOX_FOLDERS_NOTE, SET_HERE,
 };
 use aisbx_core::folders::Access;
 use aisbx_core::input::{KeyCode, KeyEvent};
@@ -40,6 +40,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
     let mut picked = None;
     let mut action = None;
     let mut access = None;
+    let mut switched = None;
     let mut key = None;
 
     // Save says what it does: the fields add a folder, or change the one being edited.
@@ -83,14 +84,15 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
                             value: false,
                         }),
                         actions: &labels,
-                        switch: None,
+                        switch: Some(f.enabled),
                         reserve,
                         selected: list.is_focused(i),
                         rule: n > 0,
                     };
-                    // No notes under the selected one: its buttons say what it offers, and the
-                    // page's note says when a change takes effect.
                     let got = page::item(ui, item, list.follows(i), |_| {});
+                    if got.switch {
+                        switched = Some(i);
+                    }
                     if got.item {
                         picked = Some(i);
                     }
@@ -175,7 +177,10 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
             }
         }
     });
-    if let Some((i, code)) = action {
+    if let Some(i) = switched {
+        app.click(Hit::FormFocus(i));
+        app.on_key(KeyEvent::from(KeyCode::Char(' ')));
+    } else if let Some((i, code)) = action {
         app.click(Hit::FormFocus(i));
         app.on_key(KeyEvent::from(code));
     } else if let Some(i) = picked {
@@ -215,6 +220,7 @@ pub fn show_sandbox(ui: &mut egui::Ui, app: &mut App) {
     let mut picked = None;
     let mut action = None;
     let mut access = None;
+    let mut switched = None;
     let label = (app.sandboxes.iter())
         .find(|s| s.name == form.sandbox)
         .map_or(form.sandbox.clone(), |s| s.label.clone());
@@ -271,6 +277,37 @@ pub fn show_sandbox(ui: &mut egui::Ui, app: &mut App) {
                 }
             });
         }
+        if !form.host.is_empty() {
+            page::heading(ui, "Host folders", "");
+            let first = form.folders.len();
+            page::group(ui, |ui| {
+                for (n, e) in form.host.iter().enumerate() {
+                    let i = first + n;
+                    let title = format!("`{}`", model::tilde(&e.path));
+                    let item = Item {
+                        title: &title,
+                        mark: None,
+                        meta: if form.host_own(n) { SET_HERE } else { "" },
+                        state: Some(State {
+                            text: wizard::sentence(e.access.label()),
+                            color: access_color(e.access, ui.visuals()),
+                            value: false,
+                        }),
+                        actions: &[],
+                        switch: Some(form.host_on(n)),
+                        reserve: 0.0,
+                        selected: list.is_focused(i),
+                        rule: n > 0,
+                    };
+                    let got = page::item(ui, item, list.follows(i), |_| {});
+                    if got.switch {
+                        switched = Some(i);
+                    } else if got.item {
+                        picked = Some(i);
+                    }
+                }
+            });
+        }
         if form.changed() {
             page::paragraph(ui, "Apply rebuilds the sandbox with this list.", weak);
         }
@@ -320,7 +357,10 @@ pub fn show_sandbox(ui: &mut egui::Ui, app: &mut App) {
         list.button(ui, "Add folder", index(SandboxFoldersRow::Add), Look::Plain)
             .on_hover_text(form.help(SandboxFoldersRow::Add).text);
     });
-    if let Some((i, code)) = action {
+    if let Some(i) = switched {
+        app.click(Hit::FormFocus(i));
+        app.on_key(KeyEvent::from(KeyCode::Char(' ')));
+    } else if let Some((i, code)) = action {
         app.click(Hit::FormFocus(i));
         app.on_key(KeyEvent::from(code));
     } else if let Some(i) = picked {

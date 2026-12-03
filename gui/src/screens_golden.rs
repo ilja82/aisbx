@@ -2,7 +2,9 @@
 //! keys as egui events reach the same confirmation and job as through core's `on_key`. Also the
 //! same-frame cases, the masked fields and the selected row's buttons.
 
-use aisbx_core::app::{App, FoldersRow, KitsRow, Modal, SandboxSkillRow, Screen, SkillRow};
+use aisbx_core::app::{
+    App, FoldersRow, KitsRow, Modal, SandboxSkillRow, Screen, SkillRow, SET_HERE,
+};
 use aisbx_core::input::KeyCode;
 use aisbx_core::kits::Catalog;
 use aisbx_core::model::{self, Auth};
@@ -1338,6 +1340,7 @@ fn the_folders_screen_draws_the_list_and_its_buttons_act_on_their_folder() {
         path: "/srv/kb".into(),
         access: Access::Write,
         purpose: "the knowledge base".into(),
+        enabled: true,
     };
     folders::put(&state, entry).unwrap();
     let mut app = on_login();
@@ -1364,6 +1367,25 @@ fn the_folders_screen_draws_the_list_and_its_buttons_act_on_their_folder() {
         (w.colored.iter()).any(|(t, c)| t == "Read-write" && *c == warn),
         "{:?}",
         w.colored
+    );
+    // Its switch for all sandboxes at the right edge: a click flips it in the list.
+    let (pill, on) = {
+        let lines = Lines(&w);
+        (lines.pill("/srv/kb"), lines.word("/srv/kb").1)
+    };
+    assert!(on, "the folder is on for all sandboxes");
+    click(&mut w, pill.center());
+    w.frame(Vec::new());
+    let saved = folders::load(&folders::config_path(&state)).unwrap();
+    assert!(!saved.folders[0].enabled, "{saved:?}");
+    assert!(!Lines(&w).word("/srv/kb").1);
+    click(&mut w, pill.center());
+    w.frame(Vec::new());
+    assert!(
+        folders::load(&folders::config_path(&state))
+            .unwrap()
+            .folders[0]
+            .enabled
     );
     // Selected, the folder draws no key help under it: its buttons are on its line.
     let pos = drawn_at(&mut w, "the knowledge base");
@@ -1409,6 +1431,48 @@ fn the_folders_screen_draws_the_list_and_its_buttons_act_on_their_folder() {
     click(&mut w, pos);
     let left = folders::load(&folders::config_path(&state)).unwrap();
     assert!(left.folders.is_empty(), "{left:?}");
+    std::fs::remove_dir_all(&state).unwrap();
+}
+
+/// A sandbox's folders page lists the host's folders with this sandbox's switch; a click flips
+/// it here only, marked as set here, and Apply keeps it for the rebuild.
+#[test]
+fn the_sandbox_folders_page_switches_a_host_folder_for_this_sandbox() {
+    use aisbx_core::folders::{self, Access, Entry};
+    let state = testkit::scratch("gui-sandbox-host-folders");
+    let entry = Entry {
+        path: "/srv/kb".into(),
+        access: Access::Read,
+        purpose: String::new(),
+        enabled: true,
+    };
+    folders::put(&state, entry).unwrap();
+    let mut app = on_login();
+    app.mounts_state = state.clone();
+    let mut w = Win::new(app);
+    w.size = egui::vec2(1200.0, 1100.0);
+    w.type_text("f");
+    w.frame(Vec::new());
+    assert!(matches!(w.app.screen, Screen::SandboxFolders(_)));
+    assert!(w.drawn.iter().any(|t| t == "Host folders"), "{:?}", w.drawn);
+    let pill = {
+        let lines = Lines(&w);
+        assert!(lines.word("/srv/kb").1, "on for all sandboxes");
+        lines.pill("/srv/kb")
+    };
+    assert!(!w.drawn.iter().any(|t| t == SET_HERE));
+    click(&mut w, pill.center());
+    w.frame(Vec::new());
+    let Screen::SandboxFolders(f) = &w.app.screen else {
+        panic!("still the sandbox's folders page")
+    };
+    assert!(!f.host_on(0) && f.host_own(0) && f.changed());
+    assert!(!Lines(&w).word("/srv/kb").1);
+    assert!(w.drawn.iter().any(|t| t == SET_HERE), "{:?}", w.drawn);
+    assert!(folders::load(&folders::config_path(&state))
+        .unwrap()
+        .sandboxes
+        .is_empty());
     std::fs::remove_dir_all(&state).unwrap();
 }
 

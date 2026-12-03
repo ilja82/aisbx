@@ -1419,8 +1419,46 @@ fn store_skills(ui: &mut egui::Ui, at: &mut Draw<'_, '_>) {
     }
 }
 
+/// A tick per folder of the host's list, ticked where the new sandbox mounts it, with [`OWN`]
+/// where its switch differs from the one for all sandboxes.
+fn host_folders(ui: &mut egui::Ui, at: &mut Draw<'_, '_>) {
+    let form = at.form;
+    if form.workspace.host_folders.is_empty() {
+        return;
+    }
+    let dark = dark(ui);
+    let weak = ui.visuals().weak_text_color();
+    let width = ui.available_width().min(FIELD + 120.0);
+    ui.add_space(6.0);
+    ui.label(theme::strong(RichText::new("Host folders").size(13.5)));
+    for (i, entry) in form.workspace.host_folders.iter().enumerate() {
+        let row = WizardRow::Field(CreateRow::HostFolder(i));
+        let mut badges = Vec::new();
+        if form.host_folder_own(i) {
+            badges.push(Badge {
+                text: OWN,
+                color: weak,
+            });
+        }
+        let title = aisbx_core::model::tilde(&entry.path);
+        let item = Item {
+            mark: Mark::Check,
+            title: &title,
+            detail: entry.access.label(),
+            badges,
+            color: theme::accent(dark),
+            checked: form.host_folder_on(i),
+            enabled: true,
+            focused: at.focused(row),
+        };
+        let response = controls::check_item(ui, item, width);
+        at.take(response, row);
+    }
+}
+
 /// The folders picked to mount, each with its access and *Remove*, then *Mount a folder…*.
 fn folders(ui: &mut egui::Ui, at: &mut Draw<'_, '_>) {
+    host_folders(ui, at);
     let form = at.form;
     let picked = &form.workspace.extra_folders;
     let label = "Also mounts";

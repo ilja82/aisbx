@@ -647,6 +647,24 @@ fn workspace_rows(
         );
     }
 
+    for (i, entry) in form.workspace.host_folders.iter().enumerate() {
+        let own = form
+            .host_folder_own(i)
+            .then_some(Marker::Quiet(crate::app::SET_HERE));
+        out.row(
+            addon_spans(
+                &model::tilde(&entry.path),
+                entry.access.label(),
+                form.host_folder_on(i),
+                own,
+                None,
+                0,
+                out.width as usize,
+            ),
+            focused == Some(CreateRow::HostFolder(i)),
+            row_index(CreateRow::HostFolder(i)),
+        );
+    }
     let folders = &form.workspace.extra_folders;
     for (i, spec) in folders.iter().enumerate() {
         let row = CreateRow::Folder(i);
@@ -2877,7 +2895,13 @@ pub(super) fn render_folders(frame: &mut Frame, app: &App, area: Rect) -> Hits {
         let row = FoldersRow::Folder(i);
         out.row(
             vec![
-                Span::raw("     "),
+                Span::styled(
+                    match f.enabled {
+                        true => " [x] ",
+                        false => " [ ] ",
+                    },
+                    Style::default().fg(theme::ACCENT),
+                ),
                 Span::raw(format!("{:<path_w$}", model::tilde(&f.path))),
                 Span::styled(
                     format!("  {:<10}", f.access.label()),
@@ -3014,6 +3038,43 @@ pub(super) fn render_sandbox_folders(frame: &mut Frame, app: &App, area: Rect) -
             row_index(row),
         );
         help(&mut out, row);
+    }
+    if !form.host.is_empty() {
+        out.blank();
+        out.section("Host folders (F)");
+        let host_w = (form.host.iter())
+            .map(|e| model::tilde(&e.path).chars().count())
+            .max()
+            .unwrap_or(0);
+        for (i, e) in form.host.iter().enumerate() {
+            let row = SandboxFoldersRow::Host(i);
+            out.row(
+                vec![
+                    Span::styled(
+                        match form.host_on(i) {
+                            true => " [x] ",
+                            false => " [ ] ",
+                        },
+                        Style::default().fg(theme::ACCENT),
+                    ),
+                    Span::raw(format!("{:<host_w$}", model::tilde(&e.path))),
+                    Span::styled(
+                        format!("  {:<10}", e.access.label()),
+                        access_style(e.access),
+                    ),
+                    Span::styled(
+                        match form.host_own(i) {
+                            true => format!("  {}", crate::app::SET_HERE),
+                            false => String::new(),
+                        },
+                        theme::muted(),
+                    ),
+                ],
+                focused == row,
+                row_index(row),
+            );
+            help(&mut out, row);
+        }
     }
     if form.changed() {
         out.note("     Apply rebuilds the sandbox with this list.");
