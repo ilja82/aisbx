@@ -9,3 +9,5 @@ COPY --chmod=0755 files/ /usr/local/lib/aisbx/
 ENV SBX_KIT_HOST_NPM=1
 # Use the cache before the registry, so an install with network asks only for what is missing.
 ENV npm_config_prefer_offline=true
+ENV npm_config_audit=false
+ENV npm_config_fund=false

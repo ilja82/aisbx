@@ -235,6 +235,8 @@ before this file exists: wait for it before you rely on the cache.
 - **Only platform-neutral entries help.** A Mac's darwin builds (esbuild, rollup, macOS wheels) do not work in the
   Linux sandbox.
 - A hit needs the same registry or index URL.
+- `host-npm` turns audit and fund off (`npm_config_audit=false`, `npm_config_fund=false`), so `npm ci` and
+  `npm install` send no audit request. `npm audit` or `--audit` turns audit on again.
 - pip cannot install offline. npm and uv can: `npm ci --offline`, `uv sync --offline`, `uv pip install --offline`.
 - **Private packages in your caches become readable to the agent.**
 - The agent cannot write to the host caches, also not as root.
