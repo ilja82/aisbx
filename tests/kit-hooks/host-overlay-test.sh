@@ -67,6 +67,8 @@ static() {
     '        - command: ["sh", "/usr/local/lib/aisbx/host-overlay/overlay.sh", "/var/lib/host-pip", "pip", "uv"]' \
     "$pip_spec"
   check "host-npm: npm_config_prefer_offline" grep -qx 'ENV npm_config_prefer_offline=true' "$root/kits/host-npm/host-npm.dockerfile"
+  check "host-npm: npm_config_audit off" grep -qx 'ENV npm_config_audit=false' "$root/kits/host-npm/host-npm.dockerfile"
+  check "host-npm: npm_config_fund off" grep -qx 'ENV npm_config_fund=false' "$root/kits/host-npm/host-npm.dockerfile"
   check "host-pip: no npm setting" not grep -q 'npm_config_' "$root/kits/host-pip/host-pip.dockerfile"
   check "both kits ship the same overlay.sh" cmp -s "$hook" "$hook_copy"
   check "overlay.sh parses (sh -n)" sh -n "$hook"
