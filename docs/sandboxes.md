@@ -278,9 +278,9 @@ Press `T` (or *Settings* in the window's header) to turn one on:
   The proxy signs the connection in with the credentials it keeps on this computer. Environment variables and MCP
   configuration sent from the remote side do not reach the sandbox. A change reaches running sandboxes.
 
-Only a `claude-anthropic` sandbox can use them. Claude Code turns Chrome off without the `/login` sign-in, and only
-that kit allows `bridge.claudeusercontent.com`, the relay of both ([Egress](network.md#egress)). Without the
-dashboard:
+Only a `claude-anthropic` sandbox can use them. Both need the `/login` sign-in through claude.ai: Claude Code turns
+Chrome off without it, and Remote Control takes no API key. Only that kit also allows `bridge.claudeusercontent.com`,
+the WebSocket bridge of Claude in Chrome ([Egress](network.md#egress)). Without the dashboard:
 
 ```console
 $ sbx settings set claude.chrome true          # false blocks new browser connections
