@@ -80,7 +80,7 @@ static() {
   check "…and no other Anthropic API host" not sh -c \
     'grep -vE "^ *#" "$1" | grep -Eq "platform.claude.com|mcp-proxy|bridge.claudeusercontent|claude.ai$"' \
     sh "$first/claude-litellm.yaml"
-  check "claude-token allows no /remote-control relay" not grep -q 'bridge.claudeusercontent.com$' \
+  check "claude-token allows no Claude in Chrome bridge" not grep -q 'bridge.claudeusercontent.com$' \
     "$root/kits/claude-token/claude-token.yaml"
   check "the telemetry block is all nine variables" same \
     "$(code "$first/claude-litellm.dockerfile" | grep -oE '(CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC|DISABLE_TELEMETRY|DISABLE_ERROR_REPORTING|DISABLE_FEEDBACK_COMMAND|DISABLE_BUG_COMMAND|CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY|DISABLE_GROWTHBOOK|DO_NOT_TRACK|DISABLE_AUTOUPDATER)=1' | sort -u | wc -l | tr -d ' ')" 9

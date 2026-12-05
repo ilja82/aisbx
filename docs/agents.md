@@ -49,7 +49,8 @@ list or pick reaches the sandbox at its next session.
 
 ### Privacy and permissions
 
-- **Sharing is off** (`"share": "disabled"`). Else `/share` uploads the conversation and its data to `opencode.ai`.
+- **Sharing is off** (`"share": "disabled"`). OpenCode [discontinued session sharing](https://opencode.ai/changelog/v1.19.1)
+  in 1.19.1, but the config schema of 2.x still has the key, so the kit keeps it off.
 - **No update check** (`"update": "disable"`, `OPENCODE_DISABLE_AUTOUPDATE=true`).
 - **No telemetry switch exists** in 2.x. `models.dev` and `models.opencode.ai` stay allowed: they serve the model
   catalog, which OpenCode 2.4 reads from `models.opencode.ai`.
