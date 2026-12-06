@@ -1560,6 +1560,38 @@ mod tests {
     }
 
     #[test]
+    fn repair_backup_paths_wrap_without_losing_any_characters() {
+        let mut app = app_with(populated());
+        let root = aisbx_core::testkit::scratch("repair-long-path-render");
+        app.mounts_state = root.join("nested-parent-".repeat(12)).join("state");
+        std::fs::create_dir_all(&app.mounts_state).unwrap();
+        app.registry = aisbx_core::state::Registry::at(&app.mounts_state);
+        app.open_settings();
+        app.open_repair(false);
+        app.on_key(KeyEvent::from(KeyCode::Down));
+        app.on_key(KeyEvent::from(KeyCode::Enter));
+        app.confirm_answer(true);
+        let backups = aisbx_core::repair::list_backups(&app.mounts_state);
+        let path = backups[0].path.to_string_lossy();
+        assert!(path.len() > 220);
+        for show_path in [false, true] {
+            if show_path {
+                app.open_repair(true);
+                app.on_key(KeyEvent::from(KeyCode::Enter));
+            }
+            for width in [80, 110] {
+                let buffer = buffer_at(&mut app, width, 35);
+                let text: String = (0..buffer.area.height)
+                    .map(|y| line_of(&buffer, y).trim().to_string())
+                    .collect();
+                assert!(text.contains(path.as_ref()), "{width}: {text}");
+                assert!(!lines_with(&buffer, "Stop").is_empty() || show_path);
+                assert!(!lines_with(&buffer, "Show path").is_empty() || !show_path);
+            }
+        }
+    }
+
+    #[test]
     fn settings_offer_repair_and_render_its_order_and_risks() {
         let mut app = app_with(populated());
         app.open_settings();

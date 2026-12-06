@@ -1912,6 +1912,25 @@ pub(super) fn render_approvals(frame: &mut Frame, app: &App, area: Rect) -> Hits
     )
 }
 
+fn repair_text(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in text.lines().flat_map(|line| wrap(line, width)) {
+        let mut part = String::new();
+        let mut used = 0;
+        for c in line.chars() {
+            let cells = theme::unicode_width(c);
+            if used + cells > width.max(1) && !part.is_empty() {
+                lines.push(std::mem::take(&mut part));
+                used = 0;
+            }
+            part.push(c);
+            used += cells;
+        }
+        lines.push(part);
+    }
+    lines
+}
+
 /// The sbx settings aisbx offers, each with its state and what it means; a change is one job.
 pub(super) fn render_settings(frame: &mut Frame, app: &App, area: Rect) -> Hits {
     let Screen::Settings(form) = &app.screen else {
@@ -1921,7 +1940,9 @@ pub(super) fn render_settings(frame: &mut Frame, app: &App, area: Rect) -> Hits 
         let rows = flow.rows();
         let focus = form.focus.min(rows.len() - 1);
         let mut out = Lines::new(area);
-        out.para(&flow.message);
+        for line in repair_text(&flow.message, out.width as usize) {
+            out.note(line);
+        }
         for (i, row) in rows.iter().enumerate().take(rows.len() - 1) {
             let text = if flow.stage == aisbx_core::repair::Stage::Pick {
                 format!("  {} · {}", row.label, row.note)
@@ -1932,7 +1953,8 @@ pub(super) fn render_settings(frame: &mut Frame, app: &App, area: Rect) -> Hits 
             if flow.stage == aisbx_core::repair::Stage::Backups && i % 2 == 0 {
                 out.para(row.note.lines().next().unwrap_or_default());
             }
-            out.explain_lines(focus == i, &row.label, std::slice::from_ref(&row.note));
+            let note = repair_text(&row.note, out.width as usize);
+            out.explain_lines(focus == i, &row.label, &note);
         }
         let close = rows.len() - 1;
         let buttons = [(
