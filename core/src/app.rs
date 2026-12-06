@@ -2182,6 +2182,7 @@ pub const SETTINGS: [SettingSpec; 8] = [
 /// from sbx when the screen opens, on F5 and after each change.
 #[derive(Debug, Clone)]
 pub struct SettingsForm {
+    pub repair: Option<crate::repair::Flow>,
     pub focus: usize,
     /// One per [`SETTINGS`], in its order; `None` while unread or when its read failed.
     pub values: Vec<Option<sbx::Setting>>,
@@ -2194,6 +2195,7 @@ pub struct SettingsForm {
 impl Default for SettingsForm {
     fn default() -> Self {
         SettingsForm {
+            repair: None,
             focus: 0,
             values: vec![None; SETTINGS.len()],
             skills: None,
@@ -2209,6 +2211,9 @@ pub enum SettingsRow {
     Setting(usize),
     /// `skills.defaultMode`: one of three, not a toggle.
     SkillsDefault,
+    Repair,
+    Backups,
+    RepairItem(usize),
     Close,
 }
 
@@ -2222,9 +2227,19 @@ pub const SKILLS_DEFAULT_NOTE: &str = "Stored with `sbx settings set skills.defa
 
 impl SettingsForm {
     pub fn rows(&self) -> Vec<SettingsRow> {
+        if let Some(flow) = &self.repair {
+            return (0..flow.rows().len())
+                .map(SettingsRow::RepairItem)
+                .collect();
+        }
         (0..SETTINGS.len())
             .map(SettingsRow::Setting)
-            .chain([SettingsRow::SkillsDefault, SettingsRow::Close])
+            .chain([
+                SettingsRow::SkillsDefault,
+                SettingsRow::Repair,
+                SettingsRow::Backups,
+                SettingsRow::Close,
+            ])
             .collect()
     }
 
@@ -3382,6 +3397,7 @@ pub struct App {
     pub modal: Option<Modal>,
     pub status: Option<(String, bool, Instant)>,
     clipboard_notice: Option<(String, bool)>,
+    registry_notice: Option<String>,
     clipboard_shown: Option<Instant>,
     /// A job that copies a host file, waiting for the mounts [`App::start_job`] reads off the UI
     /// thread; [`App::tick`] starts it.
@@ -3522,6 +3538,7 @@ impl App {
         let mut app = Self {
             catalog: Arc::new(catalog),
             show_other: show_other.unwrap_or_else(|| !registry.hide_other_folders()),
+            registry_notice: crate::repair::registry_notice(&registry),
             registry,
             cwd: std::env::current_dir()?,
             sandboxes: Vec::new(),
@@ -3990,6 +4007,12 @@ impl App {
         if let Some((_, _, at)) = self.status {
             if at.elapsed() > STATUS_TTL {
                 self.status = None;
+            }
+        }
+        if self.status.is_none() {
+            if let Some(msg) = self.registry_notice.take() {
+                self.set_error(msg);
+                self.clipboard_shown = self.status.as_ref().map(|(_, _, at)| *at);
             }
         }
         if self.status.is_none() {
@@ -4744,7 +4767,8 @@ impl App {
     }
 
     fn clipboard_notice_holds_status(&self) -> bool {
-        self.clipboard_notice.is_some()
+        self.registry_notice.is_some()
+            || self.clipboard_notice.is_some()
             || self
                 .status
                 .as_ref()
@@ -5219,7 +5243,9 @@ impl App {
                     return;
                 }
                 form.focus = index;
-                if rows[index] == SettingsRow::Close {
+                if rows[index] == SettingsRow::Close
+                    || matches!(rows[index], SettingsRow::RepairItem(_))
+                {
                     self.on_key(KeyEvent::from(KeyCode::Enter));
                 }
             }
@@ -6726,6 +6752,9 @@ impl App {
 
     /// Answer the open confirmation: yes runs its job, no closes it.
     pub fn confirm_answer(&mut self, yes: bool) {
+        if matches!(self.modal, Some(Modal::Confirm(_))) && self.repair_answer(yes) {
+            return;
+        }
         let Some(Modal::Confirm(confirm)) = &self.modal else {
             return;
         };
@@ -7424,8 +7453,8 @@ impl App {
                 continue;
             };
             self.mark_fetched(&conn.name);
+            self.background_fetches.push(conn.name.clone());
             if cfg!(any(test, feature = "test-support")) {
-                self.background_fetches.push(conn.name.clone());
                 continue;
             }
             let tx = self.fetch_tx.clone();
@@ -7453,6 +7482,7 @@ impl App {
     /// Keep the lists the background fetches read: as [`App::harvest_models`] does, quietly.
     fn tick_fetches(&mut self) {
         while let Ok((conn, fetcher, text)) = self.fetch_rx.try_recv() {
+            self.background_fetches.retain(|name| name != &conn);
             let Some(text) = text else {
                 let note = format!("{conn}: the model list could not be fetched — L tries again");
                 self.set_error(note);
@@ -9370,7 +9400,18 @@ impl App {
         self.screen = Screen::Settings(form);
     }
 
+    pub(crate) fn repair_busy(&self) -> Option<String> {
+        (self.staging.is_some()
+            || !self.background_fetches.is_empty()
+            || matches!(&self.modal, Some(Modal::Running(job, _)) if !job.is_finished()))
+        .then(|| "Repair refused: a dashboard job is running. Wait for it to finish.".into())
+    }
+
     fn settings_key(&mut self, key: KeyEvent) {
+        if self.repair_flow().is_some() {
+            self.repair_key(key);
+            return;
+        }
         let Screen::Settings(form) = &mut self.screen else {
             return;
         };
@@ -9389,6 +9430,9 @@ impl App {
             KeyCode::Enter | KeyCode::Char(' ') => match row {
                 SettingsRow::Setting(i) => self.toggle_setting(i),
                 SettingsRow::SkillsDefault => self.step_skills_default(),
+                SettingsRow::Repair => self.open_repair(false),
+                SettingsRow::Backups => self.open_repair(true),
+                SettingsRow::RepairItem(_) => {}
                 SettingsRow::Close => self.screen = Screen::List,
             },
             KeyCode::Left | KeyCode::Right if row == SettingsRow::SkillsDefault => {
@@ -12827,6 +12871,7 @@ impl App {
         let mut app = Self {
             catalog: Arc::new(catalog),
             registry: Registry::empty(),
+            registry_notice: None,
             cwd: PathBuf::from("/proj"),
             cells: vec![Cell::New],
             here: 0,
@@ -22054,6 +22099,34 @@ mod action_tests {
     }
 
     #[test]
+    fn the_registry_startup_notice_names_the_problem_and_is_shown_once() {
+        let dir = crate::testkit::scratch("registry-startup-notice");
+        for contents in [None, Some("{}"), Some("{ broken")] {
+            let path = dir.join("registry.json");
+            if let Some(text) = contents {
+                std::fs::write(&path, text).unwrap();
+            }
+            let registry = Registry::at(&dir);
+            let mut app = app();
+            app.registry_notice = crate::repair::registry_notice(&registry);
+            app.tick();
+            if contents == Some("{ broken") {
+                let (message, error, _) = app.status.as_ref().expect("startup message");
+                assert!(*error);
+                assert!(message.contains(&path.display().to_string()));
+                assert!(message.contains("Settings (T)") && message.contains("Repair"));
+                assert!(message.contains("line 1"));
+                assert!(app.registry_notice.is_none());
+                app.status = None;
+                app.tick();
+                assert!(app.status.is_none());
+            } else {
+                assert!(app.status.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn t_opens_the_settings_and_a_change_is_one_settings_job() {
         let mut app = app();
         on(&mut app, "box");
@@ -22074,6 +22147,8 @@ mod action_tests {
                 SettingsRow::Setting(6),
                 SettingsRow::Setting(7),
                 SettingsRow::SkillsDefault,
+                SettingsRow::Repair,
+                SettingsRow::Backups,
                 SettingsRow::Close
             ]
         );

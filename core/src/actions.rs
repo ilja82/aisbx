@@ -156,7 +156,9 @@ impl Action {
             Action::SandboxFolders => {
                 "Add or drop the folders this sandbox mounts, then rebuild it"
             }
-            Action::Settings => "Change sbx's settings on this computer, such as telemetry",
+            Action::Settings => {
+                "Change settings, repair saved aisbx data and manage repair backups"
+            }
             Action::Approvals => "Answer the network requests waiting for approval",
             Action::KeepRunning => "Keep the sandbox running without a session, or stop doing so",
             Action::RefreshModels => "Fetch the gateway's model list again",

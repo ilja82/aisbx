@@ -15,6 +15,10 @@ use crate::theme;
 
 /// Draw the screen and pass a click on a setting, its button or *Close* to core.
 pub fn show(ui: &mut egui::Ui, app: &mut App) {
+    if app.repair_flow().is_some() {
+        repair(ui, app);
+        return;
+    }
     let Screen::Settings(settings) = &app.screen else {
         return;
     };
@@ -135,6 +139,17 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
                     }
                 }
             });
+            page::heading(ui, "Saved aisbx data", "");
+            for (row, label) in [
+                (SettingsRow::Repair, "Repair…"),
+                (SettingsRow::Backups, "Backups"),
+            ] {
+                if let Some(i) = form::index_of(&rows, row) {
+                    if list.row(ui, Some(i), label).clicked() {
+                        change = Some(i);
+                    }
+                }
+            }
             page::notes(ui, SETTINGS_NOTE);
         },
     );
@@ -156,5 +171,30 @@ fn capitalised(label: &str) -> String {
     match chars.next() {
         Some(c) => c.to_uppercase().chain(chars).collect(),
         None => String::new(),
+    }
+}
+
+fn repair(ui: &mut egui::Ui, app: &mut App) {
+    let Screen::Settings(settings) = &app.screen else {
+        return;
+    };
+    let flow = settings.repair.as_ref().unwrap();
+    let rows = flow.rows();
+    let focus = settings.focus.min(rows.len() - 1);
+    let mut list = Rows::new(ui, "repair", focus);
+    let close = rows.len() - 1;
+    page::bar(ui, "repair", |ui| {
+        list.buttons(ui, &[(rows[close].label.as_str(), Some(close), false)]);
+    });
+    page::body(ui, "repair", flow.title(), &flow.message, |ui| {
+        page::group(ui, |ui| {
+            for (i, row) in rows.iter().enumerate().take(close) {
+                list.row(ui, Some(i), row.label.as_str());
+                page::notes(ui, &row.note);
+            }
+        });
+    });
+    if let Some(hit) = list.clicked {
+        app.click(hit);
     }
 }

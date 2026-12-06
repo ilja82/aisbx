@@ -1912,11 +1912,59 @@ pub(super) fn render_approvals(frame: &mut Frame, app: &App, area: Rect) -> Hits
     )
 }
 
+fn repair_text(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in text.lines().flat_map(|line| wrap(line, width)) {
+        let mut part = String::new();
+        let mut used = 0;
+        for c in line.chars() {
+            let cells = theme::unicode_width(c);
+            if used + cells > width.max(1) && !part.is_empty() {
+                lines.push(std::mem::take(&mut part));
+                used = 0;
+            }
+            part.push(c);
+            used += cells;
+        }
+        lines.push(part);
+    }
+    lines
+}
+
 /// The sbx settings aisbx offers, each with its state and what it means; a change is one job.
 pub(super) fn render_settings(frame: &mut Frame, app: &App, area: Rect) -> Hits {
     let Screen::Settings(form) = &app.screen else {
         return Hits::new();
     };
+    if let Some(flow) = &form.repair {
+        let rows = flow.rows();
+        let focus = form.focus.min(rows.len() - 1);
+        let mut out = Lines::new(area);
+        for line in repair_text(&flow.message, out.width as usize) {
+            out.note(line);
+        }
+        for (i, row) in rows.iter().enumerate().take(rows.len() - 1) {
+            let text = if flow.stage == aisbx_core::repair::Stage::Pick {
+                format!("  {} · {}", row.label, row.note)
+            } else {
+                format!("  {}", row.label)
+            };
+            out.row(vec![Span::raw(text)], focus == i, i);
+            if flow.stage == aisbx_core::repair::Stage::Backups && i % 2 == 0 {
+                out.para(row.note.lines().next().unwrap_or_default());
+            }
+            let note = repair_text(&row.note, out.width as usize);
+            out.explain_lines(focus == i, &row.label, &note);
+        }
+        let close = rows.len() - 1;
+        let buttons = [(
+            rows[close].label.as_str(),
+            focus == close,
+            Look::Plain,
+            close,
+        )];
+        return framed(frame, area, flow.title(), out, &buttons);
+    }
     let rows = form.rows();
     let focus = form.focus.min(rows.len() - 1);
     let mut out = Lines::new(area);
@@ -1982,6 +2030,15 @@ pub(super) fn render_settings(frame: &mut Frame, app: &App, area: Rect) -> Hits 
                     ],
                 );
             }
+            SettingsRow::Repair | SettingsRow::Backups => {
+                let (label, note) = match row {
+                    SettingsRow::Repair => ("Repair…", "Repair saved aisbx data one area at a time, with a backup before each step."),
+                    _ => ("Backups", "Show repair backups and delete a chosen backup when it is no longer needed."),
+                };
+                out.row(vec![Span::raw(format!("  {label}"))], focus == i, i);
+                out.explain_lines(focus == i, label, &[note.into()]);
+            }
+            SettingsRow::RepairItem(_) => {}
             SettingsRow::Close => out.explain_lines(
                 focus == i,
                 "Close",
