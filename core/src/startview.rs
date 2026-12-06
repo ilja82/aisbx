@@ -101,6 +101,8 @@ pub enum Row {
     Mcp(String),
     /// A folder of the host's list, by its path.
     Folder(PathBuf),
+    /// A folder this sandbox alone mounts, by its `sbx create` spec ([`folders::spec_host`]).
+    Extra(String),
     Open(Target),
     /// The state its screen reads could not be read; opens that screen, which says why.
     Unread(Target),
@@ -233,6 +235,7 @@ pub fn rows(app: &App, sandbox: &str) -> Vec<RowView> {
     }
 
     let folders_why = gate(Action::SandboxFolders);
+    extra_rows(&mut out, &app.registry.extra_folders(sandbox), &folders_why);
     match folders::load(&folders::config_path(&app.mounts_state)) {
         Err(e) => out.push(unread(
             FOLDERS,
@@ -306,6 +309,29 @@ fn folder_rows(
         r.on = Some(own.mounts(entry));
         r.hint = "sbx fixes a sandbox's folders when it creates it: switching one rebuilds \
                   the sandbox, asked first."
+            .into();
+        out.push(r);
+    }
+}
+
+/// The folders this sandbox alone mounts, each on: switching one off drops it from its list.
+fn extra_rows(out: &mut Vec<RowView>, specs: &[String], why: &Option<String>) {
+    for spec in specs {
+        let (path, read_only) = folders::spec_host(spec);
+        let access = match read_only {
+            true => folders::Access::Read,
+            false => folders::Access::Write,
+        };
+        let mut r = row(
+            FOLDERS,
+            Row::Extra(spec.clone()),
+            crate::model::tilde(std::path::Path::new(path)),
+            format!("{} · this sandbox only", access.label()),
+        )
+        .gate(why.clone());
+        r.on = Some(true);
+        r.hint = "Switching it off drops it from this sandbox's folders (f) and rebuilds the \
+                  sandbox, asked first; f adds it again."
             .into();
         out.push(r);
     }
@@ -536,6 +562,7 @@ impl App {
             Row::Skill(skill) => self.switch_store_skill(Scope::Sandbox(&sandbox), &skill),
             Row::Mcp(server) => self.switch_sandbox_mcp(&sandbox, &server),
             Row::Folder(path) => self.switch_host_folder(&path),
+            Row::Extra(spec) => self.drop_extra_folder(&spec),
             Row::Run | Row::Close => {}
         }
         self.return_to_start_view();
@@ -586,6 +613,26 @@ impl App {
             return self.set_error(format!("{} is no longer on the list", path.display()));
         };
         form.toggle_host(i);
+        self.apply_sandbox_folders();
+        if matches!(self.screen, Screen::SandboxFolders(_)) {
+            self.screen = Screen::List;
+        }
+    }
+
+    /// Drop a folder this sandbox alone mounts through its folders screen (`f`): `d` on its row,
+    /// then *Apply*, which saves the list and asks before the rebuild.
+    fn drop_extra_folder(&mut self, spec: &str) {
+        self.action_sandbox_folders();
+        let Screen::SandboxFolders(form) = &mut self.screen else {
+            return;
+        };
+        let Some(i) = form.folders.iter().position(|f| f == spec) else {
+            self.screen = Screen::List;
+            let (path, _) = folders::spec_host(spec);
+            let path = crate::model::tilde(std::path::Path::new(path));
+            return self.set_error(format!("{path} is no longer on this sandbox's list"));
+        };
+        form.folders.remove(i);
         self.apply_sandbox_folders();
         if matches!(self.screen, Screen::SandboxFolders(_)) {
             self.screen = Screen::List;
@@ -756,6 +803,41 @@ mod tests {
         assert!(config.own(SB).is_empty(), "back to the switch for all");
         assert!(matches!(&app.modal, Some(Modal::Confirm(_))));
         assert!(matches!(app.screen, Screen::StartOptions(_)));
+    }
+
+    #[test]
+    fn a_folder_this_sandbox_alone_mounts_is_listed_and_dropped_through_its_apply() {
+        let ws = testkit::scratch("startview-extra-ws");
+        let state = testkit::scratch("startview-extra-state");
+        let kb = testkit::scratch("startview-extra-kb");
+        let spec = format!("{}:ro", kb.display());
+        let mut app = app_with(sandbox(&ws));
+        app.mounts_state = state.clone();
+        app.registry.set_extra_folders(SB, vec![spec.clone()]);
+        let row = (rows_of(&app).into_iter())
+            .find(|r| r.row == Row::Extra(spec.clone()))
+            .expect("the sandbox's own folder");
+        assert_eq!((row.heading, row.on), (Some(FOLDERS), Some(true)));
+        assert_eq!(row.label, model::tilde(&kb));
+        assert!(row.meta.contains("read-only") && row.enabled, "{row:?}");
+        assert!(!rows_of(&app)
+            .iter()
+            .any(|r| matches!(r.row, Row::Folder(_))));
+
+        app.open_start_view();
+        let i = at(&app, &Row::Extra(spec.clone()));
+        app.start_view_activate(i);
+        assert!(
+            matches!(&app.modal, Some(Modal::Confirm(c)) if c.title.contains("Apply folder changes")),
+            "{:?}",
+            app.modal
+        );
+        assert!(app.registry.extra_folders(SB).is_empty());
+        assert!(matches!(app.screen, Screen::StartOptions(_)));
+        assert!(!app
+            .start_view_rows()
+            .iter()
+            .any(|r| r.row == Row::Extra(spec.clone())));
     }
 
     #[test]

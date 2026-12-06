@@ -2985,6 +2985,39 @@ mod tests {
     }
 
     #[test]
+    fn the_start_options_view_lists_a_folder_this_sandbox_alone_mounts() {
+        use crate::app::startview::Row;
+        let mut app = app_with(populated());
+        let spec = "/srv/kb:ro".to_string();
+        (app.registry).set_extra_folders("claude-anthropic-proj", vec![spec.clone()]);
+        click(&mut app, Hit::Card(0));
+        app.on_key(KeyCode::Enter.into());
+        let i = (app.start_view_rows().iter())
+            .position(|r| r.row == Row::Extra(spec.clone()))
+            .expect("the sandbox's own folder");
+        if let Screen::StartOptions(view) = &mut app.screen {
+            view.focus_at(i);
+        }
+        let screen = super::tests_support::render_at(&mut app, 110, 40);
+        let line = (screen.lines())
+            .find(|l| l.contains("/srv/kb"))
+            .unwrap_or_else(|| panic!("no /srv/kb:\n{screen}"));
+        for want in ["read-only · this sandbox only", "● on"] {
+            assert!(line.contains(want), "{want:?} missing: {line}");
+        }
+        click(&mut app, Hit::FormRow(i));
+        assert!(
+            matches!(&app.modal, Some(Modal::Confirm(c)) if c.title.contains("Apply folder changes")),
+            "{:?}",
+            app.modal
+        );
+        assert!(app
+            .registry
+            .extra_folders("claude-anthropic-proj")
+            .is_empty());
+    }
+
+    #[test]
     fn shift_enter_from_the_terminal_and_bang_start_without_the_view() {
         use ratatui::crossterm::event as ct;
         let shift_enter = ct::KeyEvent::new(ct::KeyCode::Enter, ct::KeyModifiers::SHIFT);

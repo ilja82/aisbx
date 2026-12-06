@@ -1627,6 +1627,41 @@ fn the_start_options_page_switches_as_core_does_and_runs() {
     );
 }
 
+/// A folder only this sandbox mounts (its `f` list, not the host's) is listed on, under the host
+/// folders; a click on its switch drops it through `f`'s *Apply*, as core's Space does: the
+/// rebuild's confirmation.
+#[test]
+fn the_start_options_page_lists_a_folder_this_sandbox_alone_mounts() {
+    use aisbx_core::app::startview::Row;
+    let setup = || {
+        let mut app = on_login();
+        app.registry
+            .set_extra_folders(SB, vec!["/srv/kb:ro".into()]);
+        app
+    };
+    let open = |d: &mut dyn Driver| d.press(KeyCode::Enter);
+    let mut core = Core(setup());
+    open(&mut core);
+    let kb = (core.0.start_view_rows().iter())
+        .position(|r| r.row == Row::Extra("/srv/kb:ro".into()))
+        .expect("the sandbox's own folder");
+    core.0.click(aisbx_core::app::Hit::FormFocus(kb));
+    core.press(KeyCode::Char(' '));
+    let want = outcome(&core.0);
+    assert!(want.contains("Apply folder changes"), "{want}");
+
+    let mut w = page(&setup, &open);
+    let at = {
+        let lines = Lines(&w);
+        assert!(lines.word("/srv/kb").1, "mounted");
+        lines.pill("/srv/kb").center()
+    };
+    click(&mut w, at);
+    w.frame(Vec::new());
+    assert_eq!(outcome(&w.app), want);
+    assert!(w.app.registry.extra_folders(SB).is_empty());
+}
+
 /// Shift-↵ on the list starts at once, as ↵ did before the Start options page.
 #[test]
 fn shift_enter_starts_without_the_options_page() {

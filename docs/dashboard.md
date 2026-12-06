@@ -489,7 +489,7 @@ sandbox starts with, each option with its switch. *Run sandbox* has the focus, s
 | Kits | adds the kit (`sbx kit add`), or rebuilds the sandbox without it, after the rebuild's confirmation | `e`, *Apply* |
 | Skills | switches the store skill for this sandbox; it applies at the next start | `i` |
 | MCP servers | loads or unloads the server (`sbx mcp load` / `unload`) | `t` |
-| Host folders | switches a folder of the host list for this sandbox only, then asks before the rebuild that mounts it | `f`, *Apply* |
+| Host folders | the folders this sandbox alone mounts, each on: switching one off drops it from the sandbox's list (`f` adds it again); then each folder of the host list, switched for this sandbox only. Either asks before the rebuild that mounts the folders | `f`, *Apply* |
 | Start folder | the folder the agent starts in (opens the picker), then the start folders used before, each a button that makes it the start folder | `w` |
 | All settings | opens the full screen: `e`, `i`, `t`, `f` or `F` (a folder added on `F` joins the host list and shows up here) | |
 
