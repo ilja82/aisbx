@@ -1383,7 +1383,7 @@ fn the_rails_sbx_name_is_a_name_not_a_field() {
     let visuals = w.ctx.global_style().visuals.clone();
     let behind = |fill| (w.fills.iter()).any(|(r, c)| *c == fill && r.contains_rect(name));
     assert!(
-        behind(visuals.code_bg_color),
+        behind(visuals.code.bg_color),
         "on the code fill: {:?}",
         w.fills
     );

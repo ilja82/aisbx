@@ -256,7 +256,7 @@ fn name_plate(ui: &mut egui::Ui, name: &str) {
     ui.label(RichText::new(SBX_NAME).size(theme::SMALL).weak());
     ui.add_space(3.0);
     let frame = egui::Frame::new()
-        .fill(ui.visuals().code_bg_color)
+        .fill(ui.visuals().code.bg_color)
         .corner_radius(4)
         .inner_margin(egui::Margin::symmetric(7, 3));
     frame.show(ui, |ui| {
