@@ -28,7 +28,7 @@ Select a sandbox, then press the key. In `aisbx-ui`, click the button of the sam
 | Task | Key | What runs |
 | --- | --- | --- |
 | Create a sandbox | `n` | the [create wizard](#the-create-wizard), then `sbx create` |
-| Start the agent | `↵`, then *Run sandbox* in [Start options](#start-options) (`shift-↵` starts at once) | `sbx run` |
+| Start the agent | `↵`, then *Run sandbox* in [Start options](#start-options) (`shift-↵` or `!` starts at once) | `sbx run` |
 | Open a shell | `x` | `sbx exec` |
 | Add or remove kits | `e` | `sbx kit add`, or a rebuild |
 | Rebuild | `R` | `sbx rm --force` and `sbx create` |
@@ -176,7 +176,7 @@ Each sandbox is one row of three columns. The columns line up down the list.
 | Key | Does |
 | --- | --- |
 | `↵` | open [Start options](#start-options), with *Run sandbox* focused: a second `↵` starts the sandbox. On `+ New sandbox`, open [the create wizard](#the-create-wizard) |
-| `shift-↵` | start the sandbox at once, without Start options: the agent is [updated first](sandboxes.md#always-starting-on-the-current-agent), then `sbx run --name …` takes the terminal until the agent exits. Many terminals send `shift-↵` as a plain `↵`; there, press `↵` twice |
+| `shift-↵`, `!` | start the sandbox at once, without Start options: the agent is [updated first](sandboxes.md#always-starting-on-the-current-agent), then `sbx run --name …` takes the terminal until the agent exits. `shift-↵` needs a terminal that tells it from `↵` (one that speaks the kitty keyboard protocol, which aisbx turns on where the terminal offers it); `!` works in every terminal |
 | `x` | open a shell inside (`sbx exec -it … bash`), in the folder the agent starts in; starts a stopped sandbox |
 | `n` | create a sandbox for this folder, step by step in [the create wizard](#the-create-wizard): agent and connection, kits, name, start folder, [clone mode](sandboxes.md#clone-mode), [skills](skills.md#shared-agent-skills), ports, [blocked hosts](network.md#blocked-hosts), [page size](sandboxes.md#memory-page-size), [MCP servers](sandboxes.md#mcp-servers) |
 | `e` | add or remove kits; on the gateway backend, [pin models](litellm.md#pinning-claude-codes-models-on-the-gateway) |
@@ -494,10 +494,14 @@ sandbox starts with, each option with its switch. *Run sandbox* has the focus, s
 | All settings | opens the full screen: `e`, `i`, `t`, `f` or `F` (a folder added on `F` joins the host list and shows up here) | |
 
 Each choice is kept where its own screen keeps it, so the view opens on it next time, also after a restart. A start
-remembers its start folder in the sandbox's record (`registry.json`): the last 8, the workspace root included. A
-remembered folder that no longer exists is not offered.
+(also the first one of *Create & start*) remembers its start folder in the sandbox's record (`registry.json`): the
+last 8, the workspace root included. A remembered folder that no longer exists is not offered.
 
-In `aisbx-ui`, a click on a switch switches it, and the sandbox's right-click menu has *Start without options*.
+A section whose file cannot be read (the skill switches, the host folder list) shows *Could not read …* with the
+reason instead of its switches; `↵` on it opens the full screen.
+
+To start without the view: `shift-↵` or `!` on the list. In `aisbx-ui`, `shift-↵` or the sandbox's right-click menu's
+*Start without options*; a click on a switch switches it.
 Keys in the view: `↑↓` move, `↵` or `space` switch or press, `e` `i` `t` `w` `f` `F` open the full screens.
 
 ## Details tabs

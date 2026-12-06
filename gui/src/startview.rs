@@ -72,7 +72,9 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
 /// A row's button: the link or the folder it sets, pressed as ↵ on it.
 fn actions(row: &Row) -> Vec<(&'static str, KeyCode, Look)> {
     match row {
-        Row::StartDir | Row::Open(_) => vec![("Open…", KeyCode::Enter, Look::Plain)],
+        Row::StartDir | Row::Open(_) | Row::Unread(_) => {
+            vec![("Open…", KeyCode::Enter, Look::Plain)]
+        }
         Row::Recent(_) => vec![("Use", KeyCode::Enter, Look::Plain)],
         _ => Vec::new(),
     }
@@ -86,6 +88,8 @@ mod tests {
     fn only_links_and_folders_have_a_button() {
         assert_eq!(actions(&Row::Recent(None))[0].0, "Use");
         assert_eq!(actions(&Row::StartDir)[0].0, "Open…");
+        let unread = Row::Unread(startview::Target::Folders);
+        assert_eq!(actions(&unread)[0].0, "Open…");
         assert!(actions(&Row::Kit(0)).is_empty() && actions(&Row::Run).is_empty());
     }
 }

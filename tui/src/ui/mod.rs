@@ -2985,6 +2985,24 @@ mod tests {
     }
 
     #[test]
+    fn shift_enter_from_the_terminal_and_bang_start_without_the_view() {
+        use ratatui::crossterm::event as ct;
+        let shift_enter = ct::KeyEvent::new(ct::KeyCode::Enter, ct::KeyModifiers::SHIFT);
+        let bang = ct::KeyEvent::new(ct::KeyCode::Char('!'), ct::KeyModifiers::SHIFT);
+        for key in [shift_enter, bang] {
+            let mut app = app_with(populated());
+            click(&mut app, Hit::Card(0));
+            app.on_key(crate::keys::key(key));
+            assert!(matches!(app.screen, Screen::List), "{key:?}");
+            assert!(
+                matches!(&app.handoff, Some(Handoff::Agent { .. })),
+                "{key:?}: {:?}",
+                app.handoff
+            );
+        }
+    }
+
+    #[test]
     fn clicking_the_new_card_opens_the_create_form() {
         let mut app = app_with(populated());
         click(&mut app, Hit::NewCard);

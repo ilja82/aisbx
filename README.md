@@ -227,7 +227,7 @@ servers, folders and start folder, each with a switch, and `↵` again runs it
 
 ![The aisbx dashboard in ~/my-project: two sandboxes of this folder and two of another folder, the selected Claude Code sandbox running with one network request waiting for approval, its Overview tab below and the keys in the footer.](docs/images/tui-list.png)
 
-The keys you use most: `n` new, `↵` start options and run, `shift-↵` start at once, `x` shell, `e` kits,
+The keys you use most: `n` new, `↵` start options and run, `shift-↵` or `!` start at once, `x` shell, `e` kits,
 `i` skills, `y` approvals, `s` stop, `d` delete, `?` every key.
 [Common tasks](docs/dashboard.md#common-tasks) lists more.
 

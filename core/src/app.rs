@@ -4457,6 +4457,7 @@ impl App {
             prelude.extend(post.attach_skill_steps.iter().cloned());
             // OpenCode's and Pi's files came with the create; Claude Code's picker did not.
             prelude.extend(post.attach_config.clone());
+            self.remember_created_start(post);
             self.handoff = Some(Handoff::Agent {
                 name: name.clone(),
                 start: post.attach_start.clone(),
@@ -4872,6 +4873,7 @@ impl App {
             KeyCode::Char('M') => self.mouse = !self.mouse,
             KeyCode::Char('/') => self.start_find(),
             KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => self.start_now(),
+            KeyCode::Char('!') => self.start_now(),
 
             _ => {
                 if let Some(action) = Action::from_key(key) {
@@ -5104,7 +5106,7 @@ impl App {
             Screen::Folders(f) => f.focus = index,
             Screen::SandboxFolders(f) => f.focus = index,
             Screen::Settings(f) => f.focus = index,
-            Screen::StartOptions(v) => v.focus = index,
+            Screen::StartOptions(v) => v.focus_at(index),
             Screen::List => {}
         }
     }
@@ -22463,7 +22465,7 @@ mod action_tests {
     #[test]
     fn the_actions_cover_every_list_key() {
         let primary: Vec<KeyEvent> = Action::ALL.iter().map(|a| a.key()).collect();
-        let not_actions = "qhjklgG1234567mM";
+        let not_actions = "qhjklgG1234567mM!";
         for c in ' '..='~' {
             let key = KeyEvent::from(KeyCode::Char(c));
             if primary.contains(&key) {

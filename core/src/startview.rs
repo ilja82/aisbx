@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 
 use super::{
-    App, KeyCode, KeyEvent, KeyModifiers, KitsForm, KitsRow, Screen, StartDirForm, StartDirTarget,
+    App, KeyCode, KeyEvent, KeyModifiers, KitsForm, KitsRow, PostJob, Screen, StartDirForm,
+    StartDirTarget,
 };
 use crate::actions::Action;
 use crate::folders;
@@ -15,6 +16,25 @@ use crate::store_skills::Scope;
 pub struct StartView {
     pub sandbox: String,
     pub focus: usize,
+    /// The row `focus` was put on, which it follows when a refresh adds or drops rows above it;
+    /// `None` until the next [`App::settle_start_view`] records it.
+    row: Option<Row>,
+}
+
+impl StartView {
+    fn on(sandbox: String, focus: usize, row: Row) -> Self {
+        StartView {
+            sandbox,
+            focus,
+            row: Some(row),
+        }
+    }
+
+    /// Put the cursor on row `index`, as a click or a hover does.
+    pub fn focus_at(&mut self, index: usize) {
+        self.focus = index;
+        self.row = None;
+    }
 }
 
 /// A full screen the view links to, by the list key that opens it.
@@ -82,6 +102,8 @@ pub enum Row {
     /// A folder of the host's list, by its path.
     Folder(PathBuf),
     Open(Target),
+    /// The state its screen reads could not be read; opens that screen, which says why.
+    Unread(Target),
     Run,
     Close,
 }
@@ -180,7 +202,9 @@ pub fn rows(app: &App, sandbox: &str) -> Vec<RowView> {
         out.push(r);
     }
 
-    if app.switches_apply(sandbox) && app.switches_error.is_none() {
+    if let (true, Some(e)) = (app.switches_apply(sandbox), &app.switches_error) {
+        out.push(unread(SKILLS, Target::Skills, "the skill switches", e));
+    } else if app.switches_apply(sandbox) {
         let scope = Scope::Sandbox(sandbox);
         for (_, skills) in app.skill_sources() {
             for skill in skills {
@@ -209,22 +233,14 @@ pub fn rows(app: &App, sandbox: &str) -> Vec<RowView> {
     }
 
     let folders_why = gate(Action::SandboxFolders);
-    if let Ok(config) = folders::load(&folders::config_path(&app.mounts_state)) {
-        let own = config.own(sandbox);
-        for entry in &config.folders {
-            let mut r = row(
-                FOLDERS,
-                Row::Folder(entry.path.clone()),
-                crate::model::tilde(&entry.path),
-                entry.access.label().to_string(),
-            )
-            .gate(folders_why.clone());
-            r.on = Some(own.mounts(entry));
-            r.hint = "sbx fixes a sandbox's folders when it creates it: switching one rebuilds \
-                      the sandbox, asked first."
-                .into();
-            out.push(r);
-        }
+    match folders::load(&folders::config_path(&app.mounts_state)) {
+        Err(e) => out.push(unread(
+            FOLDERS,
+            Target::Folders,
+            "the host folder list",
+            &format!("{e:#}"),
+        )),
+        Ok(config) => folder_rows(&mut out, &config, sandbox, folders_why),
     }
 
     if sb.can_pick_start_dir() {
@@ -271,6 +287,45 @@ pub fn rows(app: &App, sandbox: &str) -> Vec<RowView> {
     out
 }
 
+/// The host list's folders, each with this sandbox's own switch.
+fn folder_rows(
+    out: &mut Vec<RowView>,
+    config: &folders::Config,
+    sandbox: &str,
+    why: Option<String>,
+) {
+    let own = config.own(sandbox);
+    for entry in &config.folders {
+        let mut r = row(
+            FOLDERS,
+            Row::Folder(entry.path.clone()),
+            crate::model::tilde(&entry.path),
+            entry.access.label().to_string(),
+        )
+        .gate(why.clone());
+        r.on = Some(own.mounts(entry));
+        r.hint = "sbx fixes a sandbox's folders when it creates it: switching one rebuilds \
+                  the sandbox, asked first."
+            .into();
+        out.push(r);
+    }
+}
+
+/// The row that stands for a section whose state could not be read: unknown, not empty.
+fn unread(heading: &'static str, target: Target, what: &str, error: &str) -> RowView {
+    let mut r = row(
+        heading,
+        Row::Unread(target),
+        format!("Could not read {what}"),
+        error.to_string(),
+    );
+    r.hint = format!(
+        "No switch until it reads again; {} opens the full screen.",
+        target.key()
+    );
+    r
+}
+
 /// The start folders used before that still exist, most recent first (`None`: the root).
 fn recent_dirs(app: &App, sandbox: &str) -> Vec<Option<PathBuf>> {
     let Some(sb) = app.sandboxes.iter().find(|s| s.name == sandbox) else {
@@ -308,11 +363,11 @@ impl App {
         let Some(sb) = self.selected() else { return };
         let sandbox = sb.name.clone();
         self.reload_switches();
-        let focus = (rows(self, &sandbox).iter())
-            .position(|r| r.row == Row::Run)
-            .unwrap_or(0);
+        let rows = rows(self, &sandbox);
+        let focus = rows.iter().position(|r| r.row == Row::Run).unwrap_or(0);
+        let row = rows[focus].row.clone();
         self.start_view_back = None;
-        self.screen = Screen::StartOptions(StartView { sandbox, focus });
+        self.screen = Screen::StartOptions(StartView::on(sandbox, focus, row));
     }
 
     /// Start the selected sandbox at once, as the list's start did before the view: Shift-↵ and
@@ -349,9 +404,37 @@ impl App {
         }
     }
 
+    /// The first session of a sandbox the create form made and started: remember the start
+    /// folder the form chose, read from what the create registers (the snapshot has no row yet).
+    pub(super) fn remember_created_start(&mut self, post: &PostJob) {
+        let (Some(name), Some(made)) = (&post.attach, &post.register) else {
+            return;
+        };
+        if &made.name == name {
+            self.registry
+                .push_recent_start_dir(name, made.start_dir.as_deref());
+        }
+    }
+
+    /// Keep the cursor on the row it was put on while the rows change under it (a refresh adds
+    /// skills or MCP servers above it); a row that is gone leaves it where it is, within the list.
+    pub(super) fn settle_start_view(&mut self) {
+        let Screen::StartOptions(view) = &self.screen else {
+            return;
+        };
+        let rows = rows(self, &view.sandbox.clone());
+        let Screen::StartOptions(view) = &mut self.screen else {
+            return;
+        };
+        let found = (view.row.as_ref()).and_then(|want| rows.iter().position(|r| &r.row == want));
+        view.focus = found.unwrap_or(view.focus).min(rows.len() - 1);
+        view.row = Some(rows[view.focus].row.clone());
+    }
+
     /// Back to the view once a screen opened from it returned to the list, unless a start
     /// handed the terminal over meanwhile.
     pub(super) fn return_to_start_view(&mut self) {
+        self.settle_start_view();
         if self.handoff.is_some() {
             self.start_view_back = None;
             return;
@@ -368,6 +451,7 @@ impl App {
     }
 
     pub(super) fn start_view_key(&mut self, key: KeyEvent) {
+        self.settle_start_view();
         let Screen::StartOptions(view) = &self.screen else {
             return;
         };
@@ -377,23 +461,24 @@ impl App {
             return;
         };
         let n = rows.len();
-        view.focus = view.focus.min(n - 1);
         let focus = view.focus;
         let run = rows.iter().position(|r| r.row == Row::Run);
+        let mut put =
+            |i: usize| *view = StartView::on(view.sandbox.clone(), i, rows[i].row.clone());
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::List,
-            KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') => view.focus = (focus + n - 1) % n,
-            KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => view.focus = (focus + 1) % n,
+            KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') => put((focus + n - 1) % n),
+            KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => put((focus + 1) % n),
             KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('l')
                 if run.is_some_and(|r| focus >= r) =>
             {
-                view.focus = match focus == n - 1 {
+                put(match focus == n - 1 {
                     true => n - 2,
                     false => n - 1,
-                }
+                })
             }
-            KeyCode::Home | KeyCode::Char('g') => view.focus = 0,
-            KeyCode::End | KeyCode::Char('G') => view.focus = n - 1,
+            KeyCode::Home | KeyCode::Char('g') => put(0),
+            KeyCode::End | KeyCode::Char('G') => put(n - 1),
             KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 if let Some(r) = run {
                     self.start_view_activate(r)
@@ -424,7 +509,7 @@ impl App {
         let rows = rows(self, &sandbox);
         let Some(row) = rows.get(index) else { return };
         if let Screen::StartOptions(view) = &mut self.screen {
-            view.focus = index;
+            *view = StartView::on(sandbox.clone(), index, row.row.clone());
         }
         if let Some(why) = &row.why_not {
             return self.set_error(why.clone());
@@ -436,10 +521,7 @@ impl App {
         if let Some(cell) = self.cell_of(&sandbox) {
             self.select(cell);
         }
-        let back = StartView {
-            sandbox: sandbox.clone(),
-            focus: index,
-        };
+        let back = StartView::on(sandbox.clone(), index, row.row.clone());
         if row.row == Row::Run {
             self.screen = Screen::List;
             return self.start_now();
@@ -448,7 +530,7 @@ impl App {
         self.screen = Screen::List;
         match row.row.clone() {
             Row::StartDir => self.perform(Action::StartDir),
-            Row::Open(target) => self.perform(target.action()),
+            Row::Open(target) | Row::Unread(target) => self.perform(target.action()),
             Row::Recent(rel) => self.use_recent_start_dir(&sandbox, rel),
             Row::Kit(i) => self.switch_kit(i),
             Row::Skill(skill) => self.switch_store_skill(Scope::Sandbox(&sandbox), &skill),
@@ -789,6 +871,112 @@ mod tests {
         app.start_now();
         let want = vec![None, Some(PathBuf::from("api"))];
         assert_eq!(app.registry.recent_start_dirs(SB), want);
+    }
+
+    #[test]
+    fn enter_still_runs_when_a_refresh_adds_rows_above_run() {
+        let ws = testkit::scratch("startview-settle");
+        let mut sb = sandbox(&ws);
+        sb.mcp_gateway = true;
+        let mut app = app_with(sb);
+        app.open_start_view();
+        let before = view(&app).focus;
+        app.skills = Some(store(&["a", "b", "c"]));
+        app.sandboxes[0].mcp = Some(crate::sbx::McpGateway {
+            mode: crate::sbx::McpMode::Static,
+            servers: vec!["github".into()],
+        });
+        assert_ne!(at(&app, &Row::Run), before, "the refresh moved Run");
+        let shown = |app: &App| {
+            (["a", "b", "c"].iter())
+                .map(|k| app.switches.shown(Scope::Sandbox(SB), k))
+                .collect::<Vec<_>>()
+        };
+        let switches = shown(&app);
+        app.on_key(KeyCode::Enter.into());
+        assert!(matches!(app.handoff, Some(Handoff::Agent { ref name, .. }) if name == SB));
+        assert_eq!(shown(&app), switches, "no skill switched");
+    }
+
+    #[test]
+    fn a_click_focus_is_kept_through_a_refresh() {
+        let ws = testkit::scratch("startview-settle-click");
+        let mut app = app_with(sandbox(&ws));
+        app.open_start_view();
+        let close = at(&app, &Row::Close);
+        app.click(crate::app::Hit::FormFocus(close));
+        app.tick();
+        app.skills = Some(store(&["a"]));
+        app.tick();
+        assert_eq!(view(&app).focus, at(&app, &Row::Close));
+    }
+
+    #[test]
+    fn an_unreadable_store_shows_why_instead_of_an_empty_list() {
+        let ws = testkit::scratch("startview-unread-ws");
+        let state = testkit::scratch("startview-unread-state");
+        let mut app = app_with(sandbox(&ws));
+        app.mounts_state = state.clone();
+        std::fs::write(folders::config_path(&state), "{ not json").unwrap();
+        app.switches_error = Some("switches.json: expected value".into());
+        app.skills = Some(store(&["lint"]));
+        let rows = rows_of(&app);
+        let folders = (rows.iter())
+            .find(|r| r.row == Row::Unread(Target::Folders))
+            .expect("the folders' read error");
+        assert_eq!(folders.heading, Some(FOLDERS));
+        assert!(!folders.meta.is_empty());
+        let skills = (rows.iter())
+            .find(|r| r.row == Row::Unread(Target::Skills))
+            .expect("the switches' read error");
+        assert!(skills.meta.contains("expected value"), "{}", skills.meta);
+        assert!(!rows
+            .iter()
+            .any(|r| matches!(r.row, Row::Skill(_) | Row::Folder(_))));
+
+        app.open_start_view();
+        app.switches_error = Some("switches.json: expected value".into());
+        let i = at(&app, &Row::Unread(Target::Folders));
+        app.start_view_activate(i);
+        assert!(
+            matches!(app.screen, Screen::SandboxFolders(_)),
+            "{:?}",
+            app.screen
+        );
+    }
+
+    #[test]
+    fn create_and_start_remembers_the_chosen_folder() {
+        let mut app = app_with(sandbox(&testkit::scratch("startview-create")));
+        let made = |start_dir: Option<&str>| crate::app::Registered {
+            name: "fresh".into(),
+            label: "Fresh".into(),
+            clone: false,
+            skills: None,
+            start_dir: start_dir.map(PathBuf::from),
+            static_mcp: Vec::new(),
+            extra_folders: Vec::new(),
+            store_skills: Default::default(),
+            folders: Default::default(),
+            page_size: None,
+        };
+        let only_create = PostJob {
+            register: Some(made(Some("web"))),
+            ..Default::default()
+        };
+        app.apply_post(&only_create);
+        assert!(app.registry.recent_start_dirs("fresh").is_empty());
+        let started = PostJob {
+            register: Some(made(Some("api"))),
+            attach: Some("fresh".into()),
+            ..Default::default()
+        };
+        app.apply_post(&started);
+        assert!(app.handoff.is_some());
+        assert_eq!(
+            app.registry.recent_start_dirs("fresh"),
+            vec![Some(PathBuf::from("api"))]
+        );
     }
 
     #[test]

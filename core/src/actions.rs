@@ -1,6 +1,7 @@
 //! The list screen's actions, one per action key, for both frontends. [`crate::app::App::can`]
 //! says whether one can run now, [`crate::app::App::perform`] runs it. Navigation, quitting, the
-//! tabs and `m` / `M` are not actions: the list screen's key handler keeps them.
+//! tabs, `m` / `M` and the direct start (Shift-↵, `!`: `App::start_now`) are not actions: the list
+//! screen's key handler keeps them.
 
 use crate::input::{KeyCode, KeyEvent, KeyModifiers};
 

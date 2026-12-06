@@ -73,7 +73,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
                 "start options, then Run sandbox; on + New sandbox, create one",
             ),
             (
-                "shift-↵",
+                "shift-↵  !",
                 "start the sandbox at once, without start options",
             ),
             ("x", "open a shell in it (starts it if stopped)"),
