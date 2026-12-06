@@ -157,6 +157,41 @@ impl Registry {
         }
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn read_problem(&self) -> Option<String> {
+        if !self.unreadable {
+            return None;
+        }
+        Some(match fs::read_to_string(&self.path) {
+            Err(e) => e.to_string(),
+            Ok(text) => serde_json::from_str::<Document>(&text).err().map_or_else(
+                || "could not read registry at start".into(),
+                |e| e.to_string(),
+            ),
+        })
+    }
+
+    pub(crate) fn in_dir(dir: &Path) -> Self {
+        Self {
+            scratch: true,
+            ..Self::read(dir.join("registry.json"))
+        }
+    }
+
+    pub(crate) fn clear_ui(&mut self) {
+        self.doc.ui = Ui::default();
+        self.dirty = true;
+    }
+
+    pub(crate) fn clear_sandboxes(&mut self) {
+        self.unreadable = false;
+        self.doc.sandboxes.clear();
+        self.dirty = true;
+    }
+
     /// An empty registry, read from nowhere, for tests: no test depends on the host's registry,
     /// and its path is not the user's file.
     #[cfg(any(test, feature = "test-support"))]
@@ -417,7 +452,7 @@ impl Registry {
     /// Write only when something actually changed; write-then-rename so a crash mid-write
     /// cannot truncate the existing file.
     pub fn save(&mut self) -> Result<()> {
-        if !self.dirty {
+        if !self.dirty || self.unreadable {
             return Ok(());
         }
         // Under test, only a scratch registry writes; the real one is the user's.

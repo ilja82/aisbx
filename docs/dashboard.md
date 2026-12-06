@@ -207,6 +207,54 @@ Each sandbox is one row of three columns. The columns line up down the list.
 | `^z` | suspend the dashboard to the shell; `fg` brings it back, redrawn (not on Windows) |
 | `q`, `^c` | quit. `esc` never quits, so backing out of a screen once too often keeps you here |
 
+### Repair saved data (Settings, `T`)
+
+Open Settings (`T`) and choose **Repair…** when saved aisbx data causes problems. Pick an area directly, or
+follow the steps in order:
+
+| Area | What resets | What needs restoring |
+| --- | --- | --- |
+| Preferences | Saved UI and create choices in `registry.json` | Your preferred defaults |
+| Connections | `litellm/`, including local engines and connection source kits | Connections needed for creates and rebuilds |
+| Tokens | Named token source kits in `tokens/` | Source kits needed by rebuilds; sbx secrets stay stored |
+| Model kits | Source kits in `models/` | Model pins needed by rebuilds |
+| Sandbox records | Per-sandbox entries in `registry.json` | Labels, start folders and rebuild facts, including skills modes and extra folders |
+| Full reset | The whole aisbx state folder | All saved choices, connections, source kits and rebuild facts |
+
+An unreadable `registry.json` produces one startup message naming the file and problem. Repair marks Preferences
+and Sandbox records as broken and starts on Preferences. Preferences backs up an unreadable registry without
+rewriting it; Sandbox records later replaces it with fresh defaults. Only the registry is checked at startup.
+
+Every step asks first. Its red confirmation names the area, source path, backup path and what existing sandboxes
+lose. Cancelling changes nothing. After the step, **Does it work now?** shows the backup path: **Yes** finishes,
+**No – try next step** asks before the next area, and **Stop** ends the flow. Full reset has no next step; restore
+a backup or report the problem if it does not help. A launch without a registry treats clipboard setup as a new install; a refresh may recreate the registry
+first.
+
+Repair refuses while a dashboard job or headless step runs. Wait for it to finish. Close other aisbx dashboards
+and avoid starting jobs in another process during repair. No repair step changes sandboxes, sbx settings, secrets,
+installed kits, volumes or images. Source kits moved out of the state folder may still be needed by existing
+sandboxes; restore them before rebuilding.
+
+#### Backups: restore or delete
+
+Backups live beside the state folder, in `<state>-backups/<area>-<UTC timestamp>`; repeated names get a numeric
+suffix. For the usual `~/.local/state/aisbx` state folder, that is `~/.local/state/aisbx-backups/`. The state folder
+is `$XDG_STATE_HOME/aisbx` when set, `%LOCALAPPDATA%\aisbx\state` on Windows, or `~/.local/state/aisbx` otherwise.
+The confirmation always shows the actual backup path. Backups survive Full reset.
+
+Settings → **Backups** reads the backup folders from disk and shows their name, area, date and size. **Show path**
+shows the complete path. **Delete** asks before permanently removing only that backup. In the TUI use `↑`/`↓` and
+`↵`; F5 reads the list again. Delete backups only after checking that everything works.
+
+To restore by hand, quit all aisbx dashboards and wait for headless steps to finish. Keep any new data you need by
+moving it aside first; do not overwrite it. For a Connections, Tokens or Model kits backup, move its `litellm/`,
+`tokens/` or `models/` folder back under the state folder. A Preferences or Sandbox records backup contains the
+whole old `registry.json`: copying it back restores both parts, including any old corruption. To restore just one
+part, merge the needed `ui` or `sandboxes` object by hand into the current file. A Full reset backup contains the
+old state folder as `state/`: move it back to the original state path, after moving the new state folder aside.
+Leave `repair.json` in the backup; it describes the backup, not application state. Restart aisbx after restoring.
+
 ### What stays in place
 
 - The footer always names the keys of what has the keyboard: the list, a form or an open dialog.

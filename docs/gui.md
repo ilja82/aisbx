@@ -214,6 +214,20 @@ centred column under the page's title, with its buttons along the window's foot.
 - A click on an item selects it and shows what core says about it under it. The keys work as in `aisbx`.
 - Tokens and keys show as dots.
 
+### Repair saved data
+
+**Settings** (`T`) offers **Repair…** and **Backups**. Repair lets you choose Preferences, Connections, Tokens,
+Model kits, Sandbox records or Full reset, in that order. Each step asks before changing anything and shows its
+backup path. **Does it work now?** lets you finish, try the next step (with another confirmation), or stop. Full
+reset is the last step. A broken registry is marked and preselected; its startup message points here.
+
+Backups live beside the state folder in `<state>-backups/<area>-<UTC timestamp>`, so Full reset keeps them.
+**Backups** lists their name, area, date and size, with **Show path** and **Delete** (which asks first). Restore by
+hand with aisbx closed: move an area's backed-up folder back under the state folder, copy back `registry.json`
+for registry areas, or move a Full reset backup's `state/` back to the original state path. Move new data aside
+first. See [Repair saved data](dashboard.md#repair-saved-data-settings-t) for state paths, registry caveats and the
+full restore steps. No repair step changes sandboxes or sbx settings; jobs must finish before repair.
+
 ### The Connect page
 
 `o` opens the Connect page: *Set up SSH now*, then each app with its *Open*.

@@ -1917,6 +1917,32 @@ pub(super) fn render_settings(frame: &mut Frame, app: &App, area: Rect) -> Hits 
     let Screen::Settings(form) = &app.screen else {
         return Hits::new();
     };
+    if let Some(flow) = &form.repair {
+        let rows = flow.rows();
+        let focus = form.focus.min(rows.len() - 1);
+        let mut out = Lines::new(area);
+        out.para(&flow.message);
+        for (i, row) in rows.iter().enumerate().take(rows.len() - 1) {
+            let text = if flow.stage == aisbx_core::repair::Stage::Pick {
+                format!("  {} · {}", row.label, row.note)
+            } else {
+                format!("  {}", row.label)
+            };
+            out.row(vec![Span::raw(text)], focus == i, i);
+            if flow.stage == aisbx_core::repair::Stage::Backups && i % 2 == 0 {
+                out.para(row.note.lines().next().unwrap_or_default());
+            }
+            out.explain_lines(focus == i, &row.label, std::slice::from_ref(&row.note));
+        }
+        let close = rows.len() - 1;
+        let buttons = [(
+            rows[close].label.as_str(),
+            focus == close,
+            Look::Plain,
+            close,
+        )];
+        return framed(frame, area, flow.title(), out, &buttons);
+    }
     let rows = form.rows();
     let focus = form.focus.min(rows.len() - 1);
     let mut out = Lines::new(area);
@@ -1982,6 +2008,15 @@ pub(super) fn render_settings(frame: &mut Frame, app: &App, area: Rect) -> Hits 
                     ],
                 );
             }
+            SettingsRow::Repair | SettingsRow::Backups => {
+                let (label, note) = match row {
+                    SettingsRow::Repair => ("Repair…", "Repair saved aisbx data one area at a time, with a backup before each step."),
+                    _ => ("Backups", "Show repair backups and delete a chosen backup when it is no longer needed."),
+                };
+                out.row(vec![Span::raw(format!("  {label}"))], focus == i, i);
+                out.explain_lines(focus == i, label, &[note.into()]);
+            }
+            SettingsRow::RepairItem(_) => {}
             SettingsRow::Close => out.explain_lines(
                 focus == i,
                 "Close",

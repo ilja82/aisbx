@@ -26,6 +26,7 @@ pub mod model_picks;
 pub mod models;
 pub mod proc;
 pub mod remote;
+pub mod repair;
 pub mod repo_skills_ui;
 pub mod roster;
 pub mod sbx;

@@ -1530,6 +1530,61 @@ mod tests {
     /// Two sandboxes in the current folder plus one that belongs elsewhere, so every render goes
     /// through both sections.
     #[test]
+    fn a_repair_question_and_backup_list_show_the_saved_path_and_size() {
+        let mut app = app_with(populated());
+        let root = aisbx_core::testkit::scratch("repair-tui-render");
+        app.mounts_state = root.join("state");
+        std::fs::create_dir(&app.mounts_state).unwrap();
+        app.registry = aisbx_core::state::Registry::at(&app.mounts_state);
+        app.open_settings();
+        app.open_repair(false);
+        app.on_key(KeyEvent::from(KeyCode::Down));
+        app.on_key(KeyEvent::from(KeyCode::Enter));
+        app.confirm_answer(true);
+        let screen = super::tests_support::render_at(&mut app, 110, 35);
+        for text in [
+            "Does it work now?",
+            "state-backups",
+            "connections-",
+            "Yes",
+            "No – try next step",
+            "Stop",
+        ] {
+            assert!(screen.contains(text), "{text}: {screen}");
+        }
+        app.open_repair(true);
+        let screen = super::tests_support::render_at(&mut app, 110, 35);
+        for text in ["Show path", "Delete", "Connections", "bytes"] {
+            assert!(screen.contains(text), "{text}: {screen}");
+        }
+    }
+
+    #[test]
+    fn settings_offer_repair_and_render_its_order_and_risks() {
+        let mut app = app_with(populated());
+        app.open_settings();
+        let screen = super::tests_support::render_at(&mut app, 110, 30);
+        assert!(
+            screen.contains("Repair…") && screen.contains("Backups"),
+            "{screen}"
+        );
+        app.open_repair(false);
+        let screen = super::tests_support::render_at(&mut app, 110, 35);
+        let mut previous = 0;
+        for area in aisbx_core::repair::ORDER {
+            let at = screen
+                .find(area.label())
+                .unwrap_or_else(|| panic!("{}: {screen}", area.label()));
+            assert!(at >= previous);
+            previous = at;
+        }
+        assert!(
+            screen.contains("backs up") && screen.contains("saved choices"),
+            "{screen}"
+        );
+    }
+
+    #[test]
     fn the_settings_screen_shows_telemetry_and_what_a_change_does() {
         let mut app = app_with(populated());
         app.on_key(KeyEvent::from(KeyCode::Char('T')));

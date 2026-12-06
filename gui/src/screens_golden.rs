@@ -1518,3 +1518,56 @@ fn browse_on_the_folders_screen_opens_the_picker_and_use_fills_the_field() {
     );
     std::fs::remove_dir_all(&tmp).unwrap();
 }
+
+#[test]
+fn settings_repair_buttons_open_the_shared_flow_and_danger_confirmation() {
+    let mut w = win(on_login());
+    let root = testkit::scratch("repair-gui-flow");
+    w.app.mounts_state = root.join("state");
+    std::fs::create_dir(&w.app.mounts_state).unwrap();
+    w.app.registry = aisbx_core::state::Registry::at(&w.app.mounts_state);
+    w.size = egui::vec2(1280.0, 1300.0);
+    w.type_text("T");
+    w.frame(Vec::new());
+    for label in ["Repair…", "Backups"] {
+        assert!(
+            w.drawn.iter().any(|t| t.contains(label)),
+            "{label}: {:?}",
+            w.drawn
+        );
+    }
+    let pos = drawn_at(&mut w, "Repair…");
+    click(&mut w, pos);
+    w.frame(Vec::new());
+    for area in aisbx_core::repair::ORDER {
+        assert!(
+            w.drawn.iter().any(|t| t == area.label()),
+            "{}: {:?}",
+            area.label(),
+            w.drawn
+        );
+    }
+    let pos = drawn_at(&mut w, "Connections");
+    click(&mut w, pos);
+    assert!(
+        matches!(&w.app.modal, Some(Modal::Confirm(c)) if c.danger && c.title == "Repair Connections")
+    );
+    assert!(!aisbx_core::repair::backup_root(&w.app.mounts_state).exists());
+    w.type_text("y");
+    w.frame(Vec::new());
+    let drawn = w.drawn.join("\n");
+    for text in [
+        "Does it work now?",
+        "state-backups",
+        "Yes",
+        "No – try next step",
+        "Stop",
+    ] {
+        assert!(drawn.contains(text), "{text}: {drawn}");
+    }
+    let pos = drawn_at(&mut w, "No – try next step");
+    click(&mut w, pos);
+    assert!(
+        matches!(&w.app.modal, Some(Modal::Confirm(c)) if c.danger && c.title == "Repair Tokens")
+    );
+}
