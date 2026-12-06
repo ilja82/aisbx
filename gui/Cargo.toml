@@ -11,9 +11,9 @@ rust-version = "1.95"
 [dependencies]
 aisbx-core = { path = "../core" }
 anyhow = "1.0.104"
-eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
 # Only to turn on egui's monochrome emoji fonts, which carry glyphs the window draws (theme::fonts).
-egui = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
+egui = { version = "0.38.0", default-features = false, features = ["monochrome_emoji_fonts"] }
 
 [dev-dependencies]
 # The core's host guards and fixtures, for this crate's tests only (see core/Cargo.toml).
