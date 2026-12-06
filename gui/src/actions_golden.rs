@@ -1046,6 +1046,11 @@ fn the_main_button_is_worded_for_the_sandboxs_state() {
     );
     aisbx_core::terminal::opened();
     click(&mut w, at.center());
+    let options = matches!(w.app.screen, aisbx_core::app::Screen::StartOptions(_));
+    assert!(options, "the click opens the start options first");
+    use crate::form_golden::Driver;
+    w.press(KeyCode::Enter);
+    (0..2).for_each(|_| w.frame(Vec::new()));
     let opened = aisbx_core::terminal::opened();
     let agent = opened
         .iter()

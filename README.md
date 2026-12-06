@@ -217,7 +217,9 @@ The launcher builds aisbx on the first run and after each `git pull`
    You set up every account in the UI. Only Codex needs one command on the host first:
    `sbx secret set openai --oauth` ([Codex](docs/agents.md#codex)).
 
-To start it again later, select it and press `↵`, or click **Start**.
+To start it again later, select it and press `↵`, or click **Start**: *Start options* shows its kits, skills, MCP
+servers, folders and start folder, each with a switch, and `↵` again runs it
+([Start options](docs/dashboard.md#start-options)).
 
 ## Everyday use
 
@@ -225,8 +227,8 @@ To start it again later, select it and press `↵`, or click **Start**.
 
 ![The aisbx dashboard in ~/my-project: two sandboxes of this folder and two of another folder, the selected Claude Code sandbox running with one network request waiting for approval, its Overview tab below and the keys in the footer.](docs/images/tui-list.png)
 
-The keys you use most: `n` new, `↵` start, `x` shell, `e` kits, `i` skills, `y` approvals, `s` stop, `d` delete,
-`?` every key.
+The keys you use most: `n` new, `↵` start options and run, `shift-↵` start at once, `x` shell, `e` kits,
+`i` skills, `y` approvals, `s` stop, `d` delete, `?` every key.
 [Common tasks](docs/dashboard.md#common-tasks) lists more.
 
 ### In the window: `aisbx-ui`

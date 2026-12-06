@@ -56,6 +56,7 @@ pub(crate) fn draw_in(frame: &mut Frame, app: &mut App, caps: theme::Caps) {
         Screen::Folders(_) => form::render_folders(frame, app, body),
         Screen::SandboxFolders(_) => form::render_sandbox_folders(frame, app, body),
         Screen::Settings(_) => form::render_settings(frame, app, body),
+        Screen::StartOptions(_) => form::render_start_view(frame, app, body),
     };
     hits.extend(render_header(frame, app, header));
     let footer_hits = render_footer(frame, app, footer, caps);
@@ -434,6 +435,13 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect, caps: theme::Caps) ->
         Screen::SandboxMcp(_) => vec![
             ("↑↓", "move", KeyCode::Down),
             ("space", "load / unload", KeyCode::Char(' ')),
+            ("esc", "back", KeyCode::Esc),
+        ],
+        Screen::StartOptions(_) => vec![
+            ("↵", "run / switch", KeyCode::Enter),
+            ("↑↓", "move", KeyCode::Down),
+            ("space", "switch", KeyCode::Char(' ')),
+            ("e i t w f F", "full screens", KeyCode::Null),
             ("esc", "back", KeyCode::Esc),
         ],
         Screen::Connect(_) => vec![
@@ -1152,6 +1160,9 @@ pub(crate) mod tests_support {
             focus: 0,
         });
         out.push(("Sandbox MCP servers".to_string(), render(&mut app)));
+        app.cursor = 0;
+        app.open_start_view();
+        out.push(("Start options".to_string(), render(&mut app)));
 
         // Connecting an editor: a launchable target and one configured inside the app.
         for (title, focus) in [("terminal", 0usize), ("IntelliJ", 3)] {
@@ -2918,6 +2929,8 @@ mod tests {
         // That one's workspace is gone, so aim the double-click at one that starts.
         click(&mut app, Hit::Card(0));
         click(&mut app, Hit::Card(0));
+        assert!(matches!(app.screen, Screen::StartOptions(_)) && app.handoff.is_none());
+        app.on_key(KeyCode::Enter.into());
         assert_eq!(
             app.handoff,
             Some(Handoff::Agent {
@@ -2939,6 +2952,36 @@ mod tests {
             }),
             "a second click on the selected card starts it"
         );
+    }
+
+    #[test]
+    fn the_start_options_view_draws_its_sections_with_run_focused() {
+        let mut app = app_with(populated());
+        click(&mut app, Hit::Card(0));
+        app.on_key(KeyCode::Enter.into());
+        assert!(matches!(app.screen, Screen::StartOptions(_)));
+        let screen = super::tests_support::render_at(&mut app, 110, 40);
+        for want in [
+            "Start options · My private Claude Code",
+            "Start folder",
+            "All settings",
+            "[ Run sandbox ]",
+            "Close",
+            "○ off",
+            "Run sandbox",
+        ] {
+            assert!(screen.contains(want), "{want:?} missing:\n{screen}");
+        }
+        for (w, h) in SIZES {
+            super::tests_support::render_at(&mut app, *w, *h);
+        }
+        let run = (app.start_view_rows().iter())
+            .position(|r| r.row == crate::app::startview::Row::Run)
+            .unwrap();
+        let hit = app.hits.iter().find(|(_, h)| *h == Hit::FormRow(run));
+        assert!(hit.is_some(), "Run sandbox is clickable");
+        app.on_key(KeyCode::Esc.into());
+        assert!(matches!(app.screen, Screen::List) && app.handoff.is_none());
     }
 
     #[test]

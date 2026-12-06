@@ -1571,3 +1571,71 @@ fn settings_repair_buttons_open_the_shared_flow_and_danger_confirmation() {
         matches!(&w.app.modal, Some(Modal::Confirm(c)) if c.danger && c.title == "Repair Tokens")
     );
 }
+
+/// ↵ on a sandbox: the Start options page, titled with its label, *Run sandbox* focused, each
+/// option's switch at the right edge. A click on a switch is core's Space on its row; Esc goes
+/// back to the list without a start; Run hands the sandbox over as a start did before.
+#[test]
+fn the_start_options_page_switches_as_core_does_and_runs() {
+    use aisbx_core::app::startview::{self, Row};
+    let open = |d: &mut dyn Driver| d.press(KeyCode::Enter);
+    let w = page(&with_mcp, &open);
+    let Screen::StartOptions(view) = &w.app.screen else {
+        panic!("no start options: {:?}", w.app.screen)
+    };
+    assert_eq!(w.app.start_view_rows()[view.focus].row, Row::Run);
+    let lines = Lines(&w);
+    lines.text(&format!(
+        "{} · {}",
+        startview::TITLE,
+        w.app.sandbox_label(SB)
+    ));
+    lines.text(startview::RUN);
+    lines.text(startview::MCP);
+    assert!(lines.word("notion").1, "notion is loaded");
+    assert!(!lines.word("github").1, "github is not");
+
+    let mut core = Core(with_mcp());
+    open(&mut core);
+    let github = (core.0.start_view_rows().iter())
+        .position(|r| r.row == Row::Mcp("github".into()))
+        .expect("github's row");
+    core.0.click(aisbx_core::app::Hit::FormFocus(github));
+    core.press(KeyCode::Char(' '));
+    let want = outcome(&core.0);
+    let mut w = page(&with_mcp, &open);
+    let at = Lines(&w).pill("github").center();
+    click(&mut w, at);
+    w.frame(Vec::new());
+    assert_eq!(outcome(&w.app), want);
+    assert!(want.contains("sbx mcp load github"), "{want}");
+
+    let mut w = page(&with_mcp, &open);
+    w.press(KeyCode::Esc);
+    w.frame(Vec::new());
+    assert!(matches!(w.app.screen, Screen::List) && !w.session.busy());
+
+    let mut w = page(&with_mcp, &open);
+    aisbx_core::terminal::opened();
+    let run = Lines(&w).text(startview::RUN).center();
+    click(&mut w, run);
+    (0..2).for_each(|_| w.frame(Vec::new()));
+    let opened = aisbx_core::terminal::opened().concat().join(" ");
+    assert!(
+        opened.contains(SB) || w.session.dialog_open(),
+        "Run starts the sandbox: {opened}"
+    );
+}
+
+/// Shift-↵ on the list starts at once, as ↵ did before the Start options page.
+#[test]
+fn shift_enter_starts_without_the_options_page() {
+    let mut w = Win::new(with_mcp());
+    w.frame(Vec::new());
+    aisbx_core::terminal::opened();
+    w.frame(vec![pressed(Key::Enter, Modifiers::SHIFT)]);
+    (0..2).for_each(|_| w.frame(Vec::new()));
+    assert!(matches!(w.app.screen, Screen::List));
+    let opened = aisbx_core::terminal::opened().concat().join(" ");
+    assert!(opened.contains(SB) || w.session.dialog_open(), "{opened}");
+}

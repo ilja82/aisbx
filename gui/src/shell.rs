@@ -193,7 +193,8 @@ fn form_screen(screen: &Screen) -> bool {
         | Screen::Folders(_)
         | Screen::SandboxFolders(_)
         | Screen::Settings(_)
-        | Screen::Connect(_) => true,
+        | Screen::Connect(_)
+        | Screen::StartOptions(_) => true,
         Screen::List => false,
     }
 }
@@ -459,6 +460,7 @@ fn screen(ui: &mut egui::Ui, app: &mut App, moved: bool, busy: bool) {
         Screen::Folders(_) => crate::folders::show(ui, app),
         Screen::SandboxFolders(_) => crate::folders::show_sandbox(ui, app),
         Screen::Settings(_) => crate::settings::show(ui, app),
+        Screen::StartOptions(_) => crate::startview::show(ui, app),
     }
 }
 
@@ -616,7 +618,10 @@ mod tests {
             matches!(&w.app.modal, Some(Modal::Running(job, _)) if job.title == "Stopping two")
         );
         // Opened in a terminal (recorded under test), or shown in the dialog on a host without one.
-        let w = run(&[Key::ArrowRight, Key::Enter]);
+        let mut w = run(&[Key::ArrowRight, Key::Enter]);
+        assert!(matches!(w.app.screen, Screen::StartOptions(_)));
+        w.keys(&[(Some(Key::Enter), NONE)]);
+        w.keys(&[]);
         let opened = aisbx_core::terminal::opened().concat().join(" ");
         let shown = format!("{opened} {}", w.session.no_terminal().unwrap_or_default());
         assert!(shown.contains("--name two"), "{shown}");
@@ -798,6 +803,7 @@ mod tests {
     fn a_frame_after_start_takes_the_handoff_and_holds_a_launch() {
         let mut w = Win::new(mixed());
         w.app.perform(Action::Start);
+        w.app.on_key(aisbx_core::input::KeyCode::Enter.into());
         assert!(w.app.handoff.is_some());
         session::take(&mut w.app, &mut w.session);
         assert!(w.app.handoff.is_none());

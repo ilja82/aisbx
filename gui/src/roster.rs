@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use aisbx_core::actions::Action;
-use aisbx_core::app::{App, Hit};
+use aisbx_core::app::{startview, App, Hit};
 use aisbx_core::input::KeyCode;
 use aisbx_core::model::{CardMarker, CardNote, Sandbox};
 use aisbx_core::roster::{self, FolderHead, Row};
@@ -195,6 +195,7 @@ pub fn list(ui: &mut egui::Ui, app: &mut App, moved: bool, busy: bool) {
     let mut toggle = false;
     let mut chosen = None;
     let mut menu = None;
+    let mut direct = None;
     let view: &App = app;
     egui::ScrollArea::vertical()
         .auto_shrink(false)
@@ -220,6 +221,13 @@ pub fn list(ui: &mut egui::Ui, app: &mut App, moved: bool, busy: bool) {
                         response.context_menu(|ui| {
                             if let Some(action) = actions::row_menu(ui, view, sb, selected, busy) {
                                 menu = Some((*cell, action));
+                            }
+                            ui.separator();
+                            let ok = actions::enabled(view, Action::Start, busy).is_ok();
+                            let item = egui::Button::new(startview::DIRECT);
+                            if ui.add_enabled(ok || !selected, item).clicked() {
+                                direct = Some(*cell);
+                                ui.close();
                             }
                         });
                         if selected && moved {
@@ -249,6 +257,10 @@ pub fn list(ui: &mut egui::Ui, app: &mut App, moved: bool, busy: bool) {
     if let Some((cell, action)) = menu {
         app.select(cell);
         actions::run(app, action, busy);
+    }
+    if let Some(cell) = direct {
+        app.select(cell);
+        actions::start_now(app, busy);
     }
     if toggle {
         app.perform(Action::ToggleOther);

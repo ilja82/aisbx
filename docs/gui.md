@@ -113,8 +113,9 @@ The rest of the window is the selected sandbox's page. From top to bottom:
      (under an organization's policy), and its own *Dismiss* and *Allow*.
    - Past three requests, the callout counts the rest beside *All requests*.
 3. **The toolbar:**
-   - *Start* (↵, or a double click). On a running sandbox it is *New session*, which opens one more session of its
-     agent.
+   - *Start* (↵, or a double click). It opens [Start options](dashboard.md#start-options), where *Run sandbox*
+     starts it; Shift-↵ or the row menu's *Start without options* starts at once. On a running sandbox it is *New
+     session*, which opens one more session of its agent.
    - *Shell* (`x`) and *Stop*.
    - The rest in three menus: *Setup ▾*, *Access ▾* and *Manage ▾*. *Delete* is last, in red. Each menu's tooltip
      names what is in it.

@@ -37,6 +37,9 @@ use crate::store_skills::{self, Switches};
 use crate::terminal;
 use crate::tokens;
 
+#[path = "startview.rs"]
+pub mod startview;
+
 /// What a container build is doing in its long pauses (see [`crate::job::Step::note`]).
 const BUILD_NOTE: &str = "pulling the image if it is missing, then running each kit's install \
      commands — sbx names them as they start; the agent update is the slow one";
@@ -3348,6 +3351,8 @@ pub enum Screen {
     /// The folders one sandbox mounts beside its workspace (`f`).
     SandboxFolders(SandboxFoldersForm),
     Settings(SettingsForm),
+    /// What a sandbox starts with, before it starts (↵ on a sandbox).
+    StartOptions(startview::StartView),
 }
 
 /// What a key that tries to leave a running job hears: why the job stays on screen.
@@ -3408,6 +3413,8 @@ pub struct App {
     pub quit: bool,
     /// Set when the terminal should be handed over to sbx; consumed by the main loop.
     pub handoff: Option<Handoff>,
+    /// The Start options view to go back to once the screen it opened is left.
+    start_view_back: Option<startview::StartView>,
     pub sbx_version: String,
     /// Update the agent inside a sandbox just before starting it. On by default; `--no-update`
     /// turns it off.
@@ -3556,6 +3563,7 @@ impl App {
             loading: true,
             quit: false,
             handoff: None,
+            start_view_back: None,
             sbx_version,
             auto_update,
             litellm_root: litellm_root(),
@@ -3915,6 +3923,7 @@ impl App {
 
     /// Drain worker results and drive time-based housekeeping. Called once per frame.
     pub fn tick(&mut self) {
+        self.return_to_start_view();
         while let Ok((is_error, message)) = self.notice_rx.try_recv() {
             if is_error {
                 self.set_error(message);
@@ -4819,7 +4828,9 @@ impl App {
             Screen::Folders(_) => self.folders_key(key),
             Screen::SandboxFolders(_) => self.sandbox_folders_key(key),
             Screen::Settings(_) => self.settings_key(key),
+            Screen::StartOptions(_) => self.start_view_key(key),
         }
+        self.return_to_start_view();
     }
 
     fn list_key(&mut self, key: KeyEvent) {
@@ -4860,6 +4871,7 @@ impl App {
             KeyCode::Char('m') => self.detail_full = !self.detail_full,
             KeyCode::Char('M') => self.mouse = !self.mouse,
             KeyCode::Char('/') => self.start_find(),
+            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => self.start_now(),
 
             _ => {
                 if let Some(action) = Action::from_key(key) {
@@ -5069,6 +5081,7 @@ impl App {
             Screen::Folders(f) => f.rows().len(),
             Screen::SandboxFolders(f) => f.rows().len(),
             Screen::Settings(f) => f.rows().len(),
+            Screen::StartOptions(_) => self.start_view_rows().len(),
             Screen::List => 0,
         };
         if index >= rows {
@@ -5091,6 +5104,7 @@ impl App {
             Screen::Folders(f) => f.focus = index,
             Screen::SandboxFolders(f) => f.focus = index,
             Screen::Settings(f) => f.focus = index,
+            Screen::StartOptions(v) => v.focus = index,
             Screen::List => {}
         }
     }
@@ -5259,6 +5273,7 @@ impl App {
                     self.on_key(KeyEvent::from(KeyCode::Enter));
                 }
             }
+            Screen::StartOptions(_) => self.start_view_activate(index),
             Screen::List => {}
         }
     }
@@ -6990,7 +7005,7 @@ impl App {
             return;
         }
         match action {
-            Action::Start => self.action_start(),
+            Action::Start => self.open_start_view(),
             Action::Shell => self.action_shell(),
             Action::New => self.open_new_form(),
             Action::EditKits => self.action_edit_kits(),
@@ -7098,6 +7113,7 @@ impl App {
                 "{gone} is gone — starting at the top of the workspace instead (w to pick another)"
             ));
         }
+        self.remember_start(&name);
         self.handoff = Some(self.agent_handoff(&name, &agent));
     }
 
@@ -7960,6 +7976,7 @@ impl App {
             return;
         };
         let agent = sb.agent.clone();
+        self.remember_start(&name);
         self.handoff = Some(self.agent_handoff(&name, &agent));
     }
 
@@ -12889,6 +12906,7 @@ impl App {
             loading: false,
             quit: false,
             handoff: None,
+            start_view_back: None,
             sbx_version: "v0.53.0".into(),
             // The production default, so the tests exercise the path a real start takes.
             auto_update: true,
@@ -22539,6 +22557,8 @@ mod action_tests {
 
         a.modal = None;
         a.perform(Action::Start);
+        assert!(matches!(a.screen, Screen::StartOptions(_)) && a.handoff.is_none());
+        a.on_key(KeyCode::Enter.into());
         assert!(matches!(&a.handoff, Some(Handoff::Agent { name, .. }) if name == "run"));
     }
 

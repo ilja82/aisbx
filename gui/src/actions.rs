@@ -694,6 +694,15 @@ pub fn run(app: &mut App, action: Action, busy: bool) {
     }
 }
 
+/// Start the selected sandbox without the Start options view: Shift-↵ and the row menu's
+/// *Start without options*. Refused, as Start is, while another session is being prepared.
+pub fn start_now(app: &mut App, busy: bool) {
+    match enabled(app, Action::Start, busy) {
+        Err(why) if busy => app.set_info(why),
+        _ => app.start_now(),
+    }
+}
+
 /// The keys `1`…`7`, which open the details tabs in `Tab::ALL`'s order.
 pub const TAB_KEYS: [egui::Key; 7] = [
     egui::Key::Num1,
@@ -709,6 +718,10 @@ pub const TAB_KEYS: [egui::Key; 7] = [
 /// open a details tab, an action runs on the sandbox selected now. Returns false for a key the
 /// list does not take.
 pub fn key(app: &mut App, key: egui::Key, modifiers: egui::Modifiers, busy: bool) -> bool {
+    if key == egui::Key::Enter && modifiers.shift_only() {
+        start_now(app, busy);
+        return true;
+    }
     let tab = TAB_KEYS.iter().position(|k| *k == key);
     match roster::NAV_KEYS.iter().find(|(k, _)| *k == key) {
         Some((_, code)) => app.on_key(KeyEvent::from(*code)),
