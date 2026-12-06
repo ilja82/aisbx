@@ -54,7 +54,7 @@ pub fn style(style: &mut egui::Style) {
     v.extreme_bg_color = p.field;
     v.faint_bg_color = p.stripe;
     // Behind a `code` span (`with_code`): a button's grey, on which every text and hue reads.
-    v.code_bg_color = p.button;
+    v.code.bg_color = p.button;
     v.window_stroke = Stroke::new(1.0, p.line);
     v.window_corner_radius = CornerRadius::same(10);
     v.menu_corner_radius = CornerRadius::same(8);
@@ -396,7 +396,7 @@ pub fn code_job(
         let format = match code {
             true => egui::TextFormat {
                 font_id: egui::FontId::monospace(font.size - 1.0),
-                background: ui.visuals().code_bg_color,
+                background: ui.visuals().code.bg_color,
                 ..egui::TextFormat::simple(font.clone(), color)
             },
             false => egui::TextFormat::simple(font.clone(), color),
@@ -483,7 +483,7 @@ mod tests {
                 ("stripe", v.faint_bg_color),
                 ("button", v.widgets.inactive.weak_bg_fill),
                 ("band", over(band(dark), ground)),
-                ("code", v.code_bg_color),
+                ("code", v.code.bg_color),
             ];
             let mut texts = vec![
                 ("text", v.text_color(), 4.5),
@@ -660,6 +660,18 @@ mod tests {
     }
 
     #[test]
+    fn code_sits_on_the_button_grey() {
+        let ctx = installed();
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let v = &ctx.style_of(theme).visuals;
+            assert_eq!(
+                v.code.bg_color, v.widgets.inactive.weak_bg_fill,
+                "{theme:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_code_piece_is_monospace_on_the_code_fill() {
         let ctx = installed();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -675,7 +687,7 @@ mod tests {
                     )
                 })
                 .collect();
-            assert_eq!(code, [("sbx setup ssh", ui.visuals().code_bg_color)]);
+            assert_eq!(code, [("sbx setup ssh", ui.visuals().code.bg_color)]);
             assert!(job.sections.iter().all(|s| s.format.color == Color32::RED));
             let widget = with_code(ui, "`false` failed", |t| t.color(Color32::RED));
             assert_eq!(widget.text(), "false failed");
