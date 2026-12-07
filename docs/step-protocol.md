@@ -566,6 +566,7 @@ many bytes it left out.
           "before": [], "after": [{"index": 0, "exit": 0, "…": "…"}]},
  "network": {"mode": "hosts", "blocked": ["host:port"], "foreign": ["host:port"]},
  "sandbox_paths": {"workspace": "/private/tmp/…", "mounts": []},
+ "host_run_files": {"added": [".git/hooks/pre-commit"], "changed": [], "removed": []},
  "image": "sandbox-kit-assembled:…", "sbx_version": "…", "aisbx_version": "…"}
 ```
 
@@ -592,6 +593,12 @@ warning ignores that entry.
   the true byte count beside it.
 - `sandbox_paths`: `{"workspace": path, "mounts": [{"path", "sandbox", "readonly"}]}`, where the sandbox sees the
   workspace and each of `mounts`, as `sbx inspect` names them.
+- `host_run_files`: `{"added", "changed", "removed"}`, the workspace files that host tools may run (git hooks,
+  `.git/config`, build files, `package.json` scripts, …) that changed between the start of the work phase, before
+  `work.before`, and the end of the step, after `work.after`, also when the work failed, timed out or was
+  interrupted. Each list holds paths relative to the workspace, with `/`, sorted. `null` when the step never
+  reached the work (refused, failed before it, pre-warmed). The list, and what the check does not see:
+  [Files host tools may run](sandboxes.md#files-host-tools-may-run).
 - `error_kind`: the cause of a failure as a fixed word, next to `error`, present only when the step failed for a
   cause that has one: `"kit_image"` (`kits_prebuilt` found a kit image missing), `"concurrency"` (exit 5, too many
   steps at once) or `"acp"` (the adapter did not start, ended before its first message, or lost the framing). A caller tests it rather than parse `error`.

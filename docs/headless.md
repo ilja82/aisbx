@@ -439,6 +439,18 @@ stderr. `run` exits with the agent's own exit code and reserves four:
 An exit code of 0 does not prove the agent succeeded. Read the agent's own output: Claude Code's `is_error`, Codex's
 `error` events, agy's `status`. aisbx does not interpret it.
 
+When the agent started, `run` then compares the workspace files that host tools may run (git hooks, `.git/config`,
+build files, `package.json` scripts, …) with their state before the agent started. For each one added, changed or
+removed it prints a line on stderr below one header line:
+
+```text
+aisbx: NAME: files that host tools may run changed — review before opening (docs/sandboxes.md)
+aisbx: NAME:   added .git/hooks/pre-commit
+```
+
+Nothing is printed when none changed or the sandbox has no host folder. stdout, `--report` and the exit code stay as
+they are ([Files host tools may run](sandboxes.md#files-host-tools-may-run)).
+
 `--report FILE` writes a JSON summary with these facts:
 
 - the exit codes;
