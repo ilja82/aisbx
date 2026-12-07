@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::headless::{self, Args, Fail, Outcome};
 use crate::kit_build::{self, KitSet};
 use crate::kits::{self, Catalog};
-use crate::{bindings, host_run, litellm, sbx, skill_select, state, step_relay};
+use crate::{bindings, expected, host_run, litellm, sbx, skill_select, state, step_relay};
 
 /// A `work.before` entry failed: the agent did not start.
 pub const EXIT_BEFORE: u8 = 1;
@@ -1310,6 +1310,8 @@ struct SandboxPaths {
 struct NetworkOutcome {
     blocked: Vec<String>,
     foreign: Vec<String>,
+    /// The entries of `blocked` a kit of the step expects refused, each with that kit.
+    expected: Vec<(String, String)>,
 }
 
 /// Everything the report says, filled in as the phases run.
@@ -1384,7 +1386,7 @@ fn counts(hosts: &[sbx::LogHost]) -> BTreeMap<String, u64> {
 /// removed, and an earlier sandbox of the same name left them. Returns how many went.
 pub fn keep_own_traffic(log: &mut sbx::PolicyLog, name: &str, since: Option<u64>) -> usize {
     let before = log.allowed.len() + log.blocked.len();
-    let recent = |h: &sbx::LogHost| match (since, log_epoch(&h.last_seen)) {
+    let recent = |h: &sbx::LogHost| match (since, sbx::log_epoch(&h.last_seen)) {
         (Some(since), Some(seen)) => seen >= since,
         _ => true,
     };
@@ -1392,24 +1394,6 @@ pub fn keep_own_traffic(log: &mut sbx::PolicyLog, name: &str, since: Option<u64>
     log.allowed.retain(own);
     log.blocked.retain(own);
     before - log.allowed.len() - log.blocked.len()
-}
-
-/// A proxy log time (`2026-10-17T23:00:46.33636+02:00`, sbx writes the local offset) -> Unix
-/// seconds; `None` for anything else.
-fn log_epoch(s: &str) -> Option<u64> {
-    let s = s.trim();
-    if let Some(utc) = s.strip_suffix('Z') {
-        return state::parse_rfc3339(&format!("{utc}Z"));
-    }
-    let (at, sign, offset) = match s.len().checked_sub(6).map(|i| s.split_at(i)) {
-        Some((at, off)) if off.starts_with('+') => (at, 1i64, &off[1..]),
-        Some((at, off)) if off.starts_with('-') => (at, -1i64, &off[1..]),
-        _ => return None,
-    };
-    let (h, m) = offset.split_once(':')?;
-    let offset = sign * (h.parse::<i64>().ok()? * 3600 + m.parse::<i64>().ok()? * 60);
-    let local = state::parse_rfc3339(&format!("{at}Z"))? as i64;
-    u64::try_from(local - offset).ok()
 }
 
 /// The arguments of the inner `aisbx up` that creates a step's sandbox: the create-time denies
@@ -1484,6 +1468,27 @@ pub fn judge_network(
         .map(|(host, _)| host.clone())
         .collect();
     (blocked, foreign)
+}
+
+/// The entries of `blocked` (as [`judge_network`] gives them) that a kit in `kits` expects
+/// refused, each with the kit that explains it ([`expected::explain`]); the path is the one the
+/// row in `after` carries, if any.
+pub fn expected_blocked(
+    blocked: &[String],
+    after: &sbx::PolicyLog,
+    kits: &expected::KitEntries,
+) -> Vec<(String, String)> {
+    blocked
+        .iter()
+        .filter_map(|host| {
+            let path = after
+                .blocked
+                .iter()
+                .find(|h| h.host.eq_ignore_ascii_case(host))
+                .and_then(|h| h.path.as_deref());
+            expected::explain(host, path, kits).map(|kit| (host.clone(), kit.to_string()))
+        })
+        .collect()
 }
 
 /// How many steps may run at once: `AISBX_STEP_MAX_CONCURRENT`, else [`MAX_CONCURRENT`].
@@ -1765,6 +1770,9 @@ pub(crate) fn main(raw: &[String]) -> Outcome {
         acp,
         deny,
         kit_dirs,
+        expected: expected::kit_entries(
+            std::iter::once(&backend.kit).chain(addons.iter().copied()),
+        ),
         kit_set,
         account,
         dir,
@@ -1787,6 +1795,8 @@ struct Step {
     deny: Vec<String>,
     /// The backend's and the addons' kit folders, for an open step's credential check.
     kit_dirs: Vec<PathBuf>,
+    /// What the backend's and the addons' harnesses are refused on every run.
+    expected: expected::KitEntries,
     /// With `kits_prebuilt`: the kit folders the create passes, to look their images up.
     kit_set: Option<KitSet>,
     /// `--token`, `--litellm` or `--local` with the name, for the create (see [`account_args`]).
@@ -1936,7 +1946,12 @@ impl Step {
             .chain(self.spec.read_only())
             .collect();
         let (blocked, foreign) = judge_network(&before, &after, &expected);
-        self.run.network = NetworkOutcome { blocked, foreign };
+        let expected = expected_blocked(&blocked, &after, &self.expected);
+        self.run.network = NetworkOutcome {
+            blocked,
+            foreign,
+            expected,
+        };
         self.remove()?;
         Ok(work)
     }
@@ -2799,6 +2814,9 @@ impl Step {
             "network": {
                 "mode": self.spec.network.mode(),
                 "blocked": self.run.network.blocked, "foreign": self.run.network.foreign,
+                "expected": self.run.network.expected.iter().map(|(host, kit)| serde_json::json!({
+                    "host": host, "kit": kit,
+                })).collect::<Vec<_>>(),
             },
             "image": self.run.image,
             "sbx_version": sbx::version().unwrap_or_default(),
@@ -4427,8 +4445,8 @@ mod tests {
         assert_eq!(hosts, ["new.example:443", "odd.example:443"]);
         assert_eq!(log.blocked.len(), 1);
         assert_eq!(
-            log_epoch("2026-10-17T16:00:50-05:00"),
-            log_epoch("2026-10-17T21:00:50Z")
+            sbx::log_epoch("2026-10-17T16:00:50-05:00"),
+            sbx::log_epoch("2026-10-17T21:00:50Z")
         );
     }
 
@@ -4447,6 +4465,42 @@ mod tests {
         assert_eq!(foreign, strings(&["telemetry.example:443"]));
         let (none, no_foreign) = judge_network(&after, &after, &strings(&["api.anthropic.com"]));
         assert!(none.is_empty() && no_foreign.is_empty());
+    }
+
+    #[test]
+    fn a_codex_step_marks_only_its_harness_hosts_expected() {
+        let catalog = Catalog::load().unwrap();
+        let backend = catalog.backend("codex-openai").unwrap();
+        let kits = expected::kit_entries([&backend.kit]);
+        let before = log(&[], &[("github.com:443", 1)]);
+        let after = log(
+            &[],
+            &[
+                ("github.com:443", 3),
+                ("example.org:443", 1),
+                ("chatgpt.com:443", 2),
+            ],
+        );
+        let (blocked, _) = judge_network(&before, &after, &[]);
+        assert_eq!(
+            blocked,
+            strings(&["chatgpt.com:443", "example.org:443", "github.com:443"])
+        );
+        assert_eq!(
+            expected_blocked(&blocked, &after, &kits),
+            [("github.com:443".to_string(), "codex-openai".to_string())],
+            "a path entry never explains a row without a path"
+        );
+        let mut with_path = after.clone();
+        with_path.blocked[2].path = Some("/backend-api/plugins/featured".into());
+        assert_eq!(
+            expected_blocked(&blocked, &with_path, &kits),
+            [
+                ("chatgpt.com:443".to_string(), "codex-openai".to_string()),
+                ("github.com:443".to_string(), "codex-openai".to_string()),
+            ]
+        );
+        assert!(expected_blocked(&blocked, &after, &Vec::new()).is_empty());
     }
 
     #[test]
@@ -4777,6 +4831,7 @@ mod tests {
             assert_eq!(d["work"]["kind"], kind, "{name}");
             assert!(d["work"]["started"].is_boolean(), "{name}");
             assert!(d["network"]["mode"].is_string(), "{name}");
+            assert!(d["network"]["expected"].is_array(), "{name}");
             assert!(d["sandbox_paths"]["workspace"].is_string(), "{name}");
             for entry in ["before", "after"]
                 .iter()

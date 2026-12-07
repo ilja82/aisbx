@@ -683,6 +683,114 @@ pub fn source_tone(source: &str) -> SourceTone {
 /// The Activity tab's empty log.
 pub const NO_REQUESTS: &str = "The proxy has not logged any request for this sandbox yet.";
 
+/// Which rows of the proxy log the Activity tab shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogScope {
+    /// The rows last seen at or after the sandbox's last start that aisbx recorded, Unix seconds
+    /// ([`crate::state::Entry::started_at`]).
+    SinceStart(u64),
+    /// Every row, by choice: the last start is known.
+    All(u64),
+    /// Every row: aisbx recorded no start of this sandbox.
+    StartUnknown,
+}
+
+/// The Activity tab's rows in a [`LogScope`]: each blocked row with the kit that expects it
+/// refused ([`crate::expected::explain`]), and how many older rows the scope hides.
+#[derive(Debug, Default)]
+pub struct LogView<'a> {
+    pub blocked: Vec<(&'a LogHost, Option<String>)>,
+    pub allowed: Vec<&'a LogHost>,
+    pub hidden: usize,
+}
+
+/// The rows of `log` in `scope`, the blocked ones marked by `kits`. A row whose time does not
+/// read is kept.
+pub fn log_view<'a>(
+    log: &'a PolicyLog,
+    kits: &crate::expected::KitEntries,
+    scope: LogScope,
+) -> LogView<'a> {
+    let since = match scope {
+        LogScope::SinceStart(at) => Some(at),
+        _ => None,
+    };
+    let shown = |h: &&LogHost| match (since, sbx::log_epoch(&h.last_seen)) {
+        (Some(since), Some(seen)) => seen >= since,
+        _ => true,
+    };
+    let blocked: Vec<(&LogHost, Option<String>)> = (log.blocked.iter().filter(shown))
+        .map(|h| {
+            let kit = crate::expected::explain(&h.host, h.path.as_deref(), kits);
+            (h, kit.map(str::to_string))
+        })
+        .collect();
+    let allowed: Vec<&LogHost> = log.allowed.iter().filter(shown).collect();
+    let hidden = log.blocked.len() + log.allowed.len() - blocked.len() - allowed.len();
+    LogView {
+        blocked,
+        allowed,
+        hidden,
+    }
+}
+
+/// The key that switches the Activity tab between [`LogScope::SinceStart`] and [`LogScope::All`].
+pub const LOG_SCOPE_KEY: char = 'v';
+
+/// Which rows the Activity tab shows, in words, without the key that switches.
+pub fn log_scope_caption(scope: LogScope, hidden: usize) -> String {
+    match scope {
+        LogScope::SinceStart(at) => format!(
+            "since the last start, {}; {hidden} older hidden",
+            crate::state::format_local(at)
+        ),
+        LogScope::All(at) => format!(
+            "all requests, also those before the last start, {}",
+            crate::state::format_local(at)
+        ),
+        LogScope::StartUnknown => {
+            "all requests: aisbx did not start this sandbox, so its last start is unknown".into()
+        }
+    }
+}
+
+/// The button that switches the Activity tab's [`LogScope`]; none when the start is unknown.
+pub fn log_scope_button(scope: LogScope) -> Option<&'static str> {
+    match scope {
+        LogScope::SinceStart(_) => Some("Show all"),
+        LogScope::All(_) => Some("Since the last start"),
+        LogScope::StartUnknown => None,
+    }
+}
+
+/// The line above the Activity tab's rows: [`log_scope_caption`] and the key that switches.
+pub fn log_scope_note(scope: LogScope, hidden: usize) -> Note {
+    let caption = log_scope_caption(scope, hidden);
+    let key = LOG_SCOPE_KEY.to_string();
+    match scope {
+        LogScope::SinceStart(_) => Note::of(&[
+            (Plain, &format!("{caption} — ")),
+            (Key, &key),
+            (Plain, " shows all"),
+        ]),
+        LogScope::All(_) => Note::of(&[
+            (Plain, &format!("{caption} — ")),
+            (Key, &key),
+            (Plain, " shows only the newer"),
+        ]),
+        LogScope::StartUnknown => Note::plain(&caption),
+    }
+}
+
+/// What a blocked row expected by `kit` says beside it.
+pub fn expected_mark(kit: &str) -> String {
+    format!("expected: {kit}")
+}
+
+/// What a blocked row expected by a kit says when hovered: what the mark does not prove.
+pub const EXPECTED_TIP: &str =
+    "the kit's harness is refused this on every run; the agent may have asked for it too";
+
 /// Why a request was let through or blocked: the daemon's reason, else the deciding rule's name.
 /// A blocked default deny gets a short form, which [`approval_note`] explains.
 pub fn log_reason(host: &LogHost, blocked: bool) -> &str {
@@ -735,6 +843,7 @@ impl Insight {
             reason: String::new(),
             last_seen: "2026-07-24T10:39:45.030935+02:00".into(),
             count,
+            path: None,
         };
         let mut insight = Self {
             name: name.to_string(),

@@ -415,16 +415,20 @@ impl App {
         }
     }
 
-    /// Remember where `name` starts now as a recent start folder, unless the folder is gone.
+    /// Remember where `name` starts now as a recent start folder, unless the folder is gone, and
+    /// a start of a stopped sandbox as its last start ([`crate::state::Entry::started_at`]).
     pub(super) fn remember_start(&mut self, name: &str) {
         let Some(sb) = self.sandboxes.iter().find(|s| s.name == name) else {
             return;
         };
-        if sb.mountless() {
-            return;
+        if !sb.running {
+            self.registry
+                .set_started_at(name, crate::state::now_epoch());
         }
-        let rel = sb.start_dir.clone().filter(|_| !sb.start_dir_missing());
-        self.registry.push_recent_start_dir(name, rel.as_deref());
+        if !sb.mountless() {
+            let rel = sb.start_dir.clone().filter(|_| !sb.start_dir_missing());
+            self.registry.push_recent_start_dir(name, rel.as_deref());
+        }
         if let Err(e) = self.registry.save() {
             self.set_error(format!("could not save the recent start folders: {e}"));
         }
@@ -908,6 +912,23 @@ mod tests {
         app.start_view_activate(i);
         assert_eq!(app.switches.shown(Scope::Sandbox(SB), "lint"), !before);
         assert_eq!(view(&app).focus, i);
+    }
+
+    #[test]
+    fn a_session_records_a_start_only_of_a_stopped_sandbox() {
+        let ws = testkit::scratch("startview-started");
+        let mut running = sandbox(&ws);
+        running.running = true;
+        let mut app = app_with(running);
+        app.remember_start(SB);
+        assert_eq!(app.registry.started_at(SB), None);
+        assert_eq!(app.log_scope(), crate::insight::LogScope::StartUnknown);
+        let mut app = app_with(sandbox(&ws));
+        app.remember_start(SB);
+        let at = app.registry.started_at(SB).expect("recorded");
+        assert_eq!(app.log_scope(), crate::insight::LogScope::SinceStart(at));
+        app.toggle_log_scope();
+        assert_eq!(app.log_scope(), crate::insight::LogScope::All(at));
     }
 
     #[test]

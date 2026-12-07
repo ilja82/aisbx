@@ -56,6 +56,16 @@ Pick the kits in the create wizard (`n`, or **New sandbox**). You can add an *ad
 - `acp.txt` (ACP kits only): one line, the ACP adapter's name and pinned version. It marks the kit as the adapter of
   an `aisbx step` agent step, which runs the kit's launcher `/usr/local/bin/aisbx-acp`
   ([ACP kits](step-protocol.md#acp-kits)).
+- `expected-blocked.txt` (optional): the requests the kit's harness is refused on every run, one per line: a host
+  (`github.com`), a wildcard host as in [`deny_hosts`](step-protocol.md#deny_hosts) (`*.example.com` one label more,
+  `**.example.com` one or more) or a host with a path pattern (`chatgpt.com/backend-api/plugins/**`, `*` within one
+  path segment, `**` across them). Blank lines and `#` lines are skipped; a line that does not parse is skipped and
+  named in `aisbx kits`. A host without a port matches every port. `aisbx step` reports a blocked host it names under
+  `network.expected`, and the dashboard's Activity tab marks the row *expected*. A path entry marks only a log row
+  that carries a path, and sbx 0.55.0 logs none. `codex-openai` names GitHub and its plugin catalog, `agy` Google's
+  log sink; the Claude Code backends name none. Your own kits may have one too.
+- None of `changes.txt`, `harnesses.txt`, `acp.txt` and `expected-blocked.txt` is part of the kit's hash: changing
+  one does not mark its sandboxes as changed.
 
 ### Gateways, base URLs and markers
 

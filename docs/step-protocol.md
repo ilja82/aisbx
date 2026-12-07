@@ -565,7 +565,8 @@ many bytes it left out.
           "acp": {"kit": "claude-acp", "adapter": "@agentclientprotocol/claude-agent-acp 0.113.0",
                   "messages_in": 22, "messages_out": 3, "bytes_in": 32338, "bytes_out": 582, "closed_by": "caller"},
           "before": [], "after": [{"index": 0, "exit": 0, "…": "…"}]},
- "network": {"mode": "hosts", "blocked": ["host:port"], "foreign": ["host:port"]},
+ "network": {"mode": "hosts", "blocked": ["host:port"], "foreign": ["host:port"],
+             "expected": [{"host": "host:port", "kit": "codex-openai"}]},
  "sandbox_paths": {"workspace": "/private/tmp/…", "mounts": []},
  "host_run_files": {"added": [".git/hooks/pre-commit"], "changed": [], "removed": []},
  "image": "sandbox-kit-assembled:…", "sbx_version": "…", "aisbx_version": "…"}
@@ -606,6 +607,13 @@ warning ignores that entry.
 - `kit_key`: with `kits_prebuilt`, the image key the create looked up (`null` if it could not compute one).
 - `network.mode`: `"hosts"` (`network: true`), `"off"` (`false`) or `"open"`. In an open step `network.foreign` is
   every host the sandbox reached ([Open network](#open-network)).
+- `network.expected`: the entries of `network.blocked` that a kit of the step (the backend or an addon) names as
+  refused for its harness on every run, each as `{"host", "kit"}` with `host` as `blocked` writes it and the kit that
+  explains it; `[]` for none. `blocked` still lists every refused host. The kits name these in their
+  `expected-blocked.txt` ([What a kit folder holds](kits.md#what-a-kit-folder-holds)). A kit entry with a path explains
+  only a log row that carries a matching path, and the proxy log of sbx 0.55.0 carries none, so such an entry marks
+  nothing yet. The proxy log names the sandbox, not the process: an expected entry can still hide a request of the
+  agent to the same host.
 
 A `before` that failed:
 

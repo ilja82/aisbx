@@ -19,6 +19,7 @@
     "blocked": [
       "models.opencode.ai:443"
     ],
+    "expected": [],
     "foreign": [
       "mcp-gateway.docker.internal:80"
     ],

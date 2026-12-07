@@ -153,7 +153,7 @@ The tabs that list things show them as tables, under a heading with their count:
 | *Mounts* | every folder sbx mounts from the host, with its path in the sandbox where that differs, its access, and *Missing* when the host folder is gone |
 | *Ports* | the published ports, with an *Unpublish* on each and *Publish port* on the heading |
 | *Network*, *Filesystem* | the rules under *Blocked* and *Allowed*, each with who put it there (*Kit*, *Added*, *Approved*), and *All sandboxes* on a rule of the host-wide policy; *Check host* on the first heading |
-| *Activity* | the hosts the proxy blocked and allowed, with how often, when last and why |
+| *Activity* | the hosts the proxy blocked and allowed since the last start, with how often, when last and why, and *expected: `<kit>`* on a host a kit names as refused for its harness; *Show all* lists the older ones too ([The Activity tab](dashboard.md#the-activity-tab)) |
 | *Resources* | adds live charts of the sandbox's CPU % and memory over the last five minutes |
 
 - Where a row of a tab names something to do, it has a button for it: *Connect* beside the SSH host, *Rebuild*

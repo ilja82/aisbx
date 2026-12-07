@@ -516,7 +516,20 @@ The details pane shows the selected sandbox in seven tabs. Press `tab` or `1`…
 | `4 Ports` | port forwards, as URLs | `sbx port ls <name> --json` |
 | `5 Network` | every network rule that applies (allow / deny, HTTP method / path), where it came from (`kit`, `added`, `approved`, `preset`, `org`), and `all sandboxes` on a rule of the host-wide policy (a rule of the sandbox's own says nothing) | `sbx policy ls <name> --json` |
 | `6 Filesystem` | the filesystem read / write rules | the same call |
-| `7 Activity` | the proxy's log: hosts allowed and blocked, with counts, last seen and why | `sbx policy log <name> --json` |
+| `7 Activity` | the proxy's log: hosts allowed and blocked, with counts, last seen and why, and *expected: `<kit>`* on a blocked host the sandbox's kit names as refused for its harness on every run. It opens on the requests since the sandbox's last start; `v` switches to all of them and back ([The Activity tab](#the-activity-tab)) | `sbx policy log <name> --json` |
+
+### The Activity tab
+
+- **Since the last start.** sbx reports no time of a sandbox's last start: its uptime counts from the container's
+  creation. So aisbx records the starts it runs: a create in the dashboard or with `aisbx up`, and a session (`↵`)
+  that starts a stopped sandbox. The tab then shows the requests last seen since that start and says how many older
+  ones it hides; `v` (the GUI: *Show all*) shows all of them. A sandbox aisbx never started shows every request, and
+  the tab says that its last start is unknown. Other starts are not recorded (plain `sbx run`, `aisbx run`, a shell,
+  a rebuild): the tab then counts from the start before, which shows more requests, never fewer.
+- **Expected.** A backend kit may name the requests its harness is refused on every run (`expected-blocked.txt`,
+  [What a kit folder holds](kits.md#what-a-kit-folder-holds)): `codex-openai` names GitHub, `agy` Google's log sink. Such
+  a blocked row says *expected: `<kit>`*. The proxy log names the sandbox, not the process, so an expected row can
+  still hide the agent's own request to the same host.
 
 ### When the tabs read their data
 

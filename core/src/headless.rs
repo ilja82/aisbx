@@ -1067,6 +1067,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
     registry.set_skills(&name, skills);
     registry.set_static_mcp(&name, static_mcp);
     registry.set_page_size(&name, page_size);
+    registry.set_started_at(&name, state::now_epoch());
     if let Some(token) = &token {
         registry.set_last_token(token);
     }

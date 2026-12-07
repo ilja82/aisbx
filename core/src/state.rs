@@ -48,6 +48,11 @@ pub struct Entry {
     /// [`crate::sbx::PAGE_SIZES`]), which sbx reports nowhere. `None`: sbx's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_size: Option<String>,
+    /// When aisbx last started the sandbox, Unix seconds: a create, or a start of a stopped one.
+    /// sbx reports no last start (its uptime counts from the container's creation), and a start
+    /// with plain `sbx` outside aisbx is not recorded. `None`: aisbx never started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
 }
 
 /// How many start folders [`Entry::recent_start_dirs`] keeps.
@@ -504,6 +509,19 @@ impl Registry {
         }
     }
 
+    /// When aisbx last started `name` ([`Entry::started_at`]).
+    pub fn started_at(&self, name: &str) -> Option<u64> {
+        self.get(name).and_then(|e| e.started_at)
+    }
+
+    pub fn set_started_at(&mut self, name: &str, epoch: u64) {
+        let entry = self.doc.sandboxes.entry(name.to_string()).or_default();
+        if entry.started_at != Some(epoch) {
+            entry.started_at = Some(epoch);
+            self.dirty = true;
+        }
+    }
+
     pub fn forget(&mut self, name: &str) {
         if self.doc.sandboxes.remove(name).is_some() {
             self.dirty = true;
@@ -719,6 +737,19 @@ mod tests {
             !json.contains("added_later") && !json.contains("new_pref"),
             "{json}"
         );
+    }
+
+    #[test]
+    fn the_last_start_is_recorded_and_an_older_registry_has_none() {
+        let doc: Document =
+            serde_json::from_str(r#"{"sandboxes": {"box": {"display_name": "Box"}}}"#).unwrap();
+        assert_eq!(doc.sandboxes["box"].started_at, None);
+        let mut registry = Registry::empty();
+        assert_eq!(registry.started_at("box"), None);
+        registry.set_started_at("box", 1_786_110_869);
+        assert_eq!(registry.started_at("box"), Some(1_786_110_869));
+        let json = serde_json::to_string(&registry.doc).unwrap();
+        assert!(json.contains(r#""started_at":1786110869"#), "{json}");
     }
 
     #[test]
