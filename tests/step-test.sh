@@ -335,7 +335,7 @@ cat > "$work/1/spec.json" <<EOF
 {"name": "$name", "backend": "claude-anthropic", "workspace": "$work/1/ws",
  "allow_hosts": ["api.anthropic.com"], "probe_hosts": ["github.com", "example.com"], "network": false,
  "work": {"checks": [{"workdir": "app", "argv": ["sh", "-c", "pwd; echo \$MARK"], "env": {"MARK": "marked"}},
-                     {"workdir": "", "argv": ["sh", "-c", "exit 7"]}]},
+                     {"workdir": "", "argv": ["sh", "-c", "printf 'all:\\n' > Makefile; exit 7"]}]},
  "timeout_seconds": 120}
 EOF
 run=$work/1/run
@@ -355,6 +355,9 @@ assert c[1]['exit'] == 7, c[1]
 check "1: the report lists both checks with their exits" \
   json_ok "$run/report.json" \
   "[x['exit'] for x in d['work']['results']] == [0, 7] and d['ok'] and d['exit'] == 0 and d['phase'] == 'report'"
+check "1: the report lists the Makefile the second check wrote as a host-run file" \
+  json_ok "$run/report.json" \
+  "d['host_run_files'] == {'added': ['Makefile'], 'changed': [], 'removed': []}"
 check "1: the proof was written and holds" \
   python3 -c "
 import json

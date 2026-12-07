@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::kits::{self, Catalog, HeadlessRun, OutputFormat, Tools};
 use crate::store_skills::{self, Scope, Switches};
 use crate::{
-    bindings, compat, folders, litellm, model, models, sbx, skill_repos, skill_select,
+    bindings, compat, folders, host_run, litellm, model, models, sbx, skill_repos, skill_select,
     skill_source, state, tmpfs, tokens,
 };
 
@@ -1910,6 +1910,8 @@ fn run(raw: &[String]) -> Outcome {
     );
     upload_prompt(&name, &run_dir, &prompt, ssh_agent)?;
 
+    let host_workspace = host_workspace(&entry.workspaces);
+    let host_before = host_workspace.as_deref().map(host_run::snapshot);
     let started_at = Instant::now();
     let launch = sbx::headless_exec_argv(&name, workdir.as_deref(), &run_dir, &agent_argv);
     let mut child = sbx_command(&launch, ssh_agent)
@@ -1948,6 +1950,12 @@ fn run(raw: &[String]) -> Outcome {
             .agent_exit_code
             .map_or(EXIT_SANDBOX, |c| u8::try_from(c).unwrap_or(1))
     };
+    if let (Some(root), Some(before), true) = (&host_workspace, &host_before, report.started) {
+        let changes = host_run::diff(before, &host_run::snapshot(root));
+        for line in host_run::stderr_lines(&name, &changes) {
+            eprintln!("{line}");
+        }
+    }
     match code {
         EXIT_TIMEOUT => eprintln!(
             "aisbx: {name}: stopped the agent after {}",
@@ -1968,6 +1976,13 @@ fn run(raw: &[String]) -> Outcome {
         );
     }
     Ok(code)
+}
+
+/// The host folder of a sandbox's primary workspace, `None` for a mountless one.
+fn host_workspace(workspaces: &[String]) -> Option<PathBuf> {
+    let first = workspaces.first()?;
+    let path = first.strip_suffix(":ro").unwrap_or(first);
+    (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
 /// `run`'s first skill step ([`store_skills::link_argv`]): link the store skills switched on for
@@ -7488,6 +7503,19 @@ mod tests {
             assert!(report.interrupted && !report.timed_out, "late {late}");
             assert_eq!(status.and_then(|s| s.code()), Some(1), "late {late}");
         }
+    }
+
+    #[test]
+    fn the_host_run_check_reads_the_primary_host_folder_and_skips_a_mountless_sandbox() {
+        assert_eq!(host_workspace(&[]), None);
+        assert_eq!(
+            host_workspace(&["/w/app".into(), "/w/lib:ro".into()]),
+            Some(PathBuf::from("/w/app"))
+        );
+        assert_eq!(
+            host_workspace(&["/w/app:ro".into()]),
+            Some(PathBuf::from("/w/app"))
+        );
     }
 
     #[test]

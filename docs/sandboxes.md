@@ -433,6 +433,34 @@ $ sbx create --name scratch ./kits/claude-anthropic
 $ sbx cp scratch:/home/agent/workspace/out.log ./
 ```
 
+## Files host tools may run
+
+The workspace is a folder on your disk. Some files in it run on your computer, not in the sandbox, when you use the
+workspace: a git hook on the next commit, a filter or `core.fsmonitor` in `.git/config` on `git status`, a VS Code
+task with `runOn: folderOpen` when you open the folder, a build file or a `package.json` script on the next build.
+An agent in the sandbox can write all of them.
+
+After [`aisbx step`](step-protocol.md#files-in-the-run-directory) and headless
+[`aisbx run`](headless.md#aisbx-run), aisbx lists which of these files the work added, changed or removed:
+
+- `.git/hooks/**`, `.git/config`, `.gitmodules`, `.vscode/tasks.json`, `.vscode/settings.json` and `.idea/**`, at the
+  workspace root;
+- `.gitattributes`, `Makefile`, `build.gradle*`, `settings.gradle*`, `pom.xml`, `pyproject.toml`, `setup.py`,
+  `Cargo.toml`, `build.rs` and `.envrc`, in any folder;
+- `package.json` in any folder, when its `scripts` changed (a file that is no valid JSON counts on any change).
+
+`aisbx step` writes the list to `host_run_files` in `report.json`. `aisbx run` prints it on stderr after the agent
+ended, one line per file below one header line, and nothing when no such file changed.
+
+The check only detects: it blocks and reverts nothing, and it does not tell a harmless change from a harmful one.
+It reads the files as bytes, a symlink as its link text, and runs no git command or other tool on the workspace.
+It compares the files before and after the work, so it misses a change the work reverted, and it also lists a
+change you made on the host meanwhile. It does not check the extra folders or a mountless sandbox. Review the listed
+files before you commit, build or open the folder in an editor. While you read them, open the folder in your
+editor's restricted mode, such as VS Code's Workspace Trust (*Don't Trust*): it then runs no tasks and limits
+extensions and workspace settings. [Clone mode](#clone-mode) and [mountless sandboxes](#mountless-sandboxes) keep the agent's
+files out of your working tree.
+
 ## CPU and memory limits
 
 Every sandbox aisbx creates gets **4 CPUs and 4 GiB of memory**, and a rebuild keeps its limits. A small host gets

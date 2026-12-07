@@ -13,6 +13,7 @@ pub mod find;
 pub mod folders;
 pub mod geom;
 pub mod headless;
+pub mod host_run;
 pub mod input;
 pub mod insight;
 pub mod job;

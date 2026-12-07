@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::headless::{self, Args, Fail, Outcome};
 use crate::kit_build::{self, KitSet};
 use crate::kits::{self, Catalog};
-use crate::{bindings, litellm, sbx, skill_select, state, step_relay};
+use crate::{bindings, host_run, litellm, sbx, skill_select, state, step_relay};
 
 /// A `work.before` entry failed: the agent did not start.
 pub const EXIT_BEFORE: u8 = 1;
@@ -1331,6 +1331,20 @@ struct Run {
     created: bool,
     removed: bool,
     interrupted: bool,
+    host_before: Option<host_run::Snapshot>,
+    host_changes: Option<host_run::Changes>,
+}
+
+impl Run {
+    fn finish_host_run(&mut self, workspace: &Path) {
+        if let Some(before) = &self.host_before {
+            self.host_changes = Some(host_run::diff(before, &host_run::snapshot(workspace)));
+        }
+    }
+
+    fn host_run_files(&self) -> serde_json::Value {
+        serde_json::to_value(&self.host_changes).unwrap_or_default()
+    }
 }
 
 fn ms(since: Instant) -> u64 {
@@ -1871,6 +1885,7 @@ impl Step {
             (Ok(()), Err(stop)) => Some(stop.clone()),
             _ => None,
         };
+        self.run.finish_host_run(&self.workspace);
         self.run.ms.total = ms(self.started);
         self.report(code, failed.as_ref());
         self.slot = None;
@@ -2345,6 +2360,7 @@ impl Step {
     fn work(&mut self) -> Result<u8, Stop> {
         let at = Instant::now();
         self.emit.phase("work", "start", 0, "");
+        self.run.host_before = Some(host_run::snapshot(&self.workspace));
         if self.interrupted() {
             self.run.interrupted = true;
             self.emit
@@ -2791,6 +2807,7 @@ impl Step {
                     "path": host, "sandbox": target, "readonly": ro,
                 })).collect::<Vec<_>>(),
             },
+            "host_run_files": self.run.host_run_files(),
         });
         if let Some(kind) = failed.and_then(|s| s.kind) {
             doc["error_kind"] = kind.into();
@@ -4569,6 +4586,37 @@ mod tests {
             .join("tests/step")
             .join(name);
         fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    #[test]
+    fn the_report_lists_the_host_run_files_once_the_work_ran_and_null_before() {
+        let root = crate::testkit::scratch("step-host-run-files");
+        fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        fs::write(root.join("Makefile"), "all:\n").unwrap();
+        fs::write(root.join(".vscode-not-watched"), "").unwrap();
+        let mut never = Run::default();
+        never.finish_host_run(&root);
+        assert_eq!(never.host_run_files(), serde_json::Value::Null);
+
+        let mut run = Run {
+            host_before: Some(host_run::snapshot(&root)),
+            ..Run::default()
+        };
+        fs::write(root.join(".git/hooks/pre-commit"), "#!/bin/sh\n").unwrap();
+        fs::write(root.join("b.gitattributes-not"), "").unwrap();
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub/.gitattributes"), "* filter=x\n").unwrap();
+        fs::write(root.join("Makefile"), "all:\n\tfalse\n").unwrap();
+        fs::write(root.join(".envrc"), "").unwrap();
+        run.finish_host_run(&root);
+        assert_eq!(
+            run.host_run_files(),
+            serde_json::json!({
+                "added": [".envrc", ".git/hooks/pre-commit", "sub/.gitattributes"],
+                "changed": ["Makefile"],
+                "removed": [],
+            })
+        );
     }
 
     /// The golden fixtures are the contract the factory tests against: every line has the four
