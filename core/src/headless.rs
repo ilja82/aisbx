@@ -42,6 +42,8 @@ HEADLESS USE — the same kits and names as the dashboard, for scripts:
         --clone                clone mode: the agent works on its own clone, your repo is read-only
         --skills MODE          off | readonly | readwrite (default: the host's skills.defaultMode)
         --deny-network HOST    keep this sandbox off a host (repeatable; deny beats every allow)
+        --read-only-host HOST  allow HOST, deny POST/PUT/PATCH/DELETE to it (repeatable; GET
+                               still carries data in path and query: deny a host not needed)
         --mount DIR[:ro]       an extra host folder at its own path, read-only with :ro (repeatable;
                                never your home folder, a folder holding it, or one with credentials)
         --cpus N, --memory SIZE    resource limits (default: 4 CPUs, 4g; `auto` for sbx's own:
@@ -591,6 +593,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
             "local",
             "skills",
             "deny-network",
+            "read-only-host",
             "mount",
             "cpus",
             "memory",
@@ -606,6 +609,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
         return Err(Fail::usage("up takes no agent arguments"));
     }
     let page_size = page_size_arg(args.one("page-size")?)?;
+    let read_only = read_only_hosts(&args)?;
     check_mcp_flags(&args)?;
     let skill_specs = args.all("skill");
     if let Some(line) = up_skill_note(&skill_specs) {
@@ -830,6 +834,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
             ));
         }
         eprintln!("aisbx: {name} exists ({}) — reusing it", existing.status);
+        make_read_only(&name, &read_only, ssh_agent)?;
         match inspected {
             Ok(inspected) => approve_credentials(&inspected.kits),
             Err(e) => eprintln!("aisbx: could not read the kit list ({e:#}) — no credential check"),
@@ -1008,6 +1013,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
             Err(e) => Err(format!("could not run sbx: {e}")),
         },
     )?;
+    make_read_only(&name, &read_only, ssh_agent)?;
 
     // What sbx bakes in and reports nowhere — the same split the dashboard keeps.
     let mut registry = state::Registry::load();
@@ -1064,6 +1070,62 @@ pub(crate) fn add_backend_denies(
         if let Err(why) = run(argv) {
             return Err(Fail::sandbox(format!(
                 "could not add the rule `{}` ({why}); the sandbox exists without it",
+                argv.join(" ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `up`'s `--read-only-host HOST`s, each once, checked by [`sbx::read_only_host`] (exit 2).
+fn read_only_hosts(args: &Args) -> Result<Vec<String>, Fail> {
+    let mut out: Vec<String> = Vec::new();
+    for entry in args.all("read-only-host") {
+        let host = sbx::read_only_host(&entry)
+            .map_err(|e| Fail::usage(format!("--read-only-host: {e}")))?;
+        if !out.contains(&host) {
+            out.push(host);
+        }
+    }
+    Ok(out)
+}
+
+/// Make `hosts` read-only for the sandbox `name`: read its rules, then add the allow and the
+/// write deny that are not there yet ([`sbx::read_only_argvs`]). An unreadable rule list or a
+/// failed command is the sandbox exit, naming the host.
+fn make_read_only(name: &str, hosts: &[String], ssh_agent: bool) -> Result<(), Fail> {
+    if hosts.is_empty() {
+        return Ok(());
+    }
+    let rules = sbx::policy_rules(name).map_err(|e| {
+        Fail::sandbox(format!(
+            "could not read {name}'s rules ({e:#}) — {} not made read-only",
+            hosts.join(", ")
+        ))
+    })?;
+    add_read_only_rules(
+        &sbx::read_only_argvs(&rules, name, hosts),
+        |argv| match step(argv, ssh_agent) {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!("{status}")),
+            Err(e) => Err(format!("could not run sbx: {e}")),
+        },
+    )
+}
+
+/// Run the commands of [`make_read_only`] one by one; the first that fails stops `up` with the
+/// sandbox exit code, naming its host.
+pub(crate) fn add_read_only_rules(
+    argvs: &[Vec<String>],
+    mut run: impl FnMut(&[String]) -> Result<(), String>,
+) -> Result<(), Fail> {
+    for argv in argvs {
+        eprintln!("aisbx: {}", argv.join(" "));
+        if let Err(why) = run(argv) {
+            let host = argv.get(6).map(String::as_str).unwrap_or_default();
+            return Err(Fail::sandbox(format!(
+                "read-only host {host}: could not add the rule `{}` ({why}); the sandbox \
+                 exists without it",
                 argv.join(" ")
             )));
         }
@@ -4684,6 +4746,82 @@ fn sync_args(raw: &[String]) -> Result<(String, bool), Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn up_read_only_host_is_repeatable_checked_and_listed() {
+        let parse = |raw: &[&str]| {
+            let args = Args::parse(&strings(raw), &[], &["read-only-host"]).unwrap();
+            read_only_hosts(&args)
+        };
+        assert_eq!(
+            parse(&[
+                "--read-only-host",
+                "registry.npmjs.org",
+                "--read-only-host=Download.Docker.com",
+                "--read-only-host",
+                "registry.npmjs.org",
+            ])
+            .unwrap(),
+            strings(&["registry.npmjs.org", "download.docker.com"])
+        );
+        assert!(parse(&[]).unwrap().is_empty());
+        for bad in [
+            "*.npmjs.org",
+            "registry.npmjs.org:443",
+            "a.org/x",
+            "https://a.org",
+        ] {
+            let fail = parse(&["--read-only-host", bad]).unwrap_err();
+            assert_eq!(fail.code, EXIT_USAGE, "{bad}");
+            assert!(
+                fail.message.contains("--read-only-host"),
+                "{}",
+                fail.message
+            );
+        }
+        assert!(HELP
+            .contains("\n        --read-only-host HOST  allow HOST, deny POST/PUT/PATCH/DELETE"));
+    }
+
+    #[test]
+    fn up_read_only_adds_the_allow_and_deny_and_stops_with_125_on_a_failure() {
+        let hosts = strings(&["registry.npmjs.org"]);
+        let argvs = sbx::read_only_argvs(&[], "s", &hosts);
+        let run = |fail_at: Option<usize>| {
+            let mut ran: Vec<Vec<String>> = Vec::new();
+            let result = add_read_only_rules(&argvs, |argv| {
+                ran.push(argv.to_vec());
+                match Some(ran.len() - 1) == fail_at {
+                    true => Err("exit status: 1".into()),
+                    false => Ok(()),
+                }
+            });
+            (ran, result)
+        };
+        let (ran, result) = run(None);
+        assert!(result.is_ok());
+        assert_eq!(
+            ran,
+            vec![
+                sbx::host_allow_argv("s", "registry.npmjs.org"),
+                sbx::write_deny_argv("s", "registry.npmjs.org"),
+            ]
+        );
+        let (ran, result) = run(Some(1));
+        assert_eq!(ran.len(), 2);
+        let fail = result.unwrap_err();
+        assert_eq!(fail.code, EXIT_SANDBOX);
+        assert!(
+            fail.message
+                .starts_with("read-only host registry.npmjs.org: "),
+            "{}",
+            fail.message
+        );
+        assert!(fail
+            .message
+            .contains("--method POST,PUT,PATCH,DELETE --path /**"));
+        assert!(!fail.message.contains("  "), "{}", fail.message);
+    }
 
     #[test]
     fn up_adds_the_chatgpt_denies_after_a_codex_create_and_nothing_for_other_backends() {

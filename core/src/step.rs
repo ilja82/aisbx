@@ -83,6 +83,10 @@ pub struct Spec {
     pub probe_hosts: Vec<String>,
     #[serde(default)]
     pub network: Network,
+    /// Hosts the sandbox may download from: reachable on 443, with POST, PUT, PATCH and DELETE
+    /// denied for this sandbox (`aisbx up --read-only-host`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_only_hosts: Vec<String>,
     /// With `network: "open"`: hosts or patterns that stay closed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deny_hosts: Vec<String>,
@@ -390,7 +394,51 @@ impl Spec {
                 return Err(format!("{host:?} is not a host"));
             }
         }
-        self.validate_open()
+        self.validate_open()?;
+        self.validate_read_only()
+    }
+
+    /// `read_only_hosts`: plain host names ([`sbx::read_only_host`]), with network, in no other
+    /// host list and covered by no `deny_hosts` pattern.
+    fn validate_read_only(&self) -> Result<(), String> {
+        if self.read_only_hosts.is_empty() {
+            return Ok(());
+        }
+        if !self.network.reaches() {
+            return Err("read_only_hosts needs network true or \"open\"".into());
+        }
+        for entry in &self.read_only_hosts {
+            let host = sbx::read_only_host(entry).map_err(|e| format!("read_only_hosts: {e}"))?;
+            for (field, list) in [
+                ("allow_hosts", &self.allow_hosts),
+                ("probe_hosts", &self.probe_hosts),
+            ] {
+                if list.iter().any(|h| host_of(h) == host) {
+                    return Err(format!("read_only_hosts: {entry:?} is also in {field}"));
+                }
+            }
+            if let Some(pattern) = self
+                .deny_hosts
+                .iter()
+                .find(|p| deny_pattern(p).is_ok_and(|d| d.matches(&host, 443)))
+            {
+                return Err(format!(
+                    "read_only_hosts: {entry:?} is in deny_hosts ({pattern}); it could never be reached"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `read_only_hosts`, each lower-cased and once.
+    pub fn read_only(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for host in self.read_only_hosts.iter().map(|h| h.to_ascii_lowercase()) {
+            if !out.contains(&host) {
+                out.push(host);
+            }
+        }
+        out
     }
 
     /// `network: "open"` and the fields that go with it.
@@ -482,7 +530,7 @@ impl Spec {
 
     /// The proof's probes for this spec's network.
     pub fn probes(&self) -> Vec<Probe> {
-        match self.network {
+        let mut out = match self.network {
             Network::Open => {
                 let (host, port) = self
                     .open_probe_target()
@@ -495,7 +543,21 @@ impl Spec {
                 )
             }
             network => probes(&self.allow_hosts, &self.probe_hosts, network.reaches()),
+        };
+        for host in self.read_only() {
+            let target = format!("{host}:443");
+            if !out
+                .iter()
+                .any(|p| p.protocol == "tcp" && p.target == target)
+            {
+                out.push(Probe {
+                    protocol: "tcp",
+                    target,
+                    must_allow: true,
+                });
+            }
         }
+        out
     }
 
     /// The grace window of a stop: how long the caller may still end the session over ACP.
@@ -560,20 +622,36 @@ pub fn denies(
     allow_hosts: &[String],
     network: bool,
 ) -> Result<Vec<String>, String> {
+    denies_keeping(kit_allows, allow_hosts, &[], network)
+}
+
+/// [`denies`] that also keeps the read-only hosts open: no deny names one, not even on port 80
+/// (`up --read-only-host` opens only 443), and a kit wildcard that covers one is an error.
+pub fn denies_keeping(
+    kit_allows: &[String],
+    allow_hosts: &[String],
+    read_only: &[String],
+    network: bool,
+) -> Result<Vec<String>, String> {
     if !network {
         return Ok(vec!["**".into()]);
     }
     let allowed: BTreeSet<String> = allow_hosts.iter().map(|h| host_of(h)).collect();
+    let kept: Vec<String> = allow_hosts.iter().chain(read_only).cloned().collect();
     let mut out: Vec<String> = Vec::new();
     for resource in kit_allows {
         if resource.contains('*') {
-            if let Some(host) = wildcard_covers(resource, allow_hosts) {
+            if let Some(host) = wildcard_covers(resource, &kept) {
                 return Err(format!(
                     "a kit opens {resource:?}; a deny for it would also close the allowed host {host}"
                 ));
             }
         }
-        if allowed.contains(&host_of(resource)) || out.contains(resource) {
+        let host = host_of(resource);
+        if allowed.contains(&host)
+            || read_only.iter().any(|r| host_of(r) == host)
+            || out.contains(resource)
+        {
             continue;
         }
         out.push(resource.clone());
@@ -766,6 +844,32 @@ fn backend_rules_missing(backend: &str, rules: &[sbx::PolicyRule], name: &str) -
     })
 }
 
+/// One read-only host in `policy.json`'s `read_only`: whether the sandbox's rules deny it
+/// every one of `methods`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReadOnlyCheck {
+    pub host: String,
+    pub methods: Vec<&'static str>,
+    pub ok: bool,
+}
+
+/// The proof's read-back for each read-only host: found only when `rules` (`sbx policy ls
+/// <name> --json`) hold the write deny of [`sbx::closes_writes`] scoped to `name`.
+pub fn read_only_checks(
+    rules: &[sbx::PolicyRule],
+    name: &str,
+    read_only: &[String],
+) -> Vec<ReadOnlyCheck> {
+    read_only
+        .iter()
+        .map(|host| ReadOnlyCheck {
+            host: host.clone(),
+            methods: sbx::WRITE_METHODS.to_vec(),
+            ok: sbx::closes_writes(rules, name, host),
+        })
+        .collect()
+}
+
 /// The proof key: the effective rules, the probes (the allowed, probed and denied hosts and an
 /// open step's positive probe), the network mode and `deny_hosts`, hashed. A sandbox name is not
 /// part of it, so the proof of one step holds for the next with the same policy; an open and a
@@ -776,19 +880,34 @@ pub fn proof_key(
     network: Network,
     deny_hosts: &[String],
 ) -> String {
+    proof_key_read_only(rules, probes, network, deny_hosts, &[])
+}
+
+/// [`proof_key`] with the read-only hosts, which join the hashed facts only when there are any:
+/// the key of a step without them stays what it was.
+pub fn proof_key_read_only(
+    rules: &[sbx::PolicyRule],
+    probes: &[Probe],
+    network: Network,
+    deny_hosts: &[String],
+    read_only: &[String],
+) -> String {
     let mut facts: Vec<String> = rules
         .iter()
         .filter(|r| r.is_network())
         .map(|r| rule_facts(r).to_string())
         .collect();
     facts.sort();
-    let doc = serde_json::json!({
+    let mut doc = serde_json::json!({
         "protocol": PROOF_FORMAT,
         "network": network,
         "deny_hosts": deny_hosts,
         "rules": facts,
         "probes": probes,
     });
+    if !read_only.is_empty() {
+        doc["read_only_hosts"] = read_only.into();
+    }
     sha256_hex(doc.to_string().as_bytes())
 }
 
@@ -1279,6 +1398,51 @@ fn log_epoch(s: &str) -> Option<u64> {
     u64::try_from(local - offset).ok()
 }
 
+/// The arguments of the inner `aisbx up` that creates a step's sandbox: the create-time denies
+/// as `--deny-network`, the read-only hosts as `--read-only-host`.
+fn up_args(spec: &Spec, account: &[String], deny: &[String], workspace: &Path) -> Vec<String> {
+    let mut argv: Vec<String> = vec![
+        "--backend".into(),
+        spec.backend.clone(),
+        "--skills".into(),
+        "off".into(),
+        "--no-mcp".into(),
+        "--no-host-folders".into(),
+        "--tmpfs-volumes".into(),
+        "--name".into(),
+        spec.name.clone(),
+    ];
+    argv.extend(account.iter().cloned());
+    for kit in &spec.kits {
+        argv.extend(["--kit".into(), kit.clone()]);
+    }
+    for deny in deny {
+        argv.extend(["--deny-network".into(), deny.clone()]);
+    }
+    for host in spec.read_only() {
+        argv.extend(["--read-only-host".into(), host]);
+    }
+    for mount in &spec.mounts {
+        let path = mount.path.display().to_string();
+        argv.extend([
+            "--mount".into(),
+            if mount.readonly {
+                format!("{path}:ro")
+            } else {
+                path
+            },
+        ]);
+    }
+    if let Some(cpus) = spec.cpus {
+        argv.extend(["--cpus".into(), cpus.to_string()]);
+    }
+    if let Some(memory) = &spec.memory {
+        argv.extend(["--memory".into(), memory.clone()]);
+    }
+    argv.push(workspace.display().to_string());
+    argv
+}
+
 /// What the proxy saw during the work that the caller must judge: hosts blocked (new blocks
 /// only; the kits' install may have been blocked before), and allowed hosts outside the allow
 /// list with new traffic.
@@ -1542,7 +1706,12 @@ pub(crate) fn main(raw: &[String]) -> Outcome {
         .collect();
     let deny = match spec.network {
         Network::Open => open_denies(&kit_allows, &spec.deny_hosts),
-        network => denies(&kit_allows, &spec.allow_hosts, network.reaches()),
+        network => denies_keeping(
+            &kit_allows,
+            &spec.allow_hosts,
+            &spec.read_only(),
+            network.reaches(),
+        ),
     }
     .map_err(Fail::usage)?;
     let kit_set = match spec.kits_prebuilt {
@@ -1746,7 +1915,10 @@ impl Step {
         let before = self.log("network-before.json")?;
         let work = self.work()?;
         let after = self.log("network-after.json")?;
-        let (blocked, foreign) = judge_network(&before, &after, &self.spec.allow_hosts);
+        let expected: Vec<String> = (self.spec.allow_hosts.iter().cloned())
+            .chain(self.spec.read_only())
+            .collect();
+        let (blocked, foreign) = judge_network(&before, &after, &expected);
         self.run.network = NetworkOutcome { blocked, foreign };
         self.remove()?;
         Ok(work)
@@ -1856,42 +2028,7 @@ impl Step {
                 return Err(stop);
             }
         }
-        let mut argv: Vec<String> = vec![
-            "--backend".into(),
-            self.spec.backend.clone(),
-            "--skills".into(),
-            "off".into(),
-            "--no-mcp".into(),
-            "--no-host-folders".into(),
-            "--tmpfs-volumes".into(),
-            "--name".into(),
-            self.spec.name.clone(),
-        ];
-        argv.extend(self.account.iter().cloned());
-        for kit in &self.spec.kits {
-            argv.extend(["--kit".into(), kit.clone()]);
-        }
-        for deny in &self.deny {
-            argv.extend(["--deny-network".into(), deny.clone()]);
-        }
-        for mount in &self.spec.mounts {
-            let path = mount.path.display().to_string();
-            argv.extend([
-                "--mount".into(),
-                if mount.readonly {
-                    format!("{path}:ro")
-                } else {
-                    path
-                },
-            ]);
-        }
-        if let Some(cpus) = self.spec.cpus {
-            argv.extend(["--cpus".into(), cpus.to_string()]);
-        }
-        if let Some(memory) = &self.spec.memory {
-            argv.extend(["--memory".into(), memory.clone()]);
-        }
-        argv.push(self.workspace.display().to_string());
+        let argv = up_args(&self.spec, &self.account, &self.deny, &self.workspace);
         let shown: Vec<String> = std::iter::once("aisbx".to_string())
             .chain(std::iter::once("up".to_string()))
             .chain(argv.iter().cloned())
@@ -1922,7 +2059,9 @@ impl Step {
             Network::Hosts => self.sandbox_rules("create")?,
             _ => Vec::new(),
         };
-        let allowed: BTreeSet<String> = self.spec.allow_hosts.iter().map(|h| host_of(h)).collect();
+        let allowed: BTreeSet<String> = (self.spec.allow_hosts.iter().map(|h| host_of(h)))
+            .chain(self.spec.read_only())
+            .collect();
         let denied: BTreeSet<String> = rules
             .iter()
             .filter(|r| r.is_network() && !r.allows())
@@ -2068,7 +2207,16 @@ impl Step {
             return Err(Stop::new("prove", EXIT_PROOF, message));
         }
         let probes = self.spec.probes();
-        let key = proof_key(&rules, &probes, self.spec.network, &self.spec.deny_hosts);
+        let read_only = self.spec.read_only();
+        let key = proof_key_read_only(
+            &rules,
+            &probes,
+            self.spec.network,
+            &self.spec.deny_hosts,
+            &read_only,
+        );
+        let read_only_checks = read_only_checks(&rules, &self.spec.name, &read_only);
+        let open_writes: Vec<&ReadOnlyCheck> = read_only_checks.iter().filter(|c| !c.ok).collect();
         let now = epoch_secs();
         let dir = proofs_dir(&state::state_dir());
         let (results, cached) = match read_cached_proof(&dir, &key, now) {
@@ -2100,17 +2248,20 @@ impl Step {
         let mut doc = serde_json::json!({
             "key": key,
             "cached": cached,
-            "ok": failed.is_empty() && wild.is_empty(),
+            "ok": failed.is_empty() && wild.is_empty() && open_writes.is_empty(),
             "probes": results,
             "rules": rules.iter().map(rule_facts).collect::<Vec<_>>(),
         });
+        if !read_only_checks.is_empty() {
+            doc["read_only"] = serde_json::to_value(&read_only_checks).unwrap_or_default();
+        }
         if self.spec.network == Network::Open {
             doc["network"] = "open".into();
             doc["deny"] = self.deny.clone().into();
             doc["binding_wildcards"] = wild.clone().into();
         }
         write_json(&self.dir.join("policy.json"), &doc);
-        if !failed.is_empty() || !wild.is_empty() {
+        if !failed.is_empty() || !wild.is_empty() || !open_writes.is_empty() {
             let message = failed
                 .iter()
                 .map(|r| {
@@ -2129,6 +2280,13 @@ impl Step {
                     wild.iter()
                         .map(|w| format!("a credential goes to a wildcard: {w}")),
                 )
+                .chain(open_writes.iter().map(|c| {
+                    format!(
+                        "read-only host {} has no deny of {} for this sandbox",
+                        c.host,
+                        c.methods.join(",")
+                    )
+                }))
                 .collect::<Vec<_>>()
                 .join("; ");
             self.emit.phase("prove", "fail", ms(at), &message);
@@ -3806,6 +3964,209 @@ mod tests {
             resources: strings(resources),
             ..Default::default()
         }
+    }
+
+    const READ_ONLY: &str = r#""read_only_hosts": ["registry.npmjs.org"], "work""#;
+
+    #[test]
+    fn read_only_hosts_parse_with_network_true_and_open() {
+        let hosts = Spec::parse(&SPEC.replacen("\"work\"", READ_ONLY, 1)).unwrap();
+        assert_eq!(hosts.read_only(), strings(&["registry.npmjs.org"]));
+        let open = Spec::parse(&OPEN.replacen("\"work\"", READ_ONLY, 1)).unwrap();
+        assert_eq!(open.read_only(), strings(&["registry.npmjs.org"]));
+        let doc = serde_json::to_value(&hosts).unwrap();
+        assert_eq!(doc["read_only_hosts"][0], "registry.npmjs.org");
+        let none = serde_json::to_value(Spec::parse(SPEC).unwrap()).unwrap();
+        assert!(none.get("read_only_hosts").is_none());
+    }
+
+    #[test]
+    fn read_only_hosts_refuse_what_is_no_plain_host_or_is_listed_elsewhere() {
+        let err = |base: &str, hosts: &str| {
+            let field = format!(r#""read_only_hosts": {hosts}, "work""#);
+            Spec::parse(&base.replacen("\"work\"", &field, 1)).unwrap_err()
+        };
+        for (bad, why) in [
+            ("*.npmjs.org", "wildcard"),
+            ("registry.npmjs.org:443", "port"),
+            ("registry.npmjs.org/x", "path"),
+            ("https://registry.npmjs.org", "scheme"),
+            ("registry npmjs.org", "whitespace"),
+            ("", "empty"),
+        ] {
+            let e = err(SPEC, &format!("[{bad:?}]"));
+            assert!(
+                e.contains("read_only_hosts") && e.contains(why),
+                "{bad}: {e}"
+            );
+            assert!(e.contains(&format!("{bad:?}")), "{bad}: {e}");
+        }
+        let e = err(SPEC, r#"["API.anthropic.com"]"#);
+        assert!(e.contains("also in allow_hosts"), "{e}");
+        let e = err(SPEC, r#"["github.com"]"#);
+        assert!(e.contains("also in probe_hosts"), "{e}");
+        let e = err(OPEN, r#"["api.github.com"]"#);
+        assert!(e.contains("in deny_hosts (api.github.com)"), "{e}");
+        let e = err(OPEN, r#"["raw.githubusercontent.com"]"#);
+        assert!(e.contains("in deny_hosts (*.githubusercontent.com)"), "{e}");
+        let off = SPEC.replacen("\"work\"", "\"network\": false, \"work\"", 1);
+        let e = err(&off, r#"["registry.npmjs.org"]"#);
+        assert!(e.contains("read_only_hosts needs network"), "{e}");
+        let empty = off.replacen("\"work\"", r#""read_only_hosts": [], "work""#, 1);
+        assert!(Spec::parse(&empty).is_ok());
+    }
+
+    #[test]
+    fn read_only_hosts_go_to_up_and_stay_out_of_every_deny() {
+        let spec = Spec::parse(&SPEC.replacen("\"work\"", READ_ONLY, 1)).unwrap();
+        let kit = strings(&["api.anthropic.com", "registry.npmjs.org", "claude.ai"]);
+        let deny = denies_keeping(&kit, &spec.allow_hosts, &spec.read_only(), true).unwrap();
+        assert_eq!(deny, strings(&["claude.ai", "api.anthropic.com:80"]));
+        let argv = up_args(&spec, &[], &deny, Path::new("/w"));
+        let at = argv.iter().position(|a| a == "--read-only-host").unwrap();
+        assert_eq!(argv[at + 1], "registry.npmjs.org");
+        assert_eq!(argv.iter().filter(|a| *a == "--read-only-host").count(), 1);
+        for (i, a) in argv.iter().enumerate() {
+            if a == "--deny-network" {
+                assert!(!argv[i + 1].contains("registry.npmjs.org"), "{argv:?}");
+            }
+        }
+        let wild = strings(&["*.npmjs.org"]);
+        let e = denies_keeping(&wild, &[], &spec.read_only(), true).unwrap_err();
+        assert!(e.contains("allowed host registry.npmjs.org"), "{e}");
+        assert_eq!(
+            denies_keeping(&kit, &spec.allow_hosts, &[], true).unwrap(),
+            denies(&kit, &spec.allow_hosts, true).unwrap()
+        );
+        let plain = Spec::parse(SPEC).unwrap();
+        assert!(
+            !up_args(&plain, &[], &deny, Path::new("/w")).contains(&"--read-only-host".to_string())
+        );
+        assert_eq!(
+            sbx::read_only_argvs(&[], "sf-1", &spec.read_only()),
+            vec![
+                strings(&[
+                    "sbx",
+                    "policy",
+                    "allow",
+                    "network",
+                    "--sandbox",
+                    "sf-1",
+                    "registry.npmjs.org:443",
+                ]),
+                strings(&[
+                    "sbx",
+                    "policy",
+                    "deny",
+                    "network",
+                    "--sandbox",
+                    "sf-1",
+                    "registry.npmjs.org",
+                    "--method",
+                    "POST,PUT,PATCH,DELETE",
+                    "--path",
+                    "/**",
+                ]),
+            ]
+        );
+    }
+
+    #[test]
+    fn read_only_hosts_are_probed_reachable_on_443() {
+        let spec = Spec::parse(&SPEC.replacen("\"work\"", READ_ONLY, 1)).unwrap();
+        let plain = Spec::parse(SPEC).unwrap().probes();
+        let probes = spec.probes();
+        assert_eq!(probes[..plain.len()], plain[..]);
+        assert_eq!(
+            probes[plain.len()..],
+            [Probe {
+                protocol: "tcp",
+                target: "registry.npmjs.org:443".into(),
+                must_allow: true,
+            }]
+        );
+        let open = Spec::parse(&OPEN.replacen("\"work\"", READ_ONLY, 1)).unwrap();
+        assert!(open.probes().contains(&Probe {
+            protocol: "tcp",
+            target: "registry.npmjs.org:443".into(),
+            must_allow: true,
+        }));
+    }
+
+    /// `sbx policy ls sf-1 --json` rows in the measured shape (`sbx.rs`'s `rules_fixture`).
+    fn read_only_rules(rows: &[(&str, &str)]) -> Vec<sbx::PolicyRule> {
+        let rows: Vec<String> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (scope, methods))| {
+                let methods: Vec<String> = methods.split(',').map(|m| format!("{m:?}")).collect();
+                format!(
+                    r#"{{"id":"r{i}","name":"r{i}","scope":"{scope}","applies_to":"{scope}","resource_type":"http","decision":"deny","resources":["registry.npmjs.org"],"origin":"scoped","status":"active","editable":true,"provenance":{{"created_via":"added"}},"methods":[{}],"http_targets":[{{"host":"registry.npmjs.org","path":"/**"}}]}}"#,
+                    methods.join(",")
+                )
+            })
+            .collect();
+        serde_json::from_str(&format!("[{}]", rows.join(","))).unwrap()
+    }
+
+    #[test]
+    fn read_only_proof_passes_only_with_the_full_deny_on_this_sandbox() {
+        let hosts = strings(&["registry.npmjs.org"]);
+        let check =
+            |rows: &[(&str, &str)]| read_only_checks(&read_only_rules(rows), "sf-1", &hosts);
+        let ok = check(&[("sandbox:sf-1", "POST,PUT,PATCH,DELETE")]);
+        assert_eq!(
+            ok,
+            [ReadOnlyCheck {
+                host: "registry.npmjs.org".into(),
+                methods: vec!["POST", "PUT", "PATCH", "DELETE"],
+                ok: true,
+            }]
+        );
+        assert_eq!(
+            serde_json::to_value(&ok).unwrap(),
+            serde_json::json!([{"host": "registry.npmjs.org", "methods": ["POST", "PUT", "PATCH", "DELETE"], "ok": true}])
+        );
+        for rows in [
+            vec![],
+            vec![("sandbox:sf-1", "POST")],
+            vec![("sandbox:other", "POST,PUT,PATCH,DELETE")],
+            vec![("global", "POST,PUT,PATCH,DELETE")],
+        ] {
+            let result = check(&rows);
+            assert_eq!(result.len(), 1);
+            assert!(!result[0].ok, "{rows:?}");
+        }
+        assert!(read_only_checks(&read_only_rules(&[]), "sf-1", &[]).is_empty());
+    }
+
+    #[test]
+    fn read_only_hosts_change_the_proof_key_and_leave_the_old_key() {
+        let rules = [rule("sandbox:x", "allow", &["a"])];
+        let probes = probes(&strings(&["a"]), &[], true);
+        let old = proof_key(&rules, &probes, Network::Hosts, &[]);
+        assert_eq!(
+            old,
+            proof_key_read_only(&rules, &probes, Network::Hosts, &[], &[])
+        );
+        let mut doc = serde_json::json!({
+            "protocol": PROOF_FORMAT,
+            "network": Network::Hosts,
+            "deny_hosts": Vec::<String>::new(),
+            "rules": [rule_facts(&rules[0]).to_string()],
+            "probes": probes,
+        });
+        assert_eq!(old, sha256_hex(doc.to_string().as_bytes()));
+        let with = proof_key_read_only(
+            &rules,
+            &probes,
+            Network::Hosts,
+            &[],
+            &strings(&["registry.npmjs.org"]),
+        );
+        assert_ne!(old, with);
+        doc["read_only_hosts"] = serde_json::json!(["registry.npmjs.org"]);
+        assert_eq!(with, sha256_hex(doc.to_string().as_bytes()));
     }
 
     #[test]

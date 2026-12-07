@@ -2501,6 +2501,142 @@ pub fn missing_backend_denies(backend: &str, rules: &[PolicyRule], sandbox: &str
     missing
 }
 
+/// The methods a read-only host refuses: every method that sends a body. GET, HEAD and OPTIONS
+/// still pass (docs/network.md, *Rules for part of an API*).
+pub const WRITE_METHODS: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
+
+/// The sandbox-scoped HTTP deny of a read-only host: [`WRITE_METHODS`] on every path of `host`.
+pub fn write_deny(host: &str) -> PolicyRule {
+    PolicyRule {
+        resource_type: "http".into(),
+        decision: "deny".into(),
+        resources: vec![host.into()],
+        methods: WRITE_METHODS.iter().map(|m| m.to_string()).collect(),
+        http_targets: vec![HttpTarget {
+            host: host.into(),
+            path: "/**".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+/// `sbx policy deny network --sandbox <sandbox> <host> --method POST,PUT,PATCH,DELETE --path /**`.
+pub fn write_deny_argv(sandbox: &str, host: &str) -> Vec<String> {
+    rule_argvs(&write_deny(host), sandbox).remove(0)
+}
+
+/// `sbx policy allow network --sandbox <sandbox> <host>:443`: a read-only host stays reachable
+/// on 443 also where no kit opens it.
+pub fn host_allow_argv(sandbox: &str, host: &str) -> Vec<String> {
+    ["sbx", "policy", "allow", "network", "--sandbox", sandbox]
+        .iter()
+        .map(|s| s.to_string())
+        .chain(std::iter::once(format!("{host}:443")))
+        .collect()
+}
+
+/// An active rule of `rules` scoped to `sandbox`.
+fn active_in(rule: &PolicyRule, sandbox: &str) -> bool {
+    rule.scope == format!("sandbox:{sandbox}") && rule.status == "active"
+}
+
+/// Whether `rules` hold an active HTTP deny scoped to `sandbox` that refuses every one of
+/// [`WRITE_METHODS`] on every path of `host`: a target `host` + `/**`, or `host` among the
+/// resources of a rule without targets. Methods may spread over several such rules.
+pub fn closes_writes(rules: &[PolicyRule], sandbox: &str, host: &str) -> bool {
+    let covers = |rule: &PolicyRule| match rule.http_targets.is_empty() {
+        true => rule.resources.iter().any(|r| r.eq_ignore_ascii_case(host)),
+        false => rule
+            .http_targets
+            .iter()
+            .any(|t| t.host.eq_ignore_ascii_case(host) && t.path == "/**" && t.query.is_empty()),
+    };
+    WRITE_METHODS.iter().all(|method| {
+        rules.iter().any(|r| {
+            r.is_http()
+                && !r.allows()
+                && active_in(r, sandbox)
+                && covers(r)
+                && (r.methods.is_empty()
+                    || r.methods
+                        .iter()
+                        .any(|m| m.eq_ignore_ascii_case(method) || m == "ANY" || m == "*"))
+        })
+    })
+}
+
+/// Whether `rules` hold the allow of [`host_allow_argv`] for `sandbox`.
+fn allows_host(rules: &[PolicyRule], sandbox: &str, host: &str) -> bool {
+    let wanted = format!("{host}:443");
+    rules.iter().any(|r| {
+        r.resource_type == "network"
+            && r.allows()
+            && active_in(r, sandbox)
+            && r.covers_tcp()
+            && r.resources.iter().any(|x| x.eq_ignore_ascii_case(&wanted))
+    })
+}
+
+/// The read-only hosts whose write deny `rules` (`sbx policy ls <sandbox> --json`) lacks.
+pub fn read_only_missing(rules: &[PolicyRule], sandbox: &str, hosts: &[String]) -> Vec<String> {
+    hosts
+        .iter()
+        .filter(|h| !closes_writes(rules, sandbox, h))
+        .cloned()
+        .collect()
+}
+
+/// The commands that make `hosts` read-only for `sandbox`, given the rules it has: per host its
+/// allow ([`host_allow_argv`]) and its write deny ([`write_deny_argv`]), each only where `rules`
+/// lack it, so a second run adds nothing.
+pub fn read_only_argvs(rules: &[PolicyRule], sandbox: &str, hosts: &[String]) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    for host in hosts {
+        if !allows_host(rules, sandbox, host) {
+            out.push(host_allow_argv(sandbox, host));
+        }
+        if !closes_writes(rules, sandbox, host) {
+            out.push(write_deny_argv(sandbox, host));
+        }
+    }
+    out
+}
+
+/// A read-only host as `aisbx up --read-only-host` and a step's `read_only_hosts` take it: a
+/// plain host name, lower-cased; a wildcard, a scheme, a path, a port or whitespace is an error.
+pub fn read_only_host(entry: &str) -> Result<String, String> {
+    let bad = |why: &str| Err(format!("{entry:?} is not a plain host name ({why})"));
+    if entry.is_empty() {
+        return bad("empty");
+    }
+    if entry.contains(char::is_whitespace) {
+        return bad("whitespace");
+    }
+    if entry.contains('*') {
+        return bad("a wildcard");
+    }
+    if entry.contains("://") {
+        return bad("a scheme");
+    }
+    if entry.contains('/') {
+        return bad("a path");
+    }
+    if entry.contains(':') {
+        return bad("a port");
+    }
+    let labels_ok = entry.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    });
+    if !labels_ok {
+        return bad("letters, digits, '-' and '.' only");
+    }
+    Ok(entry.to_ascii_lowercase())
+}
+
 /// The `-p` arguments that reproduce a set of published ports on a fresh container. The two rows
 /// of a dual-stack publish fold back into one mapping, the protocol is always spelled out, and an
 /// ephemeral port comes back as a bare sandbox port, which asks for a fresh one.
@@ -4943,6 +5079,132 @@ mod tests {
             missing_backend_denies("codex-openai", &rules_fixture(), "s").len(),
             5
         );
+    }
+
+    #[test]
+    fn write_deny_argv_denies_the_four_write_methods_on_every_path_of_one_sandbox() {
+        assert_eq!(
+            write_deny_argv("s", "registry.npmjs.org"),
+            [
+                "sbx",
+                "policy",
+                "deny",
+                "network",
+                "--sandbox",
+                "s",
+                "registry.npmjs.org",
+                "--method",
+                "POST,PUT,PATCH,DELETE",
+                "--path",
+                "/**",
+            ]
+            .map(String::from)
+            .to_vec()
+        );
+        assert_eq!(
+            host_allow_argv("s", "registry.npmjs.org"),
+            [
+                "sbx",
+                "policy",
+                "allow",
+                "network",
+                "--sandbox",
+                "s",
+                "registry.npmjs.org:443"
+            ]
+            .map(String::from)
+            .to_vec()
+        );
+    }
+
+    /// `sbx policy ls s --json` in the measured shape of [`rules_fixture`], with the rows given.
+    fn read_only_rules_json(rows: &[&str]) -> Vec<PolicyRule> {
+        let raw = format!(r#"{{"rules":[{}]}}"#, rows.join(","));
+        parse_json::<PolicyLsOutput>(raw.as_bytes()).unwrap().rules
+    }
+
+    fn write_deny_row(scope: &str, methods: &str) -> String {
+        let methods: Vec<String> = methods.split(',').map(|m| format!("{m:?}")).collect();
+        format!(
+            r#"{{"id":"w1","name":"w1","scope":"{scope}","applies_to":"{scope}","resource_type":"http","decision":"deny","resources":["registry.npmjs.org"],"origin":"scoped","status":"active","editable":true,"provenance":{{"created_via":"added"}},"actions":[],"methods":[{}],"http_targets":[{{"host":"registry.npmjs.org","path":"/**"}}]}}"#,
+            methods.join(",")
+        )
+    }
+
+    const HOST_ALLOW_ROW: &str = r#"{"id":"a1","name":"a1","scope":"sandbox:s","applies_to":"sandbox:s","resource_type":"network","decision":"allow","resources":["registry.npmjs.org:443"],"origin":"scoped","status":"active","editable":true,"provenance":{"created_via":"added"},"actions":["net:connect:tcp"]}"#;
+
+    #[test]
+    fn read_only_argvs_add_only_what_the_sandbox_lacks() {
+        let hosts = vec!["registry.npmjs.org".to_string()];
+        let both = vec![
+            host_allow_argv("s", "registry.npmjs.org"),
+            write_deny_argv("s", "registry.npmjs.org"),
+        ];
+        assert_eq!(read_only_argvs(&[], "s", &hosts), both);
+        assert_eq!(read_only_argvs(&rules_fixture(), "s", &hosts), both);
+        let full = read_only_rules_json(&[
+            HOST_ALLOW_ROW,
+            &write_deny_row("sandbox:s", "POST,PUT,PATCH,DELETE"),
+        ]);
+        assert!(read_only_argvs(&full, "s", &hosts).is_empty());
+        let deny_only =
+            read_only_rules_json(&[&write_deny_row("sandbox:s", "POST,PUT,PATCH,DELETE")]);
+        assert_eq!(
+            read_only_argvs(&deny_only, "s", &hosts),
+            vec![both[0].clone()]
+        );
+        assert_eq!(read_only_argvs(&full, "t", &hosts).len(), 2);
+    }
+
+    #[test]
+    fn the_write_deny_counts_only_with_all_four_methods_on_this_sandbox() {
+        let hosts = vec!["registry.npmjs.org".to_string()];
+        let missing = |rows: &[&str]| read_only_missing(&read_only_rules_json(rows), "s", &hosts);
+        assert!(missing(&[&write_deny_row("sandbox:s", "POST,PUT,PATCH,DELETE")]).is_empty());
+        assert!(missing(&[&write_deny_row("sandbox:s", "post,put,patch,delete")]).is_empty());
+        assert!(missing(&[&write_deny_row("sandbox:s", "ANY")]).is_empty());
+        assert_eq!(missing(&[]), hosts);
+        assert_eq!(missing(&[&write_deny_row("sandbox:s", "POST")]), hosts);
+        assert_eq!(
+            missing(&[&write_deny_row("sandbox:t", "POST,PUT,PATCH,DELETE")]),
+            hosts
+        );
+        assert_eq!(
+            missing(&[&write_deny_row("global", "POST,PUT,PATCH,DELETE")]),
+            hosts
+        );
+        let narrow = write_deny_row("sandbox:s", "POST,PUT,PATCH,DELETE").replace("/**", "/-/**");
+        assert_eq!(missing(&[&narrow]), hosts);
+        let allow = write_deny_row("sandbox:s", "POST,PUT,PATCH,DELETE")
+            .replace(r#""decision":"deny""#, r#""decision":"allow""#);
+        assert_eq!(missing(&[&allow]), hosts);
+        assert_eq!(
+            read_only_missing(&rules_fixture(), "s", &["api.example.com".to_string()]),
+            vec!["api.example.com".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_read_only_host_is_a_plain_host_name() {
+        assert_eq!(
+            read_only_host("Registry.NPMjs.org").unwrap(),
+            "registry.npmjs.org"
+        );
+        assert_eq!(read_only_host("localhost").unwrap(), "localhost");
+        for (bad, why) in [
+            ("", "empty"),
+            ("*.npmjs.org", "wildcard"),
+            ("registry.npmjs.org:443", "port"),
+            ("https://registry.npmjs.org", "scheme"),
+            ("registry.npmjs.org/x", "path"),
+            ("registry .npmjs.org", "whitespace"),
+            ("registry..npmjs.org", "letters"),
+            ("-a.org", "letters"),
+            ("a_b.org", "letters"),
+        ] {
+            let err = read_only_host(bad).unwrap_err();
+            assert!(err.contains(why), "{bad}: {err}");
+        }
     }
 
     #[test]

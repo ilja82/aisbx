@@ -39,6 +39,7 @@ One JSON object. Unknown fields are an error (exit 2).
 | `mounts` | [{`path`, `readonly`}] | extra host folders at their own paths |
 | `allow_hosts` | [string] | hosts the sandbox may reach, on 443 or the port an entry names (a local engine's `localhost:11434`); everything else a kit opened is denied at create; must be empty with `"open"` |
 | `probe_hosts` | [string] | hosts that must be proven unreachable |
+| `read_only_hosts` | [string] | plain host names the sandbox may only download from: reachable on 443, `POST`, `PUT`, `PATCH` and `DELETE` denied; needs `network` `true` or `"open"`, and no entry may also be in `allow_hosts`, `probe_hosts` or `deny_hosts` (see [Read-only hosts](#read-only-hosts)) |
 | `network` | bool or `"open"` | `true` (the default): the hosts of `allow_hosts`; `false`: no host at all, also the model API (for checks); `"open"`: every host on 443 but `deny_hosts` and the local network, see [Open network](#open-network) |
 | `deny_hosts` | [string] | only with `"open"`: hosts or patterns that stay closed ([syntax](#deny_hosts)) |
 | `open_probe` | string | only with `"open"`: the public `host[:port]` the proof must reach, default `example.com:443` |
@@ -64,6 +65,23 @@ path that is the workspace, one of `mounts`, or a folder below one of them, for 
 session, mounted read-write. aisbx moves it to the path the sandbox sees (see
 [Paths inside the sandbox](#paths-inside-the-sandbox)). Any other absolute path is a spec error. `argv` is passed as
 it is: aisbx does not rewrite paths in it.
+
+### Read-only hosts
+
+Each entry of `read_only_hosts` is a plain host name (no wildcard, scheme, path, port or whitespace; anything else
+is exit 2). The step passes each to its `aisbx up` as `--read-only-host`, which adds, for this sandbox only, an
+allow of the host on 443 and a deny of `POST`, `PUT`, `PATCH` and `DELETE` on every path of it. No `--deny-network`
+names a read-only host, and a kit wildcard that covers one is a spec error, as for `allow_hosts`. A rule sbx refuses
+ends the step in phase `create` (exit 125).
+
+The proof checks each read-only host reachable on 443 and reads the deny back from `sbx policy ls`: it must be scoped
+to the sandbox, active, and cover all four methods on the path `/**` of the host. Without it the proof fails (exit
+4). `policy.json` lists the result as `read_only`, one `{"host", "methods", "ok"}` per host, and the hosts are part
+of the proof key.
+
+`GET`, `HEAD` and `OPTIONS` still pass to a read-only host, and a request can carry data out in its path and query.
+A read-only host stops uploads, not leaks: leave a host the step does not need out of every list, so it stays
+closed, instead of making it read-only.
 
 ### Fixed commands before and after the work
 
@@ -475,7 +493,7 @@ permission mode, and its own review or reset of the workspace between steps.
 2. **Create** (with `kits_prebuilt`: after the [kit image lookup](#kit-images), which ends the step here when an
    image is missing) with `--skills off --no-mcp --no-host-folders --tmpfs-volumes`, the kits, the mounts, and one
    `--deny-network` per host that the kits' descriptors open at runtime and `allow_hosts` does not name, plus
-   `<host>:80` for every allowed host. A kit's wildcard is denied like any other kit host, unless it covers an
+   `<host>:80` for every allowed host, and one `--read-only-host` per [read-only host](#read-only-hosts). A kit's wildcard is denied like any other kit host, unless it covers an
    allowed host: then the spec is refused (exit 2). Without `network`, the one deny is `**`. UDP needs no rule: the
    proxy never forwards it, and the proof checks that. After the create the step reads the effective rules once; a
    host that is open beyond the descriptors (a global allow, for example) is denied then, with a `warn` event, so the
@@ -487,8 +505,9 @@ permission mode, and its own review or reset of the workspace between steps.
    24 h and was green, the proof is reused and the event says `cached: true`. Otherwise every probe runs
    (`sbx policy check network`), in parallel, and the proof is written (to a temporary file, then renamed). The
    probes: every allowed host on its port (443 unless the entry names one) reachable (unreachable without
-   `network`), its port 80 and UDP unreachable, every probe host unreachable; an open step has
-   [its own](#open-network). A probe with the wrong answer ends the step (phase `prove`, exit 4), and the sandbox is
+   `network`), its port 80 and UDP unreachable, every probe host unreachable, every read-only host reachable on
+   443; an open step has [its own](#open-network), plus the read-only hosts. A read-only host without its write
+   deny fails the proof as a probe does. A probe with the wrong answer ends the step (phase `prove`, exit 4), and the sandbox is
    removed.
 4. **Log before.** `sbx policy log --json` is saved as `network-before.json`.
 5. **Work.** `work.before`, then the [session](#an-agent-step-over-acp) or the checks, then `work.after`; see
@@ -524,7 +543,8 @@ stdout carries only events. Everything else goes to stderr.
 
 ## Files in the run directory
 
-`spec.json` (copy), `policy.json` (rules and proof, with `cached`), `network-before.json`, `network-after.json`,
+`spec.json` (copy), `policy.json` (rules and proof, with `cached`; with `read_only` when the spec has
+`read_only_hosts`), `network-before.json`, `network-after.json`,
 `checks.json` (checks), `acp.ndjson` and `acp-stderr.txt` (agent), `before.json` and `after.json` (when the spec
 has them and they ran; entries like those of `checks.json`), `report.json`.
 

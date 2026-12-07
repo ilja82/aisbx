@@ -37,7 +37,7 @@ They use the same kits, sandbox names, LiteLLM connections and setup tokens, and
 | `aisbx skills` | `sbx skills ls --json`; `on` and `off` for one sandbox also `sbx ls --json`. The switches are a file in the aisbx state folder |
 | `aisbx status` | `sbx ls --json`, `sbx inspect --json` and `sbx policy approval ls --json` |
 | `aisbx stop` / `rm` | `sbx stop` / `sbx rm --force` |
-| `aisbx step` | `up` with `--deny-network`, `sbx policy ls`, `sbx policy check network` (in parallel), `sbx policy log`, the ACP adapter (`sbx exec -i`) or the checks and the commands before and after them through `sbx exec`, `sbx inspect`, then `rm` and `sbx ls` to prove the removal ([The step protocol](step-protocol.md)) |
+| `aisbx step` | `up` with `--deny-network` and `--read-only-host`, `sbx policy ls`, `sbx policy check network` (in parallel), `sbx policy log`, the ACP adapter (`sbx exec -i`) or the checks and the commands before and after them through `sbx exec`, `sbx inspect`, then `rm` and `sbx ls` to prove the removal ([The step protocol](step-protocol.md)) |
 | `aisbx kit build` | `sbx kit validate` for each kit folder a step would create from |
 | `aisbx doctor` | `sbx version --json`, `sbx ls --json`, `sbx policy ls --json`, `sbx diagnose --format json`; when a check fails, `sbx daemon logs --tail 20`; the kit folders on this computer; with `--kit`, `sbx template ls --json` |
 
@@ -101,6 +101,7 @@ Give the workspace folder as the last argument: `aisbx up --backend <kit> [optio
 | `--skill-on SKILL`, `--skill-off SKILL` | the sandbox's own switch for a skill of the [skills store](skills.md#switches) (repeatable; see below) |
 | `--skill REPO[#SKILL]` | **deprecated**, use `--skill-on`: skills from a cached skill repo (repeatable; [Skills from skill repos](skills.md#skills-from-skill-repos-aisbx-skill), [Deprecations](deprecations.md#skill-repos)) |
 | `--deny-network HOST` | keeps the sandbox off a host (repeatable; a deny beats every allow) |
+| `--read-only-host HOST` | allows a plain host name on 443 for this sandbox and denies `POST`, `PUT`, `PATCH` and `DELETE` on every path of it (repeatable). `GET`, `HEAD` and `OPTIONS` still pass and can carry data in path and query: deny a host the sandbox does not need instead ([Read-only hosts](network.md#read-only-hosts)). A wildcard, port, path or scheme exits 2; a rule sbx refuses exits 125 naming the host. On an existing sandbox it adds only the rules it lacks |
 | `--mount DIR[:ro]` | adds a host folder as an extra workspace (repeatable; see below) |
 | `--cpus N`, `--memory SIZE` | default 4 and `4g`; `auto` takes sbx's own ([CPU and memory limits](sandboxes.md#cpu-and-memory-limits)) |
 | `--page-size SIZE` | the memory page size of the sandbox's kernel: `4k`, `16k` or `64k`, at creation only; default the host's where sbx has that kernel, else 4k. Another value exits 2; sbx refuses a size the host cannot boot ([Memory page size](sandboxes.md#memory-page-size)) |
