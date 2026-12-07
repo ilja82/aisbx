@@ -2412,6 +2412,95 @@ pub fn rules_to_readd<'a>(rules: &'a [PolicyRule], name: &str) -> Vec<&'a Policy
         .collect()
 }
 
+/// The backend whose sign-in [`backend_denies`] narrows to its model routes.
+pub const CODEX_BACKEND: &str = "codex-openai";
+
+/// The host that carries both Codex's model routes and the account's ChatGPT data.
+pub const CHATGPT_HOST: &str = "chatgpt.com";
+
+/// The sandbox-scoped HTTP denies every new sandbox of `backend` gets right after its create:
+/// for [`CODEX_BACKEND`], the ChatGPT routes that are not Codex's (docs/agents.md, *Codex*);
+/// none for any other backend.
+pub fn backend_denies(backend: &str) -> Vec<PolicyRule> {
+    if backend != CODEX_BACKEND {
+        return Vec::new();
+    }
+    let deny = |methods: &[&str], paths: &[&str]| PolicyRule {
+        resource_type: "http".into(),
+        decision: "deny".into(),
+        resources: vec![CHATGPT_HOST.into()],
+        methods: methods.iter().map(|m| m.to_string()).collect(),
+        http_targets: paths
+            .iter()
+            .map(|p| HttpTarget {
+                host: CHATGPT_HOST.into(),
+                path: p.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    vec![
+        deny(&["GET", "HEAD", "PUT", "PATCH", "DELETE"], &["/**"]),
+        deny(
+            &["POST"],
+            &[
+                "/backend-api/conversation",
+                "/backend-api/conversation/**",
+                "/backend-api/f/**",
+                "/backend-api/memories**",
+            ],
+        ),
+    ]
+}
+
+/// The `sbx policy deny network --sandbox` commands that add [`backend_denies`] to `sandbox`.
+pub fn backend_deny_argvs(backend: &str, sandbox: &str) -> Vec<Vec<String>> {
+    backend_denies(backend)
+        .iter()
+        .flat_map(|r| rule_argvs(r, sandbox))
+        .collect()
+}
+
+/// The routes of [`backend_denies`] that `rules` (`sbx policy ls <sandbox> --json`) does not
+/// close, each as `METHODS host/path`: a route counts as closed only by an active HTTP deny scoped
+/// to `sandbox` on the same host and path, compared without case, with no query.
+pub fn missing_backend_denies(backend: &str, rules: &[PolicyRule], sandbox: &str) -> Vec<String> {
+    let scope = format!("sandbox:{sandbox}");
+    let closes = |method: &str, target: &HttpTarget| {
+        rules.iter().any(|r| {
+            r.is_http()
+                && !r.allows()
+                && r.scope == scope
+                && r.status == "active"
+                && (r.methods.is_empty()
+                    || r.methods
+                        .iter()
+                        .any(|m| m.eq_ignore_ascii_case(method) || m == "ANY" || m == "*"))
+                && r.http_targets.iter().any(|t| {
+                    t.host.eq_ignore_ascii_case(&target.host)
+                        && t.path.eq_ignore_ascii_case(&target.path)
+                        && t.query.is_empty()
+                })
+        })
+    };
+    let mut missing = Vec::new();
+    for rule in backend_denies(backend) {
+        for target in &rule.http_targets {
+            let open: Vec<&str> = rule
+                .methods
+                .iter()
+                .map(String::as_str)
+                .filter(|m| !closes(m, target))
+                .collect();
+            if !open.is_empty() {
+                missing.push(format!("{} {}{}", open.join(","), target.host, target.path));
+            }
+        }
+    }
+    missing
+}
+
 /// The `-p` arguments that reproduce a set of published ports on a fresh container. The two rows
 /// of a dual-stack publish fold back into one mapping, the protocol is always spelled out, and an
 /// ephemeral port comes back as a bare sandbox port, which asks for a fresh one.
@@ -4760,6 +4849,100 @@ mod tests {
           {"id":"default-deny-all","name":"default-deny-all","policy_name":"default-deny-all","scope":"global","applies_to":"all","resource_type":"network","decision":"deny","resources":["**"],"origin":"local","layer":"local","status":"active","reason":"Implicit fallback when no applicable policy decides the request.","editable":false,"actions":["net:connect:tcp","net:connect:udp"]}
         ]}"#;
         parse_json::<PolicyLsOutput>(raw).unwrap().rules
+    }
+
+    #[test]
+    fn a_codex_sandbox_gets_the_chatgpt_route_denies_and_no_other_backend_does() {
+        let deny = |methods: &str, path: &str| -> Vec<String> {
+            [
+                "sbx",
+                "policy",
+                "deny",
+                "network",
+                "--sandbox",
+                "codex-openai-proj",
+                "chatgpt.com",
+                "--method",
+                methods,
+                "--path",
+                path,
+            ]
+            .map(String::from)
+            .to_vec()
+        };
+        assert_eq!(
+            backend_deny_argvs("codex-openai", "codex-openai-proj"),
+            vec![
+                deny("GET,HEAD,PUT,PATCH,DELETE", "/**"),
+                deny("POST", "/backend-api/conversation"),
+                deny("POST", "/backend-api/conversation/**"),
+                deny("POST", "/backend-api/f/**"),
+                deny("POST", "/backend-api/memories**"),
+            ]
+        );
+        for backend in [
+            "claude-anthropic",
+            "claude-litellm",
+            "opencode-litellm",
+            "agy",
+        ] {
+            assert!(backend_deny_argvs(backend, "x").is_empty(), "{backend}");
+        }
+    }
+
+    fn chatgpt_rules_json(rows: &[(&str, &str, &str, &str)]) -> Vec<PolicyRule> {
+        let rules: Vec<String> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (scope, status, methods, path))| {
+                let methods: Vec<String> = methods.split(',').map(|m| format!("{m:?}")).collect();
+                format!(
+                    r#"{{"id":"r{i}","name":"r{i}","scope":"{scope}","applies_to":"{scope}","resource_type":"http","decision":"deny","resources":["chatgpt.com"],"origin":"scoped","status":"{status}","provenance":{{"created_via":"added"}},"methods":[{}],"http_targets":[{{"host":"chatgpt.com","path":"{path}"}}]}}"#,
+                    methods.join(",")
+                )
+            })
+            .collect();
+        let raw = format!(r#"{{"rules":[{}]}}"#, rules.join(","));
+        parse_json::<PolicyLsOutput>(raw.as_bytes()).unwrap().rules
+    }
+
+    #[test]
+    fn the_read_back_finds_every_chatgpt_route_closed_or_names_the_open_one() {
+        let s = "sandbox:c";
+        let all = [
+            (s, "active", "GET,HEAD,PUT,PATCH,DELETE", "/**"),
+            (s, "active", "POST", "/backend-api/conversation"),
+            (s, "active", "POST", "/backend-api/conversation/**"),
+            (s, "active", "POST", "/backend-api/F/**"),
+            (s, "active", "post", "/backend-api/memories**"),
+        ];
+        let missing = |rows: &[(&str, &str, &str, &str)]| {
+            missing_backend_denies("codex-openai", &chatgpt_rules_json(rows), "c")
+        };
+        assert!(missing(&all).is_empty(), "{:?}", missing(&all));
+        let mut rows = all.to_vec();
+        rows.remove(3);
+        assert_eq!(missing(&rows), vec!["POST chatgpt.com/backend-api/f/**"]);
+        let mut rows = all.to_vec();
+        rows[4].1 = "inactive";
+        assert_eq!(
+            missing(&rows),
+            vec!["POST chatgpt.com/backend-api/memories**"]
+        );
+        let mut rows = all.to_vec();
+        rows[0].0 = "global";
+        assert_eq!(
+            missing(&rows),
+            vec!["GET,HEAD,PUT,PATCH,DELETE chatgpt.com/**"]
+        );
+        let mut rows = all.to_vec();
+        rows[0].2 = "GET,HEAD,DELETE";
+        assert_eq!(missing(&rows), vec!["PUT,PATCH chatgpt.com/**"]);
+        assert!(missing_backend_denies("claude-anthropic", &[], "c").is_empty());
+        assert_eq!(
+            missing_backend_denies("codex-openai", &rules_fixture(), "s").len(),
+            5
+        );
     }
 
     #[test]

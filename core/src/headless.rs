@@ -1000,6 +1000,14 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
         }
         Err(e) => return Err(Fail::sandbox(format!("could not run sbx: {e}"))),
     }
+    add_backend_denies(
+        &sbx::backend_deny_argvs(&backend.kit.name, &name),
+        |argv| match step(argv, ssh_agent) {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!("{status}")),
+            Err(e) => Err(format!("could not run sbx: {e}")),
+        },
+    )?;
 
     // What sbx bakes in and reports nowhere — the same split the dashboard keeps.
     let mut registry = state::Registry::load();
@@ -1043,6 +1051,24 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
         }
     }
     Ok(name)
+}
+
+/// Add a new sandbox's backend rules ([`sbx::backend_deny_argvs`]) one by one; the first that
+/// fails stops `up` with the sandbox exit code and the rule's command.
+pub(crate) fn add_backend_denies(
+    argvs: &[Vec<String>],
+    mut run: impl FnMut(&[String]) -> Result<(), String>,
+) -> Result<(), Fail> {
+    for argv in argvs {
+        eprintln!("aisbx: {}", argv.join(" "));
+        if let Err(why) = run(argv) {
+            return Err(Fail::sandbox(format!(
+                "could not add the rule `{}` ({why}); the sandbox exists without it",
+                argv.join(" ")
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// `up`'s exit for host files it did not stage: 2 for a refusal, 125 when sbx or the copy failed.
@@ -4658,6 +4684,57 @@ fn sync_args(raw: &[String]) -> Result<(String, bool), Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn up_adds_the_chatgpt_denies_after_a_codex_create_and_nothing_for_other_backends() {
+        let run = |backend: &str, fail_at: Option<usize>| {
+            let mut ran: Vec<Vec<String>> = Vec::new();
+            let result = add_backend_denies(
+                &sbx::backend_deny_argvs(backend, &format!("{backend}-proj")),
+                |argv| {
+                    ran.push(argv.to_vec());
+                    match Some(ran.len() - 1) == fail_at {
+                        true => Err("exit status: 1".into()),
+                        false => Ok(()),
+                    }
+                },
+            );
+            (ran, result)
+        };
+        let (ran, result) = run("codex-openai", None);
+        assert!(result.is_ok());
+        assert_eq!(
+            ran,
+            sbx::backend_deny_argvs("codex-openai", "codex-openai-proj")
+        );
+        assert_eq!(ran.len(), 5);
+        assert!(ran.iter().all(|a| a[..6]
+            == [
+                "sbx",
+                "policy",
+                "deny",
+                "network",
+                "--sandbox",
+                "codex-openai-proj"
+            ]
+            && a[6] == "chatgpt.com"));
+
+        let (ran, result) = run("claude-anthropic", None);
+        assert!(ran.is_empty() && result.is_ok());
+
+        let (ran, result) = run("codex-openai", Some(1));
+        assert_eq!(ran.len(), 2, "stops at the failed rule");
+        let fail = result.unwrap_err();
+        assert_eq!(fail.code, EXIT_SANDBOX);
+        assert!(
+            fail.message.contains(
+                "sbx policy deny network --sandbox codex-openai-proj chatgpt.com \
+                 --method POST --path /backend-api/conversation"
+            ),
+            "{}",
+            fail.message
+        );
+    }
 
     fn ls_entry(name: &str, workspaces: &[&str]) -> sbx::LsEntry {
         sbx::LsEntry {
