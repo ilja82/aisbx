@@ -39,10 +39,40 @@ pub struct Entry {
     /// purpose (it survives a moved workspace). `None` or empty is the workspace root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_dir: Option<String>,
+    /// The start folders the sandbox was started in, most recent first, each relative to the
+    /// workspace as [`Self::start_dir`] is, the workspace root as [`ROOT_START_DIR`]. At most
+    /// [`RECENT_START_DIRS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_start_dirs: Vec<String>,
     /// The guest page size the sandbox was created with (`--page-size`, one of
     /// [`crate::sbx::PAGE_SIZES`]), which sbx reports nowhere. `None`: sbx's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_size: Option<String>,
+}
+
+/// How many start folders [`Entry::recent_start_dirs`] keeps.
+pub const RECENT_START_DIRS: usize = 8;
+
+/// The workspace root in [`Entry::recent_start_dirs`].
+pub const ROOT_START_DIR: &str = ".";
+
+/// A start folder as [`Entry::recent_start_dirs`] holds it: `None` is the root; `Some(None)` is
+/// a folder outside the workspace, never kept.
+fn recent_key(rel: Option<&Path>) -> Option<String> {
+    let Some(rel) = rel.filter(|r| !r.as_os_str().is_empty()) else {
+        return Some(ROOT_START_DIR.into());
+    };
+    if !crate::startdir::is_inside(rel) {
+        return None;
+    }
+    let parts: PathBuf = rel
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect();
+    match parts.as_os_str().is_empty() {
+        true => Some(ROOT_START_DIR.into()),
+        false => Some(parts.display().to_string()),
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -262,6 +292,48 @@ impl Registry {
             .map(|r| r.display().to_string());
         if entry.start_dir != rel {
             entry.start_dir = rel;
+            self.dirty = true;
+        }
+    }
+
+    /// The start folders this sandbox was started in, most recent first: `None` is the root. An
+    /// entry outside the workspace is left out, as in [`Self::start_dir`].
+    pub fn recent_start_dirs(&self, name: &str) -> Vec<Option<PathBuf>> {
+        let Some(entry) = self.get(name) else {
+            return Vec::new();
+        };
+        let mut seen = Vec::new();
+        for raw in &entry.recent_start_dirs {
+            let Some(key) = recent_key(Some(Path::new(raw))) else {
+                continue;
+            };
+            let dir = (key != ROOT_START_DIR).then(|| PathBuf::from(&key));
+            if !seen.contains(&dir) {
+                seen.push(dir);
+            }
+        }
+        seen.truncate(RECENT_START_DIRS);
+        seen
+    }
+
+    /// Remember `rel` (`None`: the root) as the start folder this sandbox was started in last.
+    /// A folder outside the workspace is not remembered.
+    pub fn push_recent_start_dir(&mut self, name: &str, rel: Option<&Path>) {
+        let Some(key) = recent_key(rel) else {
+            return;
+        };
+        let entry = self.doc.sandboxes.entry(name.to_string()).or_default();
+        let mut list: Vec<String> = vec![key];
+        for raw in &entry.recent_start_dirs {
+            if let Some(old) = recent_key(Some(Path::new(raw))) {
+                if !list.contains(&old) {
+                    list.push(old);
+                }
+            }
+        }
+        list.truncate(RECENT_START_DIRS);
+        if entry.recent_start_dirs != list {
+            entry.recent_start_dirs = list;
             self.dirty = true;
         }
     }
@@ -819,5 +891,66 @@ mod tests {
         };
         assert_eq!(reg.extra_folders("a"), specs);
         assert!(reg.extra_folders("unknown").is_empty());
+    }
+
+    #[test]
+    fn recent_start_dirs_keep_order_drop_duplicates_and_cap() {
+        let mut reg = Registry::empty();
+        assert!(reg.recent_start_dirs("a").is_empty());
+        reg.push_recent_start_dir("a", Some(Path::new("api")));
+        reg.push_recent_start_dir("a", None);
+        reg.push_recent_start_dir("a", Some(Path::new("./api")));
+        assert!(reg.dirty);
+        let api = Some(PathBuf::from("api"));
+        assert_eq!(reg.recent_start_dirs("a"), vec![api.clone(), None]);
+        assert_eq!(reg.get("a").unwrap().recent_start_dirs, ["api", "."]);
+        for i in 0..10 {
+            reg.push_recent_start_dir("a", Some(Path::new(&format!("d{i}"))));
+        }
+        let got = reg.recent_start_dirs("a");
+        assert_eq!(got.len(), RECENT_START_DIRS);
+        assert_eq!(got[0], Some(PathBuf::from("d9")));
+        assert_eq!(got[7], Some(PathBuf::from("d2")));
+        reg.dirty = false;
+        reg.push_recent_start_dir("a", Some(Path::new("d9")));
+        assert!(!reg.dirty, "the first entry again changes nothing");
+    }
+
+    #[test]
+    fn recent_start_dirs_drop_folders_outside_the_workspace() {
+        let mut reg = Registry::empty();
+        for bad in ["../up", "/etc", "a/../../b"] {
+            reg.push_recent_start_dir("a", Some(Path::new(bad)));
+        }
+        assert!(reg.get("a").is_none() && !reg.dirty);
+        let text = r#"{"sandboxes": {"a": {"recent_start_dirs":
+            ["..", "src", "/abs", ".", "src", "x/../y", ""]}}}"#;
+        let doc: Document = serde_json::from_str(text).unwrap();
+        let reg = Registry {
+            path: PathBuf::from("/nonexistent/registry.json"),
+            doc,
+            dirty: false,
+            unreadable: false,
+            on_disk: false,
+            scratch: false,
+        };
+        let src = Some(PathBuf::from("src"));
+        assert_eq!(reg.recent_start_dirs("a"), vec![src, None]);
+    }
+
+    #[test]
+    fn an_old_registry_without_recent_start_dirs_loads_and_round_trips() {
+        let text = r#"{"sandboxes": {"a": {"display_name": "A", "start_dir": "api",
+            "extra_folders": ["/srv/docs:ro"], "page_size": "16k", "clone": true}},
+          "ui": {"last_token": "t"}}"#;
+        let doc: Document = serde_json::from_str(text).unwrap();
+        let a = &doc.sandboxes["a"];
+        assert!(a.recent_start_dirs.is_empty());
+        let json = serde_json::to_string(&doc).unwrap();
+        assert!(!json.contains("recent_start_dirs"), "{json}");
+        let back: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let old: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(back["sandboxes"], old["sandboxes"]);
+        assert_eq!(back["ui"]["last_token"], "t");
     }
 }

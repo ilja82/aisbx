@@ -28,7 +28,7 @@ Select a sandbox, then press the key. In `aisbx-ui`, click the button of the sam
 | Task | Key | What runs |
 | --- | --- | --- |
 | Create a sandbox | `n` | the [create wizard](#the-create-wizard), then `sbx create` |
-| Start the agent | `↵` | `sbx run` |
+| Start the agent | `↵`, then *Run sandbox* in [Start options](#start-options) (`shift-↵` or `!` starts at once) | `sbx run` |
 | Open a shell | `x` | `sbx exec` |
 | Add or remove kits | `e` | `sbx kit add`, or a rebuild |
 | Rebuild | `R` | `sbx rm --force` and `sbx create` |
@@ -175,7 +175,8 @@ Each sandbox is one row of three columns. The columns line up down the list.
 
 | Key | Does |
 | --- | --- |
-| `↵` | start the sandbox: the agent is [updated first](sandboxes.md#always-starting-on-the-current-agent), then `sbx run --name …` takes the terminal until the agent exits. On `+ New sandbox`, open [the create wizard](#the-create-wizard) |
+| `↵` | open [Start options](#start-options), with *Run sandbox* focused: a second `↵` starts the sandbox. On `+ New sandbox`, open [the create wizard](#the-create-wizard) |
+| `shift-↵`, `!` | start the sandbox at once, without Start options: the agent is [updated first](sandboxes.md#always-starting-on-the-current-agent), then `sbx run --name …` takes the terminal until the agent exits. `shift-↵` needs a terminal that tells it from `↵` (one that speaks the kitty keyboard protocol, which aisbx turns on where the terminal offers it); `!` works in every terminal |
 | `x` | open a shell inside (`sbx exec -it … bash`), in the folder the agent starts in; starts a stopped sandbox |
 | `n` | create a sandbox for this folder, step by step in [the create wizard](#the-create-wizard): agent and connection, kits, name, start folder, [clone mode](sandboxes.md#clone-mode), [skills](skills.md#shared-agent-skills), ports, [blocked hosts](network.md#blocked-hosts), [page size](sandboxes.md#memory-page-size), [MCP servers](sandboxes.md#mcp-servers) |
 | `e` | add or remove kits; on the gateway backend, [pin models](litellm.md#pinning-claude-codes-models-on-the-gateway) |
@@ -297,7 +298,7 @@ Long-running work (`sbx create`, `sbx kit add`, `sbx rm`, …) runs in the backg
 
 ### Mouse
 
-- Click a row to select it. Click it again to start it.
+- Click a row to select it. Click it again to open [Start options](#start-options).
 - Tabs, form rows, the create wizard's trail and the footer hints are clickable.
 - The wheel moves the selection or scrolls the panel under it.
 - Mouse reporting takes click-drag away from the terminal. To select text, hold the terminal's override key (usually
@@ -476,6 +477,32 @@ The window wizard is a form to read and point at.
 - The buttons sit as a desktop window has them: **Cancel** at the left edge, **Back** and the main action at the
   right, the main action filled. `←` `→` move along them in the direction they point. This holds for every form in
   the window.
+
+## Start options
+
+Starting a sandbox (`↵`, a second click on its row, or *Start* in `aisbx-ui`) first opens *Start options*: what the
+sandbox starts with, each option with its switch. *Run sandbox* has the focus, so `↵` (or one click) starts it as
+`shift-↵` does. `esc` or *Close* goes back to the list without starting; a switch already made stays made.
+
+| Section | A switch does | Same as |
+| --- | --- | --- |
+| Kits | adds the kit (`sbx kit add`), or rebuilds the sandbox without it, after the rebuild's confirmation | `e`, *Apply* |
+| Skills | switches the store skill for this sandbox; it applies at the next start | `i` |
+| MCP servers | loads or unloads the server (`sbx mcp load` / `unload`) | `t` |
+| Host folders | the folders this sandbox alone mounts, each on: switching one off drops it from the sandbox's list (`f` adds it again); then each folder of the host list, switched for this sandbox only. Either asks before the rebuild that mounts the folders | `f`, *Apply* |
+| Start folder | the folder the agent starts in (opens the picker), then the start folders used before, each a button that makes it the start folder | `w` |
+| All settings | opens the full screen: `e`, `i`, `t`, `f` or `F` (a folder added on `F` joins the host list and shows up here) | |
+
+Each choice is kept where its own screen keeps it, so the view opens on it next time, also after a restart. A start
+(also the first one of *Create & start*) remembers its start folder in the sandbox's record (`registry.json`): the
+last 8, the workspace root included. A remembered folder that no longer exists is not offered.
+
+A section whose file cannot be read (the skill switches, the host folder list) shows *Could not read …* with the
+reason instead of its switches; `↵` on it opens the full screen.
+
+To start without the view: `shift-↵` or `!` on the list. In `aisbx-ui`, `shift-↵` or the sandbox's right-click menu's
+*Start without options*; a click on a switch switches it.
+Keys in the view: `↑↓` move, `↵` or `space` switch or press, `e` `i` `t` `w` `f` `F` open the full screens.
 
 ## Details tabs
 

@@ -22,7 +22,10 @@ use crate::repo_skills_ui::{RepoScope, RepoSkillRow};
 use crate::sbx::SkillsMode;
 use crate::theme;
 
+mod startview;
 mod wizard;
+
+pub(super) use startview::render as render_start_view;
 
 /// A form line plus which focusable row (if any) it belongs to.
 struct Lines<'a> {

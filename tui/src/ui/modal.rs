@@ -68,7 +68,14 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
                 "",
                 "↑↓ step through the matches, ↵ stays there, esc goes back",
             ),
-            ("↵", "start the sandbox; on + New sandbox, create one"),
+            (
+                "↵",
+                "start options, then Run sandbox; on + New sandbox, create one",
+            ),
+            (
+                "shift-↵  !",
+                "start the sandbox at once, without start options",
+            ),
             ("x", "open a shell in it (starts it if stopped)"),
             ("n", "create a sandbox for this folder"),
             ("e", "change its kits, and on a LiteLLM gateway its models"),

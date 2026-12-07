@@ -25,7 +25,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use ratatui::crossterm::execute;
 
 use crate::app::{App, Handoff};
@@ -117,6 +120,9 @@ fn run() -> Result<()> {
     app.disable_telemetry_by_default();
     app.enable_clipboard_by_default();
     let mut terminal = quiet::init();
+    let reports = ratatui::crossterm::terminal::supports_keyboard_enhancement();
+    SHIFT_ENTER.store(matches!(reports, Ok(true)), Ordering::Relaxed);
+    keys_on();
     mouse_off_on_panic();
     let mut mouse_on = false;
     let input = watchdog::InputWatch::new();
@@ -128,6 +134,7 @@ fn run() -> Result<()> {
     if mouse_on {
         let _ = execute!(io::stdout(), DisableMouseCapture);
     }
+    keys_off();
     ratatui::restore();
     let _ = app.registry.save();
     result
@@ -148,8 +155,30 @@ fn mouse_off_on_panic() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = execute!(io::stdout(), DisableMouseCapture);
+        keys_off();
         previous(info);
     }));
+}
+
+/// Whether the terminal speaks the kitty keyboard protocol, so it can report Shift-↵ apart from ↵.
+static SHIFT_ENTER: AtomicBool = AtomicBool::new(false);
+/// Whether the dashboard has asked for it and not yet given it back.
+static KEYS_PUSHED: AtomicBool = AtomicBool::new(false);
+
+/// Ask a terminal that speaks the kitty keyboard protocol to report modified keys apart, while the
+/// dashboard holds the terminal.
+fn keys_on() {
+    if SHIFT_ENTER.load(Ordering::Relaxed) && !KEYS_PUSHED.swap(true, Ordering::Relaxed) {
+        let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+        let _ = execute!(io::stdout(), PushKeyboardEnhancementFlags(flags));
+    }
+}
+
+/// Give the terminal its own key reporting back, before a session, a suspend or the exit.
+fn keys_off() {
+    if KEYS_PUSHED.swap(false, Ordering::Relaxed) {
+        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+    }
 }
 
 /// Turn mouse reporting on or off to match `app.mouse`.
@@ -217,10 +246,12 @@ fn suspends(key: &event::KeyEvent) -> bool {
 #[cfg(unix)]
 fn suspend(terminal: &mut quiet::Term, mouse: bool, mouse_on: &mut bool) -> Result<()> {
     sync_mouse(false, mouse_on)?;
+    keys_off();
     ratatui::restore();
     signal_hook::low_level::raise(signal_hook::consts::SIGTSTP)?;
     // Here once the process is continued.
     *terminal = quiet::init();
+    keys_on();
     terminal.clear()?;
     sync_mouse(mouse, mouse_on)?;
     Ok(())
@@ -241,6 +272,7 @@ fn handoff(
     let argv = request.argv();
     let name = request.name().to_string();
     sync_mouse(false, mouse_on)?;
+    keys_off();
     ratatui::restore();
 
     for step in request.prelude() {
@@ -250,6 +282,7 @@ fn handoff(
     let status = spawn_inherited(&argv);
 
     *terminal = quiet::init();
+    keys_on();
     terminal.clear()?;
 
     match status {

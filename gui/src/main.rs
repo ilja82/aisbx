@@ -36,6 +36,7 @@ mod settings;
 mod shell;
 mod skills;
 mod startdir;
+mod startview;
 mod table;
 mod theme;
 mod toast;
