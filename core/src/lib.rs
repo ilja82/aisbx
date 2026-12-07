@@ -9,6 +9,7 @@ pub mod compat;
 pub mod create;
 #[cfg(test)]
 mod create_golden;
+pub mod deny_sets;
 pub mod find;
 pub mod folders;
 pub mod geom;

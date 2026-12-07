@@ -491,7 +491,8 @@ permission mode, and its own review or reset of the workspace between steps.
    (exit 5, checked first), if the sandbox name exists, if a skill selection is active, or if the policy has no
    deny-all fallback. Nothing is created.
 2. **Create** (with `kits_prebuilt`: after the [kit image lookup](#kit-images), which ends the step here when an
-   image is missing) with `--skills off --no-mcp --no-host-folders --tmpfs-volumes`, the kits, the mounts, and one
+   image is missing) with `--skills off --no-mcp --no-host-folders --tmpfs-volumes --no-deny-set accounts` (the
+   step's own denies replace `up`'s [deny sets](network.md#deny-sets)), the kits, the mounts, and one
    `--deny-network` per host that the kits' descriptors open at runtime and `allow_hosts` does not name, plus
    `<host>:80` for every allowed host, and one `--read-only-host` per [read-only host](#read-only-hosts). A kit's wildcard is denied like any other kit host, unless it covers an
    allowed host: then the spec is refused (exit 2). Without `network`, the one deny is `**`. UDP needs no rule: the

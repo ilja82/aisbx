@@ -140,6 +140,19 @@ pub fn mcp_default_warning() -> String {
         .to_string()
 }
 
+/// `accounts-default`: the line a create by `aisbx up` prints on stderr while the set `accounts`
+/// applies by default; `None` when `--deny-set` or `--no-deny-set` names it.
+pub fn accounts_default_note(deny_sets: &[String], no_deny_sets: &[String]) -> Option<String> {
+    let named = |list: &[String]| list.iter().any(|n| n == crate::deny_sets::ACCOUNTS);
+    (!named(deny_sets) && !named(no_deny_sets)).then(|| {
+        "aisbx: note: a new sandbox now denies the account, connector and bridge hosts of the \
+         deny set `accounts`; pass `--no-deny-set accounts` to reach them as before (`/login`, \
+         claude.ai connectors), or `--deny-set accounts` to keep them closed without this note; \
+         see docs/deprecations.md#accounts-default"
+            .to_string()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,6 +214,21 @@ mod tests {
         );
         assert!(!line.contains("  "), "{line}");
         assert!(line.ends_with("docs/deprecations.md#mcp-default"), "{line}");
+    }
+
+    #[test]
+    fn accounts_default_note_names_the_opt_out_and_the_row() {
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let line = accounts_default_note(&words(&["github"]), &[]).expect("a note");
+        assert!(line.starts_with("aisbx: note: "), "{line}");
+        assert!(line.contains("`--no-deny-set accounts`"), "{line}");
+        assert!(!line.contains("  "), "{line}");
+        assert!(
+            line.ends_with("docs/deprecations.md#accounts-default"),
+            "{line}"
+        );
+        assert_eq!(accounts_default_note(&words(&["accounts"]), &[]), None);
+        assert_eq!(accounts_default_note(&[], &words(&["accounts"])), None);
     }
 
     #[test]

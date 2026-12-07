@@ -101,6 +101,8 @@ Give the workspace folder as the last argument: `aisbx up --backend <kit> [optio
 | `--skill-on SKILL`, `--skill-off SKILL` | the sandbox's own switch for a skill of the [skills store](skills.md#switches) (repeatable; see below) |
 | `--skill REPO[#SKILL]` | **deprecated**, use `--skill-on`: skills from a cached skill repo (repeatable; [Skills from skill repos](skills.md#skills-from-skill-repos-aisbx-skill), [Deprecations](deprecations.md#skill-repos)) |
 | `--deny-network HOST` | keeps the sandbox off a host (repeatable; a deny beats every allow) |
+| `--deny-set NAME` | denies every host of a named set at creation (repeatable): `accounts` (on by default) or `github` ([Deny sets](network.md#deny-sets)). A set that would deny a host the backend needs exits 2 and names the set, the host and the backend; an unknown name exits 2 and lists the sets. On an existing sandbox it warns on stderr and changes nothing |
+| `--no-deny-set NAME` | leaves out a set that is on by default: `--no-deny-set accounts` keeps `/login`, the claude.ai connectors and Claude in Chrome reachable, as before ([`accounts-default`](deprecations.md#accounts-default)) |
 | `--read-only-host HOST` | allows a plain host name on 443 for this sandbox and denies `POST`, `PUT`, `PATCH` and `DELETE` on every path of it (repeatable). `GET`, `HEAD` and `OPTIONS` still pass and can carry data in path and query: deny a host the sandbox does not need instead ([Read-only hosts](network.md#read-only-hosts)). A wildcard, port, path or scheme exits 2; a rule sbx refuses exits 125 naming the host. On an existing sandbox it adds only the rules it lacks |
 | `--mount DIR[:ro]` | adds a host folder as an extra workspace (repeatable; see below) |
 | `--cpus N`, `--memory SIZE` | default 4 and `4g`; `auto` takes sbx's own ([CPU and memory limits](sandboxes.md#cpu-and-memory-limits)) |
@@ -115,6 +117,17 @@ Give the workspace folder as the last argument: `aisbx up --backend <kit> [optio
 | `--mcp` | lets the agent find and add the host's MCP servers (sbx's dynamic mode, no `--static-mcp`); with `--no-mcp` it exits 2; applied at creation only: on an existing sandbox it warns on stderr and changes nothing |
 
 A create with neither flag prints one note on stderr that MCP is off now ([`mcp-default`](deprecations.md#mcp-default)); `--no-mcp` silences it.
+
+A create also denies the deny set `accounts` unless `--no-deny-set accounts` is given: the account, connector and
+bridge hosts below, minus those the backend needs. It prints one note on stderr about it
+([`accounts-default`](deprecations.md#accounts-default)); `--deny-set accounts` silences it.
+
+| Set | Hosts | Left out for |
+| --- | --- | --- |
+| `accounts` (default) | `claude.ai`, `claude.com`, `console.anthropic.com`, `mcp-proxy.anthropic.com`, `mcp-proxy-staging.anthropic.com`, `bridge.claudeusercontent.com`, `openai.com`, `chatgpt.com`, `www.chatgpt.com`, `aiplatform.googleapis.com`, `vertexai.googleapis.com` | each host the backend needs: `claude-anthropic` needs only `api.anthropic.com` and `platform.claude.com`; every other backend needs what its kit allows at run time and its connection's host (`codex-openai` keeps `openai.com` and `chatgpt.com`) |
+| `github` | `github.com`, `**.github.com`, `**.githubusercontent.com`, `**.githubcopilot.com`, `**.ghcr.io` | nothing: a conflict exits 2. The OpenCode backends do not need GitHub; they lose only release-asset downloads |
+
+`aisbx step` passes `--no-deny-set accounts`: its `allow_hosts` and `deny_hosts` already decide its network.
 
 #### `up --kit` on an existing sandbox
 
