@@ -88,8 +88,11 @@ $ python3 -m unittest scripts/test_pin_images.py
 The script uses the Python standard library only. It changes nothing but the digests and versions, and a second run
 changes nothing. It exits 2 and names the item when it cannot resolve one (no network, an unknown tag, a registry
 error, an image without a multi-platform index), and keeps that item as it was. It does not move `ACP_VERSION`: it
-prints the latest adapter release instead, because a new adapter needs the step test (`sh tests/step-test.sh`). Change
-it by hand, with `kits/claude-acp/acp.txt`.
+prints the latest adapter release instead, because a new adapter needs the step test (`sh tests/step-test.sh`).
+
+Bump the ACP adapter by hand, after the live step test, together with every file that names its version:
+`kits/claude-acp/acp.txt`, `kits/claude-acp/changes.txt`, `docs/kits.md`, `docs/addons.md`, `docs/step-protocol.md`
+and the fixtures in `tests/step/`.
 
 Refresh the pins:
 
