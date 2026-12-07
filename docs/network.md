@@ -47,6 +47,21 @@ $ sbx policy deny network <host> --method GET --path '/v1/**' --query team=platf
 sbx matches the letters of a path and of query names and values without case: the first rule also allows
 `GET <host>/V1/items`. Do not rely on case to tell an allowed request from a denied one.
 
+#### Read-only hosts
+
+`aisbx up --read-only-host HOST` (repeatable) and a step's
+[`read_only_hosts`](step-protocol.md#read-only-hosts) make a host download-only for one sandbox: aisbx allows the
+host on 443 for that sandbox and denies `POST`, `PUT`, `PATCH` and `DELETE` on every path of it. By hand:
+
+```console
+$ sbx policy allow network --sandbox <name> <host>:443
+$ sbx policy deny network --sandbox <name> <host> --method POST,PUT,PATCH,DELETE --path '/**'
+```
+
+This stops an upload such as `npm publish` with a token the agent got from somewhere. It does not make the host
+safe for secrets: `GET`, `HEAD` and `OPTIONS` still pass, and a request can carry data out in its path and query.
+Deny a host the sandbox does not need (`--deny-network`) instead of making it read-only.
+
 ## Egress
 
 A kit's allow-list can only open hosts, never close one. Under `deny-all`, these lists are all a sandbox can reach.
