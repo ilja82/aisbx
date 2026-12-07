@@ -27,12 +27,14 @@ provider in `opencode.json`.**
 
 The kit installs the npm package `@opencode/cli` in the range `OPENCODE_LITELLM_VERSION=2`
 (`kits/opencode-litellm/opencode-litellm.dockerfile`). Every 2.x release arrives; a 3.x never arrives by itself. The
-image build, the install hook and the dashboard's pre-start update install it.
+install hook and the dashboard's pre-start update install it. The image build installs the exact 2.x version in
+`ARG OPENCODE_BUILD_VERSION`, which `scripts/pin_images.py` refreshes ([Development](development.md#pinned-images-and-packages)).
 
 To bump the major version:
 
 1. Change the variable *and* the fallback in `files/opencode/update.sh`. `sh tests/kit-hooks/opencode-litellm-test.sh`
-   checks that they agree.
+   checks that they agree. Set `OPENCODE_BUILD_VERSION` to a release of the new major, then run
+   `python3 scripts/pin_images.py`.
 2. Check `core/assets/opencode-litellm.json` against the new schema.
 3. Rebuild.
 

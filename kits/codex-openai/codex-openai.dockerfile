@@ -1,12 +1,14 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Image of the codex-openai workload: Docker's shell image with Docker Engine, Codex from npm, this
 # repo's hooks and Codex's system config.
-FROM docker.io/sbx/shell-docker-image:latest
+FROM docker.io/sbx/shell-docker-image:latest@sha256:34ec565446e727b4fbded6502a25e2cdce3dd55f13b9be8a5267f174be5c3de6
 
 COPY --chmod=0755 files/ /usr/local/lib/aisbx/
 
-# Into the agent-owned prefix NPM_CONFIG_PREFIX names, so `codex update` can replace it.
-RUN npm install -g @openai/codex \
+# Into the agent-owned prefix NPM_CONFIG_PREFIX names, so `codex update` can replace it. The build's
+# version: scripts/pin_images.py refreshes it.
+ARG CODEX_VERSION=0.174.0
+RUN npm install -g "@openai/codex@${CODEX_VERSION}" \
  && npm cache clean --force \
  && codex --version
 
