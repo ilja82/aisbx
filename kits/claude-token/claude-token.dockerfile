@@ -1,7 +1,7 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Image of a Claude Code workload. claude-litellm, claude-anthropic and claude-token ship this file
 # byte for byte, except the marker and the flavor label (tests/kit-hooks/claude-workloads-test.sh).
-FROM docker/sandbox-templates:claude-code-docker
+FROM docker/sandbox-templates:claude-code-docker@sha256:4a94d9144a70df744fd9247e0c365a14cfb97024afab8db7597c8ba3e0637642
 
 COPY --chmod=0755 files/ /usr/local/lib/aisbx/
 

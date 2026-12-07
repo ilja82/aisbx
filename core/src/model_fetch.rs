@@ -20,6 +20,9 @@ pub const AGENT: &str = "aisbx-models";
 /// `/model/info` and writes [`crate::sbx::MODELS_CACHE`].
 pub const SCRIPT: &str = include_str!("../assets/litellm-models.sh");
 
+/// The fetcher's base image, pinned by its index digest; `scripts/pin_images.py` refreshes it.
+pub const FETCHER_IMAGE: &str = "docker.io/sbx/shell-image:latest@sha256:dab11605325bdc67d735099e6ace2d20d6f80f5e129466e076a5d2ba7337eae5";
+
 /// How long a fetch stays fresh: the dashboard and the create wizard ask again only after this.
 pub const FRESH_SECS: u64 = 24 * 60 * 60;
 
@@ -73,7 +76,7 @@ fn descriptor(c: &Connection) -> String {
          description: \"Reads the model list of the LiteLLM connection {name} for aisbx.\"\n\
          \n\
          build: |\n\
-         \x20 FROM docker.io/sbx/shell-image:latest\n\
+         \x20 FROM {FETCHER_IMAGE}\n\
          \x20 ENV SBX_KIT_AISBX_MODELS=\"1\"\n\
          \x20 LABEL com.docker.sandboxes.flavor=\"{AGENT}\"\n\
          \n\
@@ -218,7 +221,7 @@ mod tests {
         assert!(doc["build"]
             .as_str()
             .unwrap()
-            .starts_with("FROM docker.io/sbx/shell-image:latest\n"));
+            .starts_with(&format!("FROM {FETCHER_IMAGE}\n")));
         let caps = crate::kits::capabilities(&doc);
         let net = caps
             .iter()

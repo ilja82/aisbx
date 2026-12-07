@@ -1,7 +1,7 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Image of the pi-litellm workload: Docker's shell image with Docker Engine, and Pi installed into the
 # agent's ~/.local.
-FROM docker.io/sbx/shell-docker-image:latest
+FROM docker.io/sbx/shell-docker-image:latest@sha256:34ec565446e727b4fbded6502a25e2cdce3dd55f13b9be8a5267f174be5c3de6
 
 COPY --chmod=0755 files/ /usr/local/lib/aisbx/
 
@@ -12,7 +12,9 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 USER agent
 
-RUN sh /usr/local/lib/aisbx/pi/update.sh build
+# The build's exact version: scripts/pin_images.py refreshes it. The install hook updates to the latest.
+ARG PI_VERSION=1.8.0
+RUN sh /usr/local/lib/aisbx/pi/update.sh build "${PI_VERSION}"
 
 # Marker: tells a process INSIDE the sandbox that this kit is on it (sbx exposes the kit list to
 # the host only). See kits/statusline/statusline.dockerfile for why, and who reads it.

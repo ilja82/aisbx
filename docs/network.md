@@ -89,7 +89,8 @@ A kit's allow-list can only open hosts, never close one. Under `deny-all`, these
 - Every backend also allows `plugins.gradle.org`, `plugins-artifacts.gradle.org`, the Ubuntu apt mirrors and
   `download.docker.com`.
 - The image build downloads the tools (JDK, rtk, Rust, OpenCode, Pi, ponytail) on your host's Docker, outside the
-  sandbox policy.
+  sandbox policy. Its base images and npm packages are pinned by digest and exact version
+  ([Pinned images and packages](development.md#pinned-images-and-packages)).
 
 ### What the lists guarantee
 

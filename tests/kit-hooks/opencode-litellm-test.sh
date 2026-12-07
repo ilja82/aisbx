@@ -49,7 +49,9 @@ check "the descriptor is kit-spec v3" grep -qx 'schemaVersion: "3"' "$spec"
 check "marker SBX_KIT_OPENCODE_LITELLM" grep -qx 'ENV SBX_KIT_OPENCODE_LITELLM=1' "$recipe"
 check "the kit declares OPENCODE_LITELLM_VERSION" not same "$knob" ""
 check "OPENCODE_LITELLM_VERSION is the npm range 2 (float within major 2)" same "$knob" 2
-check "the build installs $PACKAGE at the knob's range" same "$pins" "$PACKAGE@\${OPENCODE_LITELLM_VERSION}"
+check "the build installs $PACKAGE at its exact version" same "$pins" "$PACKAGE@\${OPENCODE_BUILD_VERSION}"
+build=$(sed -n 's/^ARG OPENCODE_BUILD_VERSION=\([^ ]*\)$/\1/p' "$recipe")
+check "…a release within the knob's range" sh -c 'printf %s "$1" | grep -Eqx "$2\.[0-9]+\.[0-9]+"' sh "$build" "$knob"
 check "the install hook installs the knob's range too" same "$hook_pins" "$PACKAGE@\$v"
 check "…reading the variable, with the knob as its fallback" grep -qx "v=\${OPENCODE_LITELLM_VERSION:-$knob}" "$update"
 hook_env=$(grep -A6 'opencode/update.sh' "$spec" | grep -m1 'env: \[')
