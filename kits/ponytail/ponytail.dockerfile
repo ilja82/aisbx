@@ -1,7 +1,7 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Image of the ponytail mixin: the pinned npm package at /opt/ponytail (root-owned, so read-only for
 # the agent), the activation hook and the marker. To bump, change VERSION and SHA256 together.
-FROM docker.io/sbx/shell-image:latest AS build
+FROM docker.io/sbx/shell-image:latest@sha256:dab11605325bdc67d735099e6ace2d20d6f80f5e129466e076a5d2ba7337eae5 AS build
 USER root
 RUN set -eu; \
     VERSION=5.3.2; \

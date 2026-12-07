@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Image of the headroom mixin: its hooks and its environment. The install hook installs headroom-ai.
 FROM scratch
 COPY --chmod=0755 files/ /usr/local/lib/aisbx/

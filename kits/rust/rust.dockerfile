@@ -1,8 +1,8 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Image of the rust mixin: the Rust toolchain at /opt/rust, its binaries linked into /usr/local/bin,
 # and the linker hook. Version and digests: https://static.rust-lang.org/dist/channel-rust-stable.toml
 # of 2026-10-15, the `hash` of each component's .tar.gz.
-FROM docker.io/sbx/shell-image:latest AS build
+FROM docker.io/sbx/shell-image:latest@sha256:dab11605325bdc67d735099e6ace2d20d6f80f5e129466e076a5d2ba7337eae5 AS build
 USER root
 ARG TARGETARCH
 RUN <<'SH'

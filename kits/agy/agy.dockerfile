@@ -1,6 +1,6 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Image of the agy workload: docker/sbx-kits-contrib's Antigravity image, shell-docker plus agy.
-FROM docker.io/sbx/antigravity-image:latest
+FROM docker.io/sbx/antigravity-image:latest@sha256:c391917a5805922658597c5efb51dca1533c49cb0090a33504e353ed1d08ecfe
 
 COPY --chmod=0755 files/ /usr/local/lib/aisbx/
 
