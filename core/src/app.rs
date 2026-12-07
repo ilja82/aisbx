@@ -11732,6 +11732,16 @@ impl App {
             ));
         }
         steps.push(Step::new(format!("sbx create {name}"), argv).noting(BUILD_NOTE));
+        steps.extend(
+            sbx::backend_deny_argvs(&backend.kit.name, &name)
+                .into_iter()
+                .map(|argv| {
+                    Step::new(
+                        format!("sbx policy {} network --sandbox {name}", argv[2]),
+                        argv,
+                    )
+                }),
+        );
 
         // On failure the form comes back on its review, without the secrets.
         let restore = match std::mem::replace(&mut self.screen, Screen::List) {
@@ -14191,6 +14201,37 @@ mod tests {
             assert!(!create.contains("kits/host-skills"), "{create}");
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_codex_create_adds_the_chatgpt_denies_right_after_the_create_and_others_add_none() {
+        let mut app = App::for_test(Catalog::load().unwrap(), Vec::new());
+        let at = |app: &App, name: &str| {
+            (app.catalog.backends.iter())
+                .position(|b| b.kit.name == name)
+                .unwrap()
+        };
+        let codex = at(&app, "codex-openai");
+        let steps = submit_create_form(&mut app, |form| form.harness.backend = codex);
+        let create = (steps.iter())
+            .position(|a| a[..2] == ["sbx", "create"])
+            .expect("a create step");
+        let name =
+            steps[create][steps[create].iter().position(|a| a == "--name").unwrap() + 1].clone();
+        assert_eq!(
+            steps[create + 1..],
+            sbx::backend_deny_argvs("codex-openai", &name)[..],
+            "{steps:?}"
+        );
+        assert_eq!(steps.len(), create + 6);
+
+        let claude = at(&app, "claude-anthropic");
+        let steps = submit_create_form(&mut app, |form| form.harness.backend = claude);
+        assert!(!steps.is_empty());
+        assert!(
+            steps.iter().all(|a| a[..2] != ["sbx", "policy"]),
+            "{steps:?}"
+        );
     }
 
     /// Run the create form to `Create only` and hand back the argv of every step it built.

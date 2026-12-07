@@ -86,6 +86,30 @@ list or pick reaches the sandbox at its next session.
 - **No GitHub.** The kit allows no GitHub host. To use GitHub, store a `github` secret on the host and open GitHub,
   for example with the `balanced` policy or the `web` addon.
 
+### ChatGPT routes closed to the agent
+
+sbx adds your ChatGPT sign-in to every request to `chatgpt.com`. Codex needs that host for its model, but your
+conversations, files and memories are on the same host. So aisbx closes these routes on `chatgpt.com` for each new
+`codex-openai` sandbox, right after `sbx create` (`aisbx up`, `aisbx step` and the dashboard's create):
+
+- `GET`, `HEAD`, `PUT`, `PATCH` and `DELETE` on every path (`/**`).
+- `POST` on `/backend-api/conversation`, `/backend-api/conversation/**`, `/backend-api/f/**` and
+  `/backend-api/memories**`.
+
+- The list holds only the paths known today. A route ChatGPT adds later stays open until it is added here.
+- They are deny rules for this sandbox only, shown on the Network tab, and a rebuild adds them again. sbx matches the
+  paths without case ([Rules for part of an API](network.md#rules-for-part-of-an-api)).
+- `aisbx step` reads the sandbox's rules back before the agent starts and stops when one is missing.
+- A `codex-openai` sandbox made by an older aisbx, or with plain `sbx run --kit`, has none of them. Add them:
+
+  ```console
+  $ sbx policy deny network --sandbox <sandbox> chatgpt.com --method GET,HEAD,PUT,PATCH,DELETE --path '/**'
+  $ sbx policy deny network --sandbox <sandbox> chatgpt.com --method POST --path /backend-api/conversation
+  $ sbx policy deny network --sandbox <sandbox> chatgpt.com --method POST --path '/backend-api/conversation/**'
+  $ sbx policy deny network --sandbox <sandbox> chatgpt.com --method POST --path '/backend-api/f/**'
+  $ sbx policy deny network --sandbox <sandbox> chatgpt.com --method POST --path '/backend-api/memories**'
+  ```
+
 ## Pi
 
 `pi-litellm` runs [Pi](https://pi.dev), a minimal open-source (MIT) coding agent, on a
