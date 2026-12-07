@@ -754,6 +754,18 @@ fn rule_facts(rule: &sbx::PolicyRule) -> serde_json::Value {
     })
 }
 
+/// The routes of the backend's own denies ([`sbx::backend_denies`]) that the sandbox's rules leave
+/// open, as the proof's failure; `None` when every one is closed.
+fn backend_rules_missing(backend: &str, rules: &[sbx::PolicyRule], name: &str) -> Option<String> {
+    let missing = sbx::missing_backend_denies(backend, rules, name);
+    (!missing.is_empty()).then(|| {
+        format!(
+            "{backend} needs its sandbox deny rules; not in place: {}",
+            missing.join("; ")
+        )
+    })
+}
+
 /// The proof key: the effective rules, the probes (the allowed, probed and denied hosts and an
 /// open step's positive probe), the network mode and `deny_hosts`, hashed. A sandbox name is not
 /// part of it, so the proof of one step holds for the next with the same policy; an open and a
@@ -2051,6 +2063,10 @@ impl Step {
         let at = Instant::now();
         self.emit.phase("prove", "start", 0, "");
         let rules = self.sandbox_rules("prove")?;
+        if let Some(message) = backend_rules_missing(&self.spec.backend, &rules, &self.spec.name) {
+            self.emit.phase("prove", "fail", ms(at), &message);
+            return Err(Stop::new("prove", EXIT_PROOF, message));
+        }
         let probes = self.spec.probes();
         let key = proof_key(&rules, &probes, self.spec.network, &self.spec.deny_hosts);
         let now = epoch_secs();
@@ -3008,6 +3024,43 @@ mod tests {
     use super::*;
     use crate::headless::EXIT_USAGE;
     use std::process::Command;
+
+    #[test]
+    fn a_codex_step_stops_when_a_chatgpt_route_is_left_open() {
+        let rule = |path: &str, methods: &[&str]| sbx::PolicyRule {
+            scope: "sandbox:codex-openai-s".into(),
+            resource_type: "http".into(),
+            decision: "deny".into(),
+            status: "active".into(),
+            methods: methods.iter().map(|m| m.to_string()).collect(),
+            http_targets: vec![sbx::HttpTarget {
+                host: "chatgpt.com".into(),
+                path: path.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut rules = vec![
+            rule("/**", &["GET", "HEAD", "PUT", "PATCH", "DELETE"]),
+            rule("/backend-api/conversation", &["POST"]),
+            rule("/backend-api/conversation/**", &["POST"]),
+            rule("/backend-api/f/**", &["POST"]),
+            rule("/backend-api/memories**", &["POST"]),
+        ];
+        assert_eq!(
+            backend_rules_missing("codex-openai", &rules, "codex-openai-s"),
+            None
+        );
+        rules.remove(1);
+        assert_eq!(
+            backend_rules_missing("codex-openai", &rules, "codex-openai-s").as_deref(),
+            Some(
+                "codex-openai needs its sandbox deny rules; not in place: \
+                 POST chatgpt.com/backend-api/conversation"
+            )
+        );
+        assert_eq!(backend_rules_missing("claude-anthropic", &[], "x"), None);
+    }
 
     #[test]
     fn a_check_workdir_is_a_folder_inside_the_sandbox() {
