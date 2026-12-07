@@ -1,8 +1,8 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Image of the swiftlint mixin: the static Linux build of SwiftLint as /usr/local/bin/swiftlint, and its licenses.
 # Version and digests: https://github.com/realm/SwiftLint/releases/tag/0.65.1 (2026-08-21), the sha256 of each
 # swiftlint_linux_<arch>.zip as the release page lists it.
-FROM docker.io/sbx/shell-image:latest AS build
+FROM docker.io/sbx/shell-image:latest@sha256:dab11605325bdc67d735099e6ace2d20d6f80f5e129466e076a5d2ba7337eae5 AS build
 USER root
 ARG TARGETARCH
 RUN <<'SH'

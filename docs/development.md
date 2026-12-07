@@ -58,6 +58,48 @@ $ sh tests/step-test.sh                           # the step protocol live, up t
   `python3 -m unittest scripts/test_package.py`. It skips
   `tests/kit-hooks/host-overlay-test.sh`, which needs uid 1000.
 
+### Pinned images and packages
+
+Your host's Docker builds each kit's image, outside every sandbox policy. So every image and npm package that build
+fetches is pinned, and a build fetches the same bytes until you refresh the pins on purpose:
+
+- Every `FROM` of `kits/*/*.dockerfile`, other than `scratch` or an earlier build stage, names its image as
+  `<image>:<tag>@sha256:<digest>`. The digest is the registry's multi-platform index for that tag, so the same file
+  builds on amd64 and arm64. The tag stays for readers.
+- Every `# syntax=docker/dockerfile:1` line, which makes Docker fetch the Dockerfile frontend, is pinned the same way.
+- The model fetcher's image (`FETCHER_IMAGE` in `core/src/model_fetch.rs`) is pinned the same way.
+- The npm packages the builds install have an exact version: `CODEX_VERSION` (Codex), `OPENCODE_BUILD_VERSION`
+  (OpenCode, the newest release in the range `OPENCODE_LITELLM_VERSION`), `PI_VERSION` (Pi) and `ACP_VERSION`
+  (`claude-acp`).
+- The updates the agents run inside a sandbox, at create or at a pre-start update, still follow their range or the
+  latest release, under the sandbox's policy.
+
+`cargo test --workspace` fails, naming the file and line, on an unpinned image or an npm install without an exact
+version. The JDK and Rust downloads are checked against their SHA-256 as before.
+
+To refresh the pins, run this in the repository root with network access to Docker Hub and the npm registry:
+
+```console
+$ python3 scripts/pin_images.py           # rewrite the pins that moved, print each change
+$ python3 scripts/pin_images.py --check   # write nothing; exit 1 when a pin moved
+$ python3 -m unittest scripts/test_pin_images.py
+```
+
+The script uses the Python standard library only. It changes nothing but the digests and versions, and a second run
+changes nothing. It exits 2 and names the item when it cannot resolve one (no network, an unknown tag, a registry
+error, an image without a multi-platform index), and keeps that item as it was. It does not move `ACP_VERSION`: it
+prints the latest adapter release instead, because a new adapter needs the step test (`sh tests/step-test.sh`). Change
+it by hand, with `kits/claude-acp/acp.txt`.
+
+Refresh the pins:
+
+- before each release;
+- on an sbx upgrade;
+- when a base image or an agent publishes a security fix.
+
+A refresh changes the kits' content, so the dashboard offers each sandbox built on a changed kit a rebuild, as for
+any kit change. Build one sandbox per changed backend before you merge it.
+
 ## sbx version
 
 The dashboard needs **sbx 0.55.0** or later and refuses an older sbx. The JSON it reads and every kit build are
@@ -171,12 +213,15 @@ aisbx does not use these sbx features. Test the reason again before you add one.
 3. Set `sbx::REQUIRED_VERSION` to the new sbx version and the root `Cargo.toml` `version` to `<new>+0`
    ([aisbx version](#aisbx-version)).
 
+4. Refresh the image and package pins ([Pinned images and packages](#pinned-images-and-packages)).
+
 ## Release
 
 A tag `v<aisbx version>` builds the release. `.github/workflows/release.yml` then publishes one archive per
 platform on the GitHub release page.
 
-1. Set the root `Cargo.toml` `version` ([aisbx version](#aisbx-version)) and merge it into `main`.
+1. Refresh the image and package pins ([Pinned images and packages](#pinned-images-and-packages)). Set the root
+   `Cargo.toml` `version` ([aisbx version](#aisbx-version)) and merge both into `main`.
 2. Tag the merge commit and push the tag:
 
    ```console

@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Image of the pkg-cache mixin: the copy hook and the variables that point npm, pip, uv and cargo at
 # sandbox-local caches, offline. The caller mounts the prepared cache with `aisbx up --mount <dir>:ro`.
 FROM scratch

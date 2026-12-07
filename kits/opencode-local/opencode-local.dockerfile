@@ -1,7 +1,7 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Image of the opencode-local workload: opencode-litellm's, but for the marker and the flavor label
 # (core/src/kits.rs, every_local_kit_is_its_twin).
-FROM docker.io/sbx/shell-docker-image:latest
+FROM docker.io/sbx/shell-docker-image:latest@sha256:34ec565446e727b4fbded6502a25e2cdce3dd55f13b9be8a5267f174be5c3de6
 
 COPY --chmod=0755 files/ /usr/local/lib/aisbx/
 
@@ -9,11 +9,13 @@ COPY --chmod=0755 files/ /usr/local/lib/aisbx/
 # the host only). See kits/statusline/statusline.dockerfile for why, and who reads it.
 ENV SBX_KIT_OPENCODE_LOCAL=1
 
-# The one version knob: an npm range of OpenCode 2.x's package. The build, files/opencode/update.sh
-# and the dashboard's pre-start update read it. How to bump it: docs/agents.md, *OpenCode*.
+# The update range: an npm range of OpenCode 2.x's package. files/opencode/update.sh and the
+# dashboard's pre-start update read it. How to bump it: docs/agents.md, *OpenCode*.
 ENV OPENCODE_LITELLM_VERSION=2
 
-RUN npm install -g "@opencode/cli@${OPENCODE_LITELLM_VERSION}" \
+# The build's exact version, within that range: scripts/pin_images.py refreshes it.
+ARG OPENCODE_BUILD_VERSION=2.4.5
+RUN npm install -g "@opencode/cli@${OPENCODE_BUILD_VERSION}" \
  && npm cache clean --force \
  && opencode --version \
  && mkdir -p /home/agent/.config/opencode /home/agent/.local/share/aisbx/skills-store

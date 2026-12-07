@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Image of the opencode-acp mixin: only the launcher /usr/local/bin/aisbx-acp that `aisbx step`
 # runs. The adapter is the workload's OpenCode itself (`opencode acp`), at the version the
 # backend kit installs.

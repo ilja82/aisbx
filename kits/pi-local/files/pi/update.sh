@@ -1,9 +1,10 @@
 #!/bin/sh
-# Install or update Pi, the latest npm release, into the agent-owned prefix /home/agent/.local.
+# Install Pi at the image's pinned version, or update it to the latest npm release, into the
+# agent-owned prefix /home/agent/.local.
 # npm only warns about Pi's `engines` (Node >= 22.19.0), so check_node checks it. It never fetches Node.
 #
-#   sh update.sh build    in the image build, as the agent: fails the build on any error
-#   sh update.sh create   as the last install hook: brings the build's Pi up to date, never fatal
+#   sh update.sh build VERSION   in the image build, as the agent: fails the build on any error
+#   sh update.sh create          as the last install hook: brings the build's Pi up to date, never fatal
 set -u
 prefix=/home/agent/.local
 pkg=@earendil-works/pi-coding-agent
@@ -17,8 +18,9 @@ check_node() {
 case ${1:-} in
   build)
     set -e
+    version=${2:?usage: update.sh build VERSION}
     check_node
-    npm install -g --prefix "$prefix" "$pkg"
+    npm install -g --prefix "$prefix" "$pkg@$version"
     npm cache clean --force
     "$prefix/bin/pi" --version
     ;;
@@ -36,6 +38,6 @@ case ${1:-} in
       *) echo "aisbx: could not update Pi - keeping the image's version" ;;
     esac
     ;;
-  *) echo "usage: update.sh build|create" >&2; exit 2 ;;
+  *) echo "usage: update.sh build VERSION | create" >&2; exit 2 ;;
 esac
 exit 0

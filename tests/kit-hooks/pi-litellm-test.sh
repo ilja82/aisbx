@@ -55,7 +55,7 @@ check "kit-spec v3" grep -qx 'schemaVersion: "3"' "$spec"
 check "a workload (no sbx agent ships Pi)" grep -qx 'kind: workload' "$spec"
 check "a description naming Pi" sh -c 'grep "^description: " "$1" | grep -q "Pi"' sh "$spec"
 check "launched by sbx (sbx@1)" grep -q 'type: com.docker.sandbox/sbx@1' "$spec"
-check "on Docker's shell image" grep -qx 'FROM docker.io/sbx/shell-docker-image:latest' "$recipe"
+check "on Docker's shell image, pinned by digest" grep -Eqx 'FROM docker.io/sbx/shell-docker-image:latest@sha256:[0-9a-f]{64}' "$recipe"
 check "fd for Pi's find tool (Pi takes fdfind)" grep -q 'apt-get install .*fd-find' "$recipe"
 check "the image goes back to the agent user" sh -c 'grep "^USER " "$1" | tail -1 | grep -qx "USER agent"' sh "$recipe"
 check "the entrypoint is the installed pi, by absolute path" \
@@ -65,7 +65,8 @@ check "marker SBX_KIT_PI_LITELLM" grep -qx 'ENV SBX_KIT_PI_LITELLM=1' "$recipe"
 check "Pi's version check is off" grep -q 'PI_SKIP_VERSION_CHECK=1' "$recipe"
 check "Pi's install telemetry is off" grep -q 'PI_TELEMETRY=0' "$recipe"
 check "Pi's startup network (pi.dev catalog) is off" grep -q 'PI_OFFLINE=1' "$recipe"
-check "Pi is installed at build time" grep -qx 'RUN sh /usr/local/lib/aisbx/pi/update.sh build' "$recipe"
+check "Pi is installed at build time, at an exact version" sh -c \
+  'grep -Eqx "ARG PI_VERSION=[0-9]+\.[0-9]+\.[0-9]+" "$1" && grep -qx "RUN sh /usr/local/lib/aisbx/pi/update.sh build \"\\\${PI_VERSION}\"" "$1"' sh "$recipe"
 
 check "no credential" not sh -c 'grep -vE "^ *#" "$1" | grep -q "credential@1"' sh "$spec"
 check "no gateway host or URL outside comments" not sh -c \
@@ -91,7 +92,10 @@ check "no deny list needed" not grep -q '^        deny:' "$spec"
 
 check "the hook runs as the agent" sh -c 'grep -A2 "pi/update.sh" "$1" | grep -q "user: agent"' sh "$spec"
 check "…the build fails on the first error" sh -c 'sed -n "/^  build)/,/;;/p" "$1" | grep -q "set -e"' sh "$update"
-check "…installs $PACKAGE, unpinned, into $PREFIX" grep -q "npm install -g --prefix \"\$prefix\" \"\$pkg\"" "$update"
+check "…the build installs $PACKAGE at the given version into $PREFIX" \
+  sh -c 'sed -n "/^  build)/,/;;/p" "$1" | grep -q "npm install -g --prefix \"\$prefix\" \"\$pkg@\$version\""' sh "$update"
+check "…the create run installs $PACKAGE, unpinned, into $PREFIX" \
+  sh -c 'sed -n "/^  create)/,/;;/p" "$1" | grep -q "npm install -g --prefix \"\$prefix\" \"\$pkg\"\$"' sh "$update"
 check "…the prefix and the package" sh -c 'grep -qx "prefix=$2" "$1" && grep -qx "pkg=$3" "$1"' sh "$update" "$PREFIX" "$PACKAGE"
 check "…then runs pi --version" grep -q '"$prefix/bin/pi" --version' "$update"
 check "…the create run ends in exit 0" sh -c 'grep -vE "^ *#" "$1" | tail -1 | grep -qx "exit 0"' sh "$update"
