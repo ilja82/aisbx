@@ -2,7 +2,7 @@
 
 [← Back to the README](../README.md)
 
-This page tells where a sandbox may connect, how to answer a blocked request, and which telemetry the kits switch off.
+This page tells where a sandbox may connect, how to answer a blocked request, and which telemetry the kits switch off, and what a sandbox can still reach.
 
 ## Network policy
 
@@ -190,3 +190,44 @@ To add or remove one later, use `sbx policy`:
 $ sbx policy deny network --sandbox my-sandbox ads.example.com
 $ sbx policy rm network --sandbox my-sandbox --resource ads.example.com
 ```
+
+## What a sandbox can still reach
+
+No setting closes these. Each paragraph says what aisbx does, what you can do and what stays open. This was reviewed
+from the code and docs for sbx 0.55.0, not measured live, unless a paragraph names a version.
+
+- **The model API.** The kits allow the model host of the backend, and the agent talks to it.
+  Every file the agent reads, every tool result and the instructions go there. A [local engine](local.md) keeps this
+  on your machine; the local kits can still allow other hosts, so check the allow-list. What the model API receives
+  stays open for every other backend.
+- **The provider's terms.** Retention and training rules of the provider apply to the prompts, also upstream behind a
+  LiteLLM gateway. Read the terms of the tier you use ([Accounts](accounts.md)). aisbx cannot verify or change them.
+- **Uploads by the agent.** The kits set the switches under [The Claude kits' switches](#the-claude-kits-switches),
+  [Other agents](#other-agents) and [sbx's own telemetry (`T`)](#sbxs-own-telemetry-t). A harness update, a new
+  command or your own override can still upload. Pi's `/share` uploads a session as a GitHub gist whenever GitHub is
+  reachable ([Pi](agents.md#pi)); block GitHub to stop it. Whether a future version adds an upload is not measured.
+- **Tools and flags that miss a process.** Vendor-side tools such as WebSearch run at the vendor and pass with the
+  model request, so a host deny does not stop them; not measured here. `--tools`, `--no-tools` and `--strict-mcp`
+  ([`aisbx run`](headless.md#aisbx-run)) hold for the one process they start; another process in the sandbox is not
+  bound. Only a deny rule ([Blocked hosts](#blocked-hosts)) holds for every process.
+- **The sbx MCP gateway.** A sandbox keeps the gateway's own tools even with no server chosen; whether they appear on
+  0.55.0 is not measured. A reused sandbox keeps the MCP mode it was created with, and a later `--mcp` or a load with
+  `t` can add servers. To change the mode, recreate the sandbox ([MCP servers](sandboxes.md#mcp-servers)).
+- **Data in GET requests.** A request to an allowed host can carry data in its path and query, and method rules do not
+  stop that ([Rules for part of an API](#rules-for-part-of-an-api)). Remove hosts the work does not need and narrow
+  the routes of the rest. Whether a host logs such requests is not measured.
+- **Your public IP.** Every allowed host sees the public address of the machine that runs sbx, because the proxy runs
+  on the host. A VPN or your organization's network may change that address; aisbx cannot hide it. Not measured.
+- **Cookies on localhost.** Browsers do not separate cookies by port, so a server an agent wrote and you published
+  with `p` ([Ports](sandboxes.md#ports-p--u)) can read the cookies of your other `localhost` apps. Open such ports in
+  a separate browser profile. Not measured here.
+- **Work budgets.** The task timeout and the step concurrency limit work and parallel steps, not connections. Many
+  connections can still strain your network. sbx 0.47 stalled connections in the article this review follows; no
+  current stall is measured.
+- **What stays after removal.** Give each unattended run a fresh name (`--name "ci-$BUILD_ID"`) and add
+  [`--tmpfs-volumes`](headless.md#up---tmpfs-volumes) so new kit volumes stay in RAM. Older disk volumes stay, and so
+  do workspace files and logs. A reused name can show the old policy log, and sbx kept volumes for a name made
+  again (measured on sbx 0.50.0; removal is not measured on 0.55.0).
+- **The token that publishes the result.** A tool that publishes what the agent wrote needs its own fine-grained
+  token, limited to the intended repositories and without workflow write. Keep it out of the sandbox and out of
+  sbx's bindings. aisbx cannot check what that token may do.

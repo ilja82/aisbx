@@ -456,6 +456,7 @@ An exit code of 0 does not prove the agent succeeded. Read the agent's own outpu
 - **Held requests are reported and dismissed** after the run, one stderr line each. `--approvals keep` leaves them
   for `y`. Under deny-all a blocked request does not hang the agent: it gets `403 Approval required for <host>` at
   once.
+- **What no default closes** is in [What a sandbox can still reach](network.md#what-a-sandbox-can-still-reach).
 - `up` warns when a secret the backend needs is not stored. It also warns when the local network policy is not
   deny-all.
 - `run` updates the agent first, as `↵` does. `--no-update` skips it; use it right after `up`, because the kit's
