@@ -4,6 +4,14 @@ FROM docker.io/sbx/antigravity-image:latest@sha256:c391917a5805922658597c5efb51d
 
 COPY --chmod=0755 files/ /usr/local/lib/aisbx/
 
+# npm 10, the line Node 22 ships, in place of Ubuntu's npm 9.2.0 (docs/kits.md, *npm in the
+# workloads*). The build's version: scripts/pin_images.py refreshes it within its major.
+ARG NPM_VERSION=10.9.11
+RUN npm install -g "npm@${NPM_VERSION}" \
+ && npm cache clean --force \
+ && hash -r \
+ && test "$(npm --version)" = "${NPM_VERSION}"
+
 # Marker: tells a process INSIDE the sandbox that this kit is on it (sbx exposes the kit list to
 # the host only). See kits/statusline/statusline.dockerfile for why, and who reads it.
 ENV SBX_KIT_AGY=1

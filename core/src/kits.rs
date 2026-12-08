@@ -2015,6 +2015,37 @@ mod tests {
     /// Every shipped backend has a provider, and within one provider each harness is one offered
     /// backend: the wizard's two first steps then name exactly one kit.
     #[test]
+    fn every_backend_image_replaces_the_base_npm_before_any_npm_install() {
+        let catalog = Catalog::load().expect("kits/ must be discoverable from the crate");
+        let upgrade = "RUN npm install -g \"npm@${NPM_VERSION}\"";
+        let check = "test \"$(npm --version)\" = \"${NPM_VERSION}\"";
+        for b in &catalog.backends {
+            let name = &b.kit.name;
+            let path = catalog
+                .kits_dir
+                .join(name)
+                .join(format!("{name}.dockerfile"));
+            let text =
+                fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let at = text
+                .find(upgrade)
+                .unwrap_or_else(|| panic!("{name}: no {upgrade}"));
+            let (before, after) = text.split_at(at);
+            assert!(
+                before.contains("\nARG NPM_VERSION="),
+                "{name}: no ARG NPM_VERSION before the upgrade"
+            );
+            assert!(after.contains(check), "{name}: no {check}");
+            for install in ["npm install", "update.sh build"] {
+                assert!(
+                    !before.contains(install),
+                    "{name}: {install} runs before the npm upgrade"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn every_backend_has_a_provider_and_one_backend_per_harness() {
         let catalog = Catalog::load().expect("kits/ must be discoverable from the crate");
         let provider = |name: &str| catalog.backend(name).map(Backend::provider);

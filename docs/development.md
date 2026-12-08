@@ -69,8 +69,9 @@ fetches is pinned, and these fetch the same bytes until you refresh the pins on 
 - Every `# syntax=docker/dockerfile:1` line, which makes Docker fetch the Dockerfile frontend, is pinned the same way.
 - The model fetcher's image (`FETCHER_IMAGE` in `core/src/model_fetch.rs`) is pinned the same way.
 - The npm packages the builds install have an exact version: `CODEX_VERSION` (Codex), `OPENCODE_BUILD_VERSION`
-  (OpenCode, the newest release in the range `OPENCODE_LITELLM_VERSION`), `PI_VERSION` (Pi) and `ACP_VERSION`
-  (`claude-acp`).
+  (OpenCode, the newest release in the range `OPENCODE_LITELLM_VERSION`), `PI_VERSION` (Pi), `ACP_VERSION`
+  (`claude-acp`) and `NPM_VERSION` in every workload (npm itself, the newest release in the major the line names;
+  [npm in the workloads](kits.md#npm-in-the-workloads)).
 - The updates the agents run inside a sandbox, at create or at a pre-start update, still follow their range or the
   latest release, under the sandbox's policy.
 

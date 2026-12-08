@@ -46,6 +46,16 @@ Pick the kits in the create wizard (`n`, or **New sandbox**). You can add an *ad
 | `remote-dev` | stackable mixin | lets VS Code / Cursor / JetBrains install their server inside |
 | `statusline` | stackable mixin, add-able | a Claude Code status line with the sandbox, its kits, session usage and subagents |
 
+### npm in the workloads
+
+Every workload image replaces the base image's npm 9.2.0 (Ubuntu's package) with npm 10, the npm line that Node 22
+ships. On Node 22, npm 9.2.0 breaks off large installs such as `npm install @mermaid-js/mermaid-cli` with
+`ECONNRESET` and `network aborted`. The new npm is in `/usr/local/share/npm-global/bin`, first on `PATH`. The agent
+owns that folder and can update npm itself. To get npm 10 in an older sandbox, rebuild it (`R`).
+
+Tools that start a headless Chromium, such as mermaid-cli, also need Chromium's system libraries, which the images do
+not have. Ask the agent to install them with `sudo apt-get install`; the `web` kit allows the download.
+
 ### What a kit folder holds
 
 - `kits/<name>/<name>.yaml`: the descriptor.

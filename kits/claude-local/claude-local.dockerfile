@@ -5,6 +5,14 @@ FROM docker/sandbox-templates:claude-code-docker@sha256:4a94d9144a70df744fd9247e
 
 COPY --chmod=0755 files/ /usr/local/lib/aisbx/
 
+# npm 10, the line Node 22 ships, in place of Ubuntu's npm 9.2.0 (docs/kits.md, *npm in the
+# workloads*). The build's version: scripts/pin_images.py refreshes it within its major.
+ARG NPM_VERSION=10.9.11
+RUN npm install -g "npm@${NPM_VERSION}" \
+ && npm cache clean --force \
+ && hash -r \
+ && test "$(npm --version)" = "${NPM_VERSION}"
+
 # Mount points for the session volumes and the shared skills store.
 RUN mkdir -p /home/agent/.claude/projects /home/agent/.claude/sessions /home/agent/.claude/todos \
       /home/agent/.claude/shell-snapshots /home/agent/.claude/statsig \

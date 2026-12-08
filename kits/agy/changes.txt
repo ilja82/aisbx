@@ -1,3 +1,4 @@
+npm 10 replaces Ubuntu's npm 9.2.0, which broke off large installs such as mermaid-cli with ECONNRESET.
 Built from a fixed version of Docker's Antigravity image; a rebuild is optional.
 The shared skills you switched off stay out of the agent, also at a plain sbx run start.
 The agent now gets the skills from the shared skills store.
