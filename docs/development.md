@@ -61,7 +61,7 @@ $ sh tests/step-test.sh                           # the step protocol live, up t
 ### Pinned images and packages
 
 Your host's Docker builds each kit's image, outside every sandbox policy. So every image and npm package that build
-fetches is pinned, and these fetch the same bytes until you refresh the pins on purpose:
+fetches is pinned, and these fetch the same images and package versions until you refresh the pins on purpose:
 
 - Every `FROM` of `kits/*/*.dockerfile`, other than `scratch` or an earlier build stage, names its image as
   `<image>:<tag>@sha256:<digest>`. The digest is the registry's multi-platform index for that tag, so the same file
@@ -80,7 +80,8 @@ version. The JDK, Rust, Ponytail and SwiftLint downloads are checked against the
 
 Two downloads are not pinned and can change between builds: `rtk` runs RTK's installer from its `master` branch,
 which installs the latest RTK release, and the Pi kits install `fd-find` with `apt-get` from the base image's
-package sources.
+package sources. An npm package with an exact version still resolves its own dependencies within their
+version ranges at each build, unless it ships a shrinkwrap.
 
 To refresh the pins, run this in the repository root with network access to Docker Hub and the npm registry:
 

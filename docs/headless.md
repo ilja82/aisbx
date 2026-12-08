@@ -173,8 +173,10 @@ When the sandbox exists, `up` compares the `--kit` addons with the kits `sbx ins
   sandboxes.
 - `--folder-on DIR` mounts a folder of the list into the new sandbox, also when it is off for all sandboxes.
   `--folder-off DIR` leaves one out. `up` keeps these choices, also one equal to the switch for all sandboxes, so a
-  dashboard rebuild mounts the same folders after `aisbx folders on` or `off`. A folder that is not in the list, the
-  same folder in both flags, or either flag with `--no-host-folders` exits 2 before anything is created. On an existing sandbox both flags warn on stderr and change nothing.
+  dashboard rebuild mounts the same folders after `aisbx folders on` or `off`. A path that is not absolute, the same folder
+  in both flags, or either flag with `--no-host-folders` exits 2 before anything is created, also for an existing
+  sandbox. On a new sandbox, a folder that is not in the list exits 2 too. On an existing sandbox the flags otherwise
+  warn on stderr and change nothing.
 - `--mount` adds any folder to one sandbox, without the list.
 - `aisbx folders add DIR` adds a folder **off**: `aisbx folders on DIR` switches it on for all sandboxes, `aisbx
   folders off DIR` off again. Changing a listed folder with `add` keeps its switch. `on` and `off` exit 1 for a folder
@@ -458,9 +460,9 @@ stderr. `run` exits with the agent's own exit code and reserves four:
 An exit code of 0 does not prove the agent succeeded. Read the agent's own output: Claude Code's `is_error`, Codex's
 `error` events, agy's `status`. aisbx does not interpret it.
 
-When the agent started, `run` then compares the workspace files that host tools may run (git hooks, `.git/config`,
-build files, `package.json` scripts, …) with their state before the agent started. For each one added, changed or
-removed it prints a line on stderr below one header line:
+After each run of a sandbox with a workspace, also one that exits 125, `run` compares the workspace files that host
+tools may run (git hooks, `.git/config`, build files, `package.json` scripts, …) with their state before the agent
+started. For each one added, changed or removed it prints a line on stderr below one header line:
 
 ```text
 aisbx: NAME: files that host tools may run changed — review before opening (docs/sandboxes.md)

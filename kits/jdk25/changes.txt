@@ -1,3 +1,2 @@
 Updates the JDK to Temurin 25.0.5.1; rebuild to get it.
-Built on the newest Docker shell image; the JDK itself is unchanged, so a rebuild is optional.
 Built with Docker's maintained shell image; the JDK itself is unchanged, so a rebuild is optional.

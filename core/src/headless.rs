@@ -1029,6 +1029,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
     {
         eprintln!("{line}");
     }
+    let label_flag = args.one("label")?;
     let argv = sbx::create_argv(sbx::Create {
         name: &name,
         agent: &backend.agent,
@@ -1057,68 +1058,86 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
         }
         Err(e) => return Err(Fail::sandbox(format!("could not run sbx: {e}"))),
     }
-    add_backend_denies(
-        &sbx::backend_deny_argvs(&backend.kit.name, &name),
-        |argv| match step(argv, ssh_agent) {
-            Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(format!("{status}")),
-            Err(e) => Err(format!("could not run sbx: {e}")),
+    after_create(
+        || {
+            add_backend_denies(
+                &sbx::backend_deny_argvs(&backend.kit.name, &name),
+                |argv| match step(argv, ssh_agent) {
+                    Ok(status) if status.success() => Ok(()),
+                    Ok(status) => Err(format!("{status}")),
+                    Err(e) => Err(format!("could not run sbx: {e}")),
+                },
+            )?;
+            make_read_only(&name, &read_only, ssh_agent)
+        },
+        || {
+            // What sbx bakes in and reports nowhere — the same split the dashboard keeps.
+            let mut registry = state::Registry::load();
+            let account = model::label_account(
+                backend,
+                token.as_deref(),
+                connection.as_ref().map(|(c, _)| c.name.as_str()),
+            );
+            let label = label_flag.unwrap_or_else(|| {
+                model::auto_label(&catalog, &backend.kit.name, account.as_deref(), &addons)
+            });
+            registry.set_display_name(&name, Some(label));
+            registry.set_clone(&name, args.has("clone"));
+            registry.set_skills(&name, skills);
+            registry.set_static_mcp(&name, static_mcp);
+            registry.set_page_size(&name, page_size);
+            registry.set_started_at(&name, state::now_epoch());
+            if let Some(token) = &token {
+                registry.set_last_token(token);
+            }
+            if let Some((conn, _)) = &connection {
+                registry.set_last_litellm(&conn.name);
+            }
+            if let Err(e) = registry.save() {
+                eprintln!(
+                    "aisbx: could not record the sandbox's label and rebuild facts ({e:#}); a dashboard \
+                     rebuild cannot repeat --clone, --skills, --mcp or --page-size"
+                );
+            }
+            // A selection left under this name by an earlier sandbox is replaced, never inherited.
+            let selected = !skill_picks.is_empty();
+            match skill_select::replace(&state::state_dir(), &name, skill_picks) {
+                Ok(()) => {
+                    warn_all(&skill_notes);
+                    if selected {
+                        sync_after_up(&name);
+                    }
+                }
+                Err(e) => eprintln!("aisbx: warning: the skill selection was not recorded ({e:#})"),
+            }
+            match set_store_switches(&state::state_dir(), &name, &store_switches, true) {
+                Ok(_) => note_not_in_store(&store_switches),
+                Err(e) => {
+                    eprintln!(
+                        "aisbx: warning: the skill switches of {name} were not recorded ({e:#})"
+                    )
+                }
+            }
+            if let Err(e) = folders::set_own(&state::state_dir(), &name, folder_own) {
+                eprintln!(
+                    "aisbx: warning: the folder switches of {name} were not recorded ({e:#}); a \
+                     rebuild mounts the folders that are on for all sandboxes"
+                );
+            }
         },
     )?;
-    make_read_only(&name, &read_only, ssh_agent)?;
-
-    // What sbx bakes in and reports nowhere — the same split the dashboard keeps.
-    let mut registry = state::Registry::load();
-    let account = model::label_account(
-        backend,
-        token.as_deref(),
-        connection.as_ref().map(|(c, _)| c.name.as_str()),
-    );
-    let label = args.one("label")?.unwrap_or_else(|| {
-        model::auto_label(&catalog, &backend.kit.name, account.as_deref(), &addons)
-    });
-    registry.set_display_name(&name, Some(label));
-    registry.set_clone(&name, args.has("clone"));
-    registry.set_skills(&name, skills);
-    registry.set_static_mcp(&name, static_mcp);
-    registry.set_page_size(&name, page_size);
-    registry.set_started_at(&name, state::now_epoch());
-    if let Some(token) = &token {
-        registry.set_last_token(token);
-    }
-    if let Some((conn, _)) = &connection {
-        registry.set_last_litellm(&conn.name);
-    }
-    if let Err(e) = registry.save() {
-        eprintln!(
-            "aisbx: could not record the sandbox's label and rebuild facts ({e:#}); a dashboard \
-             rebuild cannot repeat --clone, --skills, --mcp or --page-size"
-        );
-    }
-    // A selection left under this name by an earlier sandbox is replaced, never inherited.
-    let selected = !skill_picks.is_empty();
-    match skill_select::replace(&state::state_dir(), &name, skill_picks) {
-        Ok(()) => {
-            warn_all(&skill_notes);
-            if selected {
-                sync_after_up(&name);
-            }
-        }
-        Err(e) => eprintln!("aisbx: warning: the skill selection was not recorded ({e:#})"),
-    }
-    match set_store_switches(&state::state_dir(), &name, &store_switches, true) {
-        Ok(_) => note_not_in_store(&store_switches),
-        Err(e) => {
-            eprintln!("aisbx: warning: the skill switches of {name} were not recorded ({e:#})")
-        }
-    }
-    if let Err(e) = folders::set_own(&state::state_dir(), &name, folder_own) {
-        eprintln!(
-            "aisbx: warning: the folder switches of {name} were not recorded ({e:#}); a \
-             rebuild mounts the folders that are on for all sandboxes"
-        );
-    }
     Ok(name)
+}
+
+/// After a successful `sbx create`: add the sandbox's rules, then record what `up` keeps about
+/// it also when a rule failed, so the `up` that reuses it finds the same rebuild facts.
+fn after_create(
+    rules: impl FnOnce() -> Result<(), Fail>,
+    record: impl FnOnce(),
+) -> Result<(), Fail> {
+    let added = rules();
+    record();
+    added
 }
 
 /// The first read-only host that a create-time deny of `deny_network` closes: `up` exits 2 for
@@ -2085,11 +2104,9 @@ fn run(raw: &[String]) -> Outcome {
             .agent_exit_code
             .map_or(EXIT_SANDBOX, |c| u8::try_from(c).unwrap_or(1))
     };
-    if let (Some(root), Some(before), true) = (&host_workspace, &host_before, report.started) {
-        let changes = host_run::diff(before, &host_run::snapshot(root));
-        for line in host_run::stderr_lines(&name, &changes) {
-            eprintln!("{line}");
-        }
+    // Not gated on `report.started`: the agent can remove the file that check reads.
+    for line in host_run_lines(&name, host_workspace.as_deref(), host_before.as_ref()) {
+        eprintln!("{line}");
     }
     match code {
         EXIT_TIMEOUT => eprintln!(
@@ -2111,6 +2128,21 @@ fn run(raw: &[String]) -> Outcome {
         );
     }
     Ok(code)
+}
+
+/// The stderr lines for the files host tools may run that changed in `root` since `before`; none
+/// for a mountless sandbox.
+fn host_run_lines(
+    name: &str,
+    root: Option<&Path>,
+    before: Option<&host_run::Snapshot>,
+) -> Vec<String> {
+    match (root, before) {
+        (Some(root), Some(before)) => {
+            host_run::stderr_lines(name, &host_run::diff(before, &host_run::snapshot(root)))
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The host folder of a sandbox's primary workspace, `None` for a mountless one.
@@ -5122,6 +5154,22 @@ mod tests {
     }
 
     #[test]
+    fn up_records_the_rebuild_facts_also_when_a_rule_after_the_create_fails() {
+        let mut recorded = false;
+        let fail = after_create(
+            || Err(Fail::sandbox("could not add the rule")),
+            || recorded = true,
+        )
+        .unwrap_err();
+        assert_eq!(fail.code, EXIT_SANDBOX);
+        assert!(recorded, "a failed rule skipped the record");
+
+        let mut recorded = false;
+        assert!(after_create(|| Ok(()), || recorded = true).is_ok());
+        assert!(recorded);
+    }
+
+    #[test]
     fn up_adds_the_chatgpt_denies_after_a_codex_create_and_nothing_for_other_backends() {
         let run = |backend: &str, fail_at: Option<usize>| {
             let mut ran: Vec<Vec<String>> = Vec::new();
@@ -7899,6 +7947,19 @@ mod tests {
             assert!(report.interrupted && !report.timed_out, "late {late}");
             assert_eq!(status.and_then(|s| s.code()), Some(1), "late {late}");
         }
+    }
+
+    #[test]
+    fn run_reports_a_hook_the_agent_added_and_nothing_for_a_mountless_sandbox() {
+        let root = crate::testkit::scratch("run-host-run-lines");
+        std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        let before = host_run::snapshot(&root);
+        assert!(host_run_lines("s", Some(&root), Some(&before)).is_empty());
+        std::fs::write(root.join(".git/hooks/pre-commit"), "#!/bin/sh\n").unwrap();
+        let lines = host_run_lines("s", Some(&root), Some(&before));
+        assert!(lines.iter().any(|l| l.contains("pre-commit")), "{lines:?}");
+        assert!(host_run_lines("s", None, Some(&before)).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
