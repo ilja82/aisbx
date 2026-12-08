@@ -59,7 +59,7 @@ impl Area {
             Self::Tokens => "Remove named token source kits; rebuilds using them need the backup restored. sbx secrets stay stored.",
             Self::ModelKits => "Remove model source kits; rebuilds lose their model pins until restored.",
             Self::SandboxRecords => "Reset labels, start folders and rebuild facts, including skills mode and extra folders; rebuilds cannot repeat them until restored.",
-            Self::Full => "Reset all aisbx saved data, including rebuild facts and source kits. Restore the backup before rebuilding existing sandboxes.",
+            Self::Full => "Reset all aisbx saved data, including rebuild facts, source kits, each sandbox's host-folder and store-skill switches, and the tracked skill repositories. Restore the backup before rebuilding existing sandboxes: until then a start from aisbx links no store skill into them.",
         }
     }
     pub fn source(self, dir: &Path) -> PathBuf {
@@ -186,14 +186,32 @@ fn run_planned(dir: &Path, area: Area, now: u64, backup: &Path) -> Result<PathBu
     } else if source.exists() {
         let registry = (area == Area::Full).then(|| Registry::in_dir(dir));
         let target = backup.join(area.folder().unwrap_or("state"));
-        fs::rename(&source, target).context("Could not move data into backup; nothing reset")?;
+        fs::rename(&source, &target).context("Could not move data into backup; nothing reset")?;
         if let Some(old) = registry.filter(Registry::was_on_disk) {
             Registry::in_dir(dir)
                 .keep_clipboard(old.clipboard_keys())
                 .context("The state was reset, but the clipboard bookkeeping was not kept")?;
         }
+        if area == Area::Full {
+            keep_staged_copies(dir, &target).context(
+                "The state was reset, but the staged gradle.properties copy was not kept",
+            )?;
+        }
     }
     Ok(backup.into())
+}
+
+/// Move the staged host files ([`crate::model::GRADLE_PROPERTIES_STAGE_DIR`]) back from a Full
+/// reset's backup: existing sandboxes mount that folder, and it holds a copy of the host's own
+/// file, no aisbx choice.
+fn keep_staged_copies(dir: &Path, moved: &Path) -> Result<()> {
+    let staged = moved.join(crate::model::GRADLE_PROPERTIES_STAGE_DIR);
+    if !staged.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dir)?;
+    fs::rename(&staged, dir.join(crate::model::GRADLE_PROPERTIES_STAGE_DIR))?;
+    Ok(())
 }
 #[derive(Debug, Clone)]
 pub struct Backup {
@@ -659,6 +677,26 @@ mod tests {
         run_step(&dir, Area::Full, 3).unwrap();
         assert!(Registry::at(&dir).was_on_disk());
         assert!(!Registry::at(&dir).is_unreadable());
+    }
+
+    #[test]
+    fn full_reset_keeps_the_staged_gradle_copy_that_sandboxes_mount() {
+        let dir = fixture("repair-full-staged");
+        let stage = dir.join(crate::model::GRADLE_PROPERTIES_STAGE_DIR);
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("gradle.properties"), "k=v").unwrap();
+        fs::write(dir.join("mounts.json"), "{}").unwrap();
+        let backup = run_step(&dir, Area::Full, 1).unwrap();
+        assert_eq!(
+            fs::read_to_string(stage.join("gradle.properties")).unwrap(),
+            "k=v"
+        );
+        assert!(!backup
+            .join("state")
+            .join(crate::model::GRADLE_PROPERTIES_STAGE_DIR)
+            .exists());
+        assert!(backup.join("state/mounts.json").exists());
+        assert!(!dir.join("mounts.json").exists());
     }
 
     #[test]

@@ -220,7 +220,7 @@ follow the steps in order:
 | Tokens | Named token source kits in `tokens/` | Source kits needed by rebuilds; sbx secrets stay stored |
 | Model kits | Source kits in `models/` | Model pins needed by rebuilds |
 | Sandbox records | Per-sandbox entries in `registry.json` | Labels, start folders and rebuild facts, including skills modes and extra folders |
-| Full reset | The whole aisbx state folder | All saved choices, connections, source kits and rebuild facts |
+| Full reset | The whole aisbx state folder, except the staged `gradle.properties` copy that sandboxes mount | All saved choices, connections, source kits and rebuild facts, each sandbox's host-folder and store-skill switches, and the tracked skill repositories; until the restore, a start from aisbx links no store skill |
 
 An unreadable `registry.json` produces one startup message naming the file and problem. Repair marks Preferences
 and Sandbox records as broken and starts on Sandbox records, which backs it up and replaces it with fresh defaults.

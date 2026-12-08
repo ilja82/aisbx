@@ -122,6 +122,12 @@ impl Own {
         }
     }
 
+    /// Make `path` `on` here and keep the switch, also when the switch for all is the same: a
+    /// choice that must outlast a later change of the switch for all.
+    pub fn pin(&mut self, path: &Path, on: bool) {
+        self.set(path, on, !on);
+    }
+
     /// Give `path` the own switch `other` has for it, or none.
     pub fn copy_from(&mut self, other: &Own, path: &Path) {
         self.on.remove(path);
@@ -302,7 +308,8 @@ pub fn put(state: &Path, entry: Entry) -> Result<()> {
     })
 }
 
-/// Replace the folder at `index` of the host's list. A stale index is an error.
+/// Replace the folder at `index` of the host's list. A stale index is an error. A new path takes
+/// over each sandbox's own switch for the old one.
 pub fn replace(state: &Path, index: usize, entry: Entry) -> Result<()> {
     update(&config_path(state), |config| {
         if config
@@ -317,7 +324,17 @@ pub fn replace(state: &Path, index: usize, entry: Entry) -> Result<()> {
             .folders
             .get_mut(index)
             .context("the list changed meanwhile; open it again")?;
-        *slot = entry;
+        let old = std::mem::replace(slot, entry);
+        let new = &config.folders[index].path;
+        if old.path != *new {
+            for own in config.sandboxes.values_mut() {
+                for set in [&mut own.on, &mut own.off] {
+                    if set.remove(&old.path) {
+                        set.insert(new.clone());
+                    }
+                }
+            }
+        }
         Ok(())
     })
 }
@@ -1155,6 +1172,32 @@ mod tests {
         assert_eq!(config.own("box").off, [kb.to_path_buf()].into());
         assert!(config.mounted(&config.own("box")).is_empty());
         assert_eq!(config.mounted(&Own::default()).len(), 1);
+        fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn a_new_path_for_a_folder_keeps_each_sandboxs_own_switch() {
+        let state = scratch("own-follows-replace");
+        let (kb, kb2, docs) = (
+            Path::new("/srv/kb"),
+            Path::new("/srv/kb2"),
+            Path::new("/srv/docs"),
+        );
+        put(&state, entry(kb, Access::Read, "")).unwrap();
+        put(&state, entry(docs, Access::Read, "")).unwrap();
+        assert!(set_enabled(&state, kb, true).unwrap());
+        let mut own = Own::default();
+        own.set(kb, false, true);
+        own.set(docs, true, false);
+        set_own(&state, "box", own).unwrap();
+        replace(&state, 0, entry(kb2, Access::Read, "moved")).unwrap();
+        let config = load(&config_path(&state)).unwrap();
+        assert_eq!(config.own("box").off, [kb2.to_path_buf()].into());
+        assert_eq!(config.own("box").on, [docs.to_path_buf()].into());
+        let mounted: Vec<PathBuf> = (config.mounted(&config.own("box")).into_iter())
+            .map(|e| e.path)
+            .collect();
+        assert_eq!(mounted, [docs.to_path_buf()]);
         fs::remove_dir_all(&state).unwrap();
     }
 

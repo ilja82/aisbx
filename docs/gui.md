@@ -227,7 +227,8 @@ Backups live beside the state folder in `<state>-backups/<area>-<UTC timestamp>`
 hand with aisbx closed: move an area's backed-up folder back under the state folder, copy back `registry.json`
 for registry areas, or move a Full reset backup's `state/` back to the original state path. Move new data aside
 first. See [Repair saved data](dashboard.md#repair-saved-data-settings-t) for state paths, registry caveats and the
-full restore steps. No repair step changes sandboxes or sbx settings; jobs must finish before repair.
+full restore steps. No repair step changes sandboxes or sbx settings, but a Full reset drops the store-skill
+switches: until you restore it, a start from aisbx links no store skill. Jobs must finish before repair.
 
 ### The Connect page
 

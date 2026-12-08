@@ -1,3 +1,4 @@
+import http.client
 import io
 import json
 import sys
@@ -19,11 +20,14 @@ INDEX = "application/vnd.oci.image.index.v1+json"
 
 
 class Response:
-    def __init__(self, body=b"", headers=None):
+    def __init__(self, body=b"", headers=None, cut=False):
         self.body = body
         self.headers = headers or {}
+        self.cut = cut
 
     def read(self):
+        if self.cut:
+            raise http.client.IncompleteRead(self.body[:1], len(self.body))
         return self.body
 
     def __enter__(self):
@@ -51,6 +55,7 @@ class Registry:
             "npm": ["9.9.4", "10.9.11", "10.10.0", "10.11.0-pre.1", "11.21.3", "12.2.3"],
         }
         self.offline = False
+        self.cut_npm = False
         self.calls = []
 
     def __call__(self, request, timeout=None):
@@ -71,7 +76,8 @@ class Registry:
             pkg = url.removeprefix("https://registry.npmjs.org/")
             if pkg.endswith("/latest"):
                 return Response(json.dumps({"version": self.latest[pkg.removesuffix("/latest")]}).encode())
-            return Response(json.dumps({"versions": {v: {} for v in self.versions[pkg]}}).encode())
+            body = json.dumps({"versions": {v: {} for v in self.versions[pkg]}}).encode()
+            return Response(body, cut=self.cut_npm)
         raise AssertionError(url)
 
 
@@ -242,6 +248,15 @@ class PinImagesTest(unittest.TestCase):
         self.assertIn("network is unreachable", err)
         self.assertIn("unresolved: kits/pi-local/pi-local.dockerfile:2: @earendil-works/pi-coding-agent", err)
         self.assertEqual(self.tree.snapshot(), FILES)
+
+    def test_a_cut_connection_fails_and_keeps_that_item(self):
+        self.registry.cut_npm = True
+        code, _, err = self.run_script()
+        self.assertEqual(code, 2)
+        self.assertIn("unresolved: kits/opencode-litellm/opencode-litellm.dockerfile:5: @opencode/cli", err)
+        self.assertIn("IncompleteRead", err)
+        self.assertIn("ARG OPENCODE_BUILD_VERSION=2.4.5\n", self.tree.read("kits/opencode-litellm/opencode-litellm.dockerfile"))
+        self.assertIn("ARG CODEX_VERSION=0.200.0\n", self.tree.read("kits/codex-openai/codex-openai.dockerfile"))
 
     def test_each_item_is_asked_once(self):
         self.run_script()

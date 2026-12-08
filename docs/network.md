@@ -134,7 +134,8 @@ sandbox's backend needs:
 - **A conflict exits 2.** A set you name with `--deny-set` must not deny a host the backend needs, by its exact name
   or by a wildcard: `up` exits 2 before it creates anything and names the set, the host and the backend. An unknown
   set name exits 2 and lists the sets.
-- **At creation only.** On an existing sandbox `--deny-set` and `--no-deny-set` warn on stderr and change nothing.
+- **At creation only.** On an existing sandbox `--deny-set` and `--no-deny-set` warn on stderr and change nothing,
+  also for an unknown set name.
   The dashboard does not apply the sets.
 - An [`aisbx step`](step-protocol.md) passes `--no-deny-set accounts` to its inner `up`: a step with `network: true`
   already denies every kit host that `allow_hosts` does not name, and an open step lists in `deny_hosts` what stays

@@ -9315,8 +9315,15 @@ impl App {
         match held_back.is_empty() {
             true => steps.push(Step::new("sbx skills update", sbx::skills_update_argv(&[]))),
             false => {
-                let rest: Vec<String> = (self.skill_sources().into_iter())
-                    .filter(|(source, _)| !matches!(source, store_skills::Source::Folder(_)))
+                let sources = self.skill_sources();
+                if (sources.iter()).any(|(s, _)| *s == store_skills::Source::Unknown) {
+                    body.push("Other skills wait while a repository is paused: sbx refuses".into());
+                    body.push(
+                        "the whole update when one named skill was not added from Git.".into(),
+                    );
+                }
+                let rest: Vec<String> = (sources.into_iter())
+                    .filter(|(source, _)| matches!(source, store_skills::Source::Repo(_)))
                     .flat_map(|(_, skills)| skills)
                     .filter(|skill| !held_back.contains(skill))
                     .collect();
@@ -11026,11 +11033,7 @@ impl App {
                 host(off)
             ));
         }
-        if form.host_changes().next().is_some() {
-            if let Err(e) = folders::set_own(&self.mounts_state, &name, own) {
-                return self.set_error(format!("could not save the folder switches: {e:#}"));
-            }
-        }
+        let host_changed = form.host_changes().next().is_some();
         body.push(
             "sbx fixes a sandbox's folders when it creates it, so the sandbox is rebuilt. The \
              list is saved now: if you cancel, the next rebuild mounts it."
@@ -11040,6 +11043,17 @@ impl App {
         if let Err(e) = self.registry.save() {
             self.registry.set_extra_folders(&name, original);
             return self.set_error(format!("could not save the folders: {e}"));
+        }
+        if host_changed {
+            if let Err(e) = folders::set_own(&self.mounts_state, &name, own) {
+                self.registry.set_extra_folders(&name, original);
+                let undone = match self.registry.save() {
+                    Ok(()) => String::new(),
+                    Err(_) => " (the sandbox's own folder list is saved)".into(),
+                };
+                return self
+                    .set_error(format!("could not save the folder switches: {e:#}{undone}"));
+            }
         }
         self.screen = Screen::List;
         match self.recreate_confirm(&name, &addons, None, "Apply folder changes", body) {
@@ -18179,6 +18193,49 @@ mod tests {
     }
 
     #[test]
+    fn f_saves_no_host_switch_when_the_registry_cannot_be_saved() {
+        let (mut app, root, name) =
+            on_sandbox_folders("aisbx-tests-sbx-folders-unsaved", &["ROOT/data:ro"]);
+        let more = root.join("more");
+        let entry = folders::Entry {
+            path: more.clone(),
+            access: folders::Access::Read,
+            purpose: String::new(),
+            enabled: true,
+        };
+        folders::put(&app.mounts_state, entry).unwrap();
+        let broken = root.join("registry");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("registry.json"), "{ broken").unwrap();
+        app.registry = Registry::at(&broken);
+        app.screen = Screen::List;
+        app.perform(Action::SandboxFolders);
+        let at = (sandbox_folders(&app).rows().iter())
+            .position(|r| *r == SandboxFoldersRow::Host(0))
+            .unwrap();
+        if let Screen::SandboxFolders(form) = &mut app.screen {
+            form.focus = at;
+        }
+        app.on_key(KeyEvent::from(KeyCode::Char(' ')));
+        if let Screen::SandboxFolders(form) = &mut app.screen {
+            form.folders
+                .push(format!("{}:ro", root.join("data").display()));
+        }
+        app.apply_sandbox_folders();
+        assert!(app.modal.is_none(), "no rebuild is offered");
+        let (message, error, _) = app.status.as_ref().expect("an error");
+        assert!(
+            *error && message.contains("could not save the folders"),
+            "{message}"
+        );
+        let own = folders::load(&folders::config_path(&app.mounts_state))
+            .unwrap()
+            .own(&name);
+        assert!(own.is_empty(), "the switch is not saved: {own:?}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn f_keeps_a_switch_the_switch_for_all_now_equals_through_toggles_and_apply() {
         let (mut app, root, name) =
             on_sandbox_folders("aisbx-tests-sbx-folders-kept", &["ROOT/data:ro"]);
@@ -18729,9 +18786,14 @@ mod tests {
         assert_eq!(&argvs[0][1..], ["skills", "update"], "o/b still updates");
         assert_eq!(
             argvs[1],
-            sbx::skills_update_argv(&["web".into(), "notes".into()])
+            sbx::skills_update_argv(&["web".into()]),
+            "notes, of unknown source, could fail the whole update"
         );
         assert!(confirm.body.iter().any(|l| l.contains("o/a is paused")));
+        assert!(confirm
+            .body
+            .iter()
+            .any(|l| l.starts_with("Other skills wait")));
 
         app.on_key(KeyEvent::from(KeyCode::Char(' ')));
         assert!(!app.switches.repos["o/a"].paused, "space resumes it");

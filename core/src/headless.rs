@@ -877,6 +877,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
             ));
         }
         eprintln!("aisbx: {name} exists ({}) — reusing it", existing.status);
+        readd_backend_denies(&name, &backend.kit.name, ssh_agent)?;
         make_read_only(&name, &read_only, ssh_agent)?;
         match inspected {
             Ok(inspected) => approve_credentials(&inspected.kits),
@@ -1121,12 +1122,18 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
 }
 
 /// The first read-only host that a create-time deny of `deny_network` closes: `up` exits 2 for
-/// it, since the deny beats the allow and the host could never be reached.
+/// it, since the deny beats the allow and the host could never be reached. A wildcard that
+/// [`crate::step::deny_pattern`] cannot read (`**`, `*:443`, `**.org`) counts as closing every
+/// host on 443.
 fn read_only_denied(read_only: &[String], deny_network: &[String]) -> Option<String> {
+    let closes = |pattern: &str, host: &str| match crate::step::deny_pattern(pattern) {
+        Ok(d) => d.matches(host, 443),
+        Err(_) => {
+            pattern.contains('*') && crate::step::port_of(pattern).is_none_or(|port| port == 443)
+        }
+    };
     read_only.iter().find_map(|host| {
-        let pattern = deny_network
-            .iter()
-            .find(|p| crate::step::deny_pattern(p).is_ok_and(|d| d.matches(host, 443)))?;
+        let pattern = deny_network.iter().find(|p| closes(p, host))?;
         Some(format!(
             "--read-only-host {host}: the sandbox denies it ({pattern}, from --deny-network or a \
              deny set), so it could never be reached; drop one of them"
@@ -1209,6 +1216,29 @@ fn make_read_only(name: &str, hosts: &[String], ssh_agent: bool) -> Result<(), F
     })?;
     add_read_only_rules(
         &sbx::read_only_argvs(&rules, name, hosts),
+        |argv| match step(argv, ssh_agent) {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!("{status}")),
+            Err(e) => Err(format!("could not run sbx: {e}")),
+        },
+    )
+}
+
+/// On reuse, add the backend rules ([`sbx::backend_denies`]) that the sandbox `name` lacks, as
+/// after a create; a backend without such rules reads nothing. An unreadable rule list is the
+/// sandbox exit.
+fn readd_backend_denies(name: &str, backend: &str, ssh_agent: bool) -> Result<(), Fail> {
+    if sbx::backend_denies(backend).is_empty() {
+        return Ok(());
+    }
+    let rules = sbx::policy_rules(name).map_err(|e| {
+        Fail::sandbox(format!(
+            "could not read {name}'s rules ({e:#}) — cannot tell whether its {backend} deny \
+             rules are in place"
+        ))
+    })?;
+    add_backend_denies(
+        &sbx::missing_backend_deny_argvs(backend, &rules, name),
         |argv| match step(argv, ssh_agent) {
             Ok(status) if status.success() => Ok(()),
             Ok(status) => Err(format!("{status}")),
@@ -2689,7 +2719,8 @@ fn doctor(raw: &[String]) -> Outcome {
 /// stdin, never in argv or a file, and `connection.json` is written only once sbx stored it.
 /// The folders a new sandbox mounts beside `workspace`: its companion.json's, and those of the
 /// host's list that `switches` (`--folder-on`, `--folder-off`) or else the switch for all turn on;
-/// with the own switches to record once the sandbox exists. Switches an earlier sandbox of the
+/// with the own switches to record once the sandbox exists, each flag kept also where it equals the
+/// switch for all. Switches an earlier sandbox of the
 /// same name left are not taken. A list that does not load, or a switched folder not in it, exits 2.
 fn host_folders(
     state: &Path,
@@ -2700,14 +2731,14 @@ fn host_folders(
         folders::load(&folders::config_path(state)).map_err(|e| Fail::usage(format!("{e:#}")))?;
     let mut own = folders::Own::default();
     for (path, on) in switches {
-        let Some(entry) = config.folders.iter().find(|e| &e.path == path) else {
+        if !config.folders.iter().any(|e| &e.path == path) {
             return Err(Fail::usage(format!(
                 "{} is not in the list of `aisbx folders`; add it with `aisbx folders add`, or \
                  mount it into this sandbox alone with --mount",
                 path.display()
             )));
-        };
-        own.set(path, *on, entry.enabled);
+        }
+        own.pin(path, *on);
     }
     let plan = folders::plan(
         workspace,
@@ -4984,6 +5015,17 @@ mod tests {
         assert!(why.contains("api.example.org"), "{why}");
         assert_eq!(read_only_denied(&ro, &strings(&["example.com"])), None);
         assert_eq!(read_only_denied(&[], &accounts), None);
+        for catch_all in ["**", "*", "*:443", "**:443", "**.org"] {
+            let why = read_only_denied(&ro, &strings(&[catch_all]));
+            assert!(why.is_some(), "{catch_all}");
+        }
+        for elsewhere in ["**:80", "10.0.0.0/8"] {
+            assert_eq!(
+                read_only_denied(&ro, &strings(&[elsewhere])),
+                None,
+                "{elsewhere}"
+            );
+        }
     }
 
     #[test]
@@ -5047,11 +5089,26 @@ mod tests {
             config.sandboxes.is_empty(),
             "nothing is written before the create"
         );
-        let (plan, _) = host_folders(&state, Path::new(""), &[(on.clone(), true)]).unwrap();
+        let (plan, own) = host_folders(&state, Path::new(""), &[(on.clone(), true)]).unwrap();
+        assert_eq!(plan.folders.len(), 1);
         assert_eq!(
-            plan.folders.len(),
+            own.on,
+            [on.clone()].into(),
+            "a flag equal to the switch for all is kept for the rebuilds"
+        );
+        let config = folders::Config {
+            folders: vec![folders::Entry {
+                path: on.clone(),
+                access: folders::Access::Read,
+                purpose: String::new(),
+                enabled: false,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            config.mounted(&own).len(),
             1,
-            "a switch equal to the one for all changes nothing"
+            "it still mounts after `aisbx folders off`"
         );
         let fail = host_folders(&state, Path::new(""), &[(state.join("none"), true)]).unwrap_err();
         assert_eq!(fail.code, EXIT_USAGE);
