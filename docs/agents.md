@@ -136,8 +136,8 @@ prompts.
 
 ### Install
 
-The image installs the latest `@earendil-works/pi-coding-agent`. The install hook and the pre-start update update it
-(about 10 s). **Pi needs Node.js 22.19 or later.** The build fails with the reason when Node is missing or too old.
+The image installs a fixed release of `@earendil-works/pi-coding-agent` (`PI_VERSION` in the kit's Dockerfile). The
+install hook and the pre-start update update it to the latest (about 10 s). **Pi needs Node.js 22.19 or later.** The build fails with the reason when Node is missing or too old.
 
 ### No phoning home
 

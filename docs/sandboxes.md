@@ -374,6 +374,8 @@ mounted as before.
   A rebuild mounts the same folders. A choice equal to the switch for all sandboxes is not kept, and changing the
   switch for all sandboxes keeps the choices of each sandbox. Deleting the sandbox in aisbx drops its choices.
 - A folder that is switched off for a sandbox can still be added to that sandbox with *Mount a folder…* or `f`.
+- Headless, `aisbx folders on DIR` and `aisbx folders off DIR` switch a folder for all sandboxes, and
+  `aisbx up --folder-on DIR` or `--folder-off DIR` for the new sandbox alone ([Extra folders](headless.md#extra-folders)).
 
 ### A sandbox's own folders (`f`)
 
@@ -447,19 +449,23 @@ After [`aisbx step`](step-protocol.md#files-in-the-run-directory) and headless
   workspace root;
 - `.gitattributes`, `Makefile`, `build.gradle*`, `settings.gradle*`, `pom.xml`, `pyproject.toml`, `setup.py`,
   `Cargo.toml`, `build.rs` and `.envrc`, in any folder;
-- `package.json` in any folder, when its `scripts` changed (a file that is no valid JSON counts on any change).
+- `package.json` in any folder, when its `scripts` changed (a file that is no valid JSON or larger than 4 MiB
+  counts on any change).
+
+It skips every `node_modules` folder: what a package manager installed there is not checked.
 
 `aisbx step` writes the list to `host_run_files` in `report.json`. `aisbx run` prints it on stderr after the agent
 ended, one line per file below one header line, and nothing when no such file changed.
 
-The check only detects: it blocks and reverts nothing, and it does not tell a harmless change from a harmful one.
-It reads the files as bytes, a symlink as its link text, and runs no git command or other tool on the workspace.
-It compares the files before and after the work, so it misses a change the work reverted, and it also lists a
-change you made on the host meanwhile. It does not check the extra folders or a mountless sandbox. Review the listed
-files before you commit, build or open the folder in an editor. While you read them, open the folder in your
-editor's restricted mode, such as VS Code's Workspace Trust (*Don't Trust*): it then runs no tasks and limits
-extensions and workspace settings. [Clone mode](#clone-mode) and [mountless sandboxes](#mountless-sandboxes) keep the agent's
-files out of your working tree.
+The check only detects: it blocks and reverts nothing, and it does not tell a harmless change from a harmful one. It
+reads the files as bytes, a symlink as its link text, and runs no git command or other tool on the workspace. It
+compares the files before and after the work, so it misses a change the work reverted, and it also lists a change you
+made on the host meanwhile. `aisbx step` compares after it removed the sandbox; `aisbx run` compares while the sandbox
+still runs, so a process the agent left running can change a file after the check. It does not check the extra folders
+or a mountless sandbox. Review the listed files before you commit, build or open the folder in an editor. While you read
+them, open the folder in your editor's restricted mode, such as VS Code's Workspace Trust (*Don't Trust*): it then runs
+no tasks and limits extensions and workspace settings. [Clone mode](#clone-mode) and [mountless
+sandboxes](#mountless-sandboxes) keep the agent's files out of your working tree.
 
 ## CPU and memory limits
 

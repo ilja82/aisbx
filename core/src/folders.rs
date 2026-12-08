@@ -132,6 +132,15 @@ impl Own {
         }
         own
     }
+
+    /// Only the switches for folders on `list`, also those equal to their switch for all.
+    fn listed(&self, list: &[Entry]) -> Own {
+        let on_list = |p: &&PathBuf| list.iter().any(|e| &e.path == *p);
+        Own {
+            on: self.on.iter().filter(on_list).cloned().collect(),
+            off: self.off.iter().filter(on_list).cloned().collect(),
+        }
+    }
 }
 
 /// The host's list as `mounts.json` holds it.
@@ -170,7 +179,7 @@ impl Config {
         let list = &self.folders;
         self.sandboxes = std::mem::take(&mut self.sandboxes)
             .into_iter()
-            .map(|(name, own)| (name, own.pruned(list)))
+            .map(|(name, own)| (name, own.listed(list)))
             .filter(|(_, own)| !own.is_empty())
             .collect();
     }
@@ -324,6 +333,7 @@ pub fn set_own(state: &Path, sandbox: &str, own: Own) -> Result<()> {
         return forget_sandbox(state, sandbox);
     }
     update(&config_path(state), |config| {
+        let own = own.pruned(&config.folders);
         config.sandboxes.insert(sandbox.to_string(), own);
         Ok(())
     })
@@ -1102,9 +1112,18 @@ mod tests {
         assert!(remove(&state, kb).unwrap());
         assert!(load(&path).unwrap().own("box").off.is_empty());
         assert!(set_enabled(&state, docs, true).unwrap());
+        assert_eq!(
+            load(&path).unwrap().own("box").on,
+            [docs.to_path_buf()].into(),
+            "the switch for all changing keeps the sandbox's own switch"
+        );
+        let mut own = Own::default();
+        own.set(docs, true, true);
+        own.on.insert(docs.to_path_buf());
+        set_own(&state, "box", own).unwrap();
         assert!(
             load(&path).unwrap().sandboxes.is_empty(),
-            "equal to the switch for all"
+            "a sandbox's own switch equal to the switch for all is not kept"
         );
         let mut own = Own::default();
         own.set(docs, false, true);
@@ -1114,6 +1133,25 @@ mod tests {
         fs::remove_dir_all(&state).unwrap();
         forget_sandbox(&state, "box").unwrap();
         assert!(!path.exists(), "nothing to forget writes no file");
+    }
+
+    #[test]
+    fn a_sandbox_keeps_its_own_switch_when_the_switch_for_all_goes_off_and_on() {
+        let state = scratch("own-round-trip");
+        let path = config_path(&state);
+        let kb = Path::new("/srv/kb");
+        put(&state, entry(kb, Access::Read, "")).unwrap();
+        assert!(set_enabled(&state, kb, true).unwrap());
+        let mut own = Own::default();
+        own.set(kb, false, true);
+        set_own(&state, "box", own).unwrap();
+        assert!(set_enabled(&state, kb, false).unwrap());
+        assert!(set_enabled(&state, kb, true).unwrap());
+        let config = load(&path).unwrap();
+        assert_eq!(config.own("box").off, [kb.to_path_buf()].into());
+        assert!(config.mounted(&config.own("box")).is_empty());
+        assert_eq!(config.mounted(&Own::default()).len(), 1);
+        fs::remove_dir_all(&state).unwrap();
     }
 
     #[test]
