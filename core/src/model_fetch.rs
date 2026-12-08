@@ -21,7 +21,7 @@ pub const AGENT: &str = "aisbx-models";
 pub const SCRIPT: &str = include_str!("../assets/litellm-models.sh");
 
 /// The fetcher's base image, pinned by its index digest; `scripts/pin_images.py` refreshes it.
-pub const FETCHER_IMAGE: &str = "docker.io/sbx/shell-image:latest@sha256:dab11605325bdc67d735099e6ace2d20d6f80f5e129466e076a5d2ba7337eae5";
+pub const FETCHER_IMAGE: &str = "docker.io/sbx/shell-image:latest@sha256:360a42dd44d5b2c374e5bcdfd3aad33f0ce806d747240a50162266fbec38ecbc";
 
 /// How long a fetch stays fresh: the dashboard and the create wizard ask again only after this.
 pub const FRESH_SECS: u64 = 24 * 60 * 60;

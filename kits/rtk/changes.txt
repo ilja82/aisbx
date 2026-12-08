@@ -1,1 +1,2 @@
+Built on the newest Docker shell image; RTK itself is unchanged, so a rebuild is optional.
 Built with Docker's maintained shell image; RTK itself is unchanged, so a rebuild is optional.

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Image of the pi-local workload: pi-litellm's, but for the marker and the flavor label
 # (core/src/kits.rs, every_local_kit_is_its_twin).
-FROM docker.io/sbx/shell-docker-image:latest@sha256:34ec565446e727b4fbded6502a25e2cdce3dd55f13b9be8a5267f174be5c3de6
+FROM docker.io/sbx/shell-docker-image:latest@sha256:480af6c875caf621f38003f9c64abb2b52c85b0f60f215eb36387ed5109ad4b9
 
 COPY --chmod=0755 files/ /usr/local/lib/aisbx/
 

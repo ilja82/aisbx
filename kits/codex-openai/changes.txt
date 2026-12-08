@@ -1,3 +1,4 @@
+Built on the newest Docker shell image; nothing else changed, so a rebuild is optional.
 npm 10 replaces Ubuntu's npm 9.2.0, which broke off large installs such as mermaid-cli with ECONNRESET.
 Built from a fixed Codex release and base image; Codex still updates itself at start, so a rebuild is optional.
 The shared skills you switched off stay out of the agent, also at a plain sbx run start.
