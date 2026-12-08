@@ -257,6 +257,10 @@ NDJSON events on stdout while it runs. A pipeline such as a software factory cal
 [Headless use](docs/headless.md) describes every command, and [the step protocol](docs/step-protocol.md) is the
 contract of `step`.
 
+A sandbox that `up` creates cannot reach the account and connector hosts of your sign-ins (the deny set `accounts`)
+unless its backend needs them. `--deny-set github` closes GitHub too, and `--no-deny-set accounts` keeps the old
+reach, for example for `/login` ([Deny sets](docs/network.md#deny-sets)).
+
 ## Backends
 
 A backend is the kit that runs the agent. Each sandbox has one backend.

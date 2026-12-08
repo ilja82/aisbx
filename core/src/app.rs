@@ -14789,15 +14789,20 @@ mod tests {
         let job = app
             .recreate_job(&name, &[], None)
             .expect("a managed sandbox");
-        let create = (job.steps.iter())
+        let argv = &(job.steps.iter())
             .find(|s| s.argv[..2] == ["sbx", "create"])
             .expect("a create step")
-            .argv
-            .join(" ");
+            .argv;
+        let create = argv.join(" ");
         assert!(create.contains("--clone"), "{create}");
         assert!(create.contains("-p 18080:3000/tcp4"), "{create}");
+        let published: Vec<&String> = (argv.windows(2))
+            .filter(|w| w[0] == "-p")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(published.len(), 1, "{create}");
         assert!(
-            !create.contains("9418"),
+            published.iter().all(|p| !p.contains("9418")),
             "sbx 0.54.0 refuses the port on a clone-mode create, after the rm: {create}"
         );
         let body = app

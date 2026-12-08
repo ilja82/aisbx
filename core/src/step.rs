@@ -1423,6 +1423,8 @@ fn up_args(spec: &Spec, account: &[String], deny: &[String], workspace: &Path) -
         "--no-mcp".into(),
         "--no-host-folders".into(),
         "--tmpfs-volumes".into(),
+        "--no-deny-set".into(),
+        crate::deny_sets::ACCOUNTS.into(),
         "--name".into(),
         spec.name.clone(),
     ];
@@ -4031,6 +4033,27 @@ mod tests {
         assert!(e.contains("read_only_hosts needs network"), "{e}");
         let empty = off.replacen("\"work\"", r#""read_only_hosts": [], "work""#, 1);
         assert!(Spec::parse(&empty).is_ok());
+    }
+
+    #[test]
+    fn the_inner_up_denies_exactly_what_the_step_proves() {
+        use crate::headless::{up_denies, Args, UP_SWITCHES, UP_VALUES};
+        let kit = strings(&["api.anthropic.com", "claude.ai", "mcp-proxy.anthropic.com"]);
+        for text in [SPEC, OPEN] {
+            let spec = Spec::parse(text).unwrap();
+            let deny = match spec.network {
+                Network::Open => open_denies(&kit, &spec.deny_hosts),
+                network => denies(&kit, &spec.allow_hosts, network.reaches()),
+            }
+            .unwrap();
+            let argv = up_args(&spec, &[], &deny, Path::new("/w"));
+            let at = argv.iter().position(|a| a == "--no-deny-set").unwrap();
+            assert_eq!(argv[at + 1], crate::deny_sets::ACCOUNTS);
+            let args = Args::parse(&argv, UP_SWITCHES, UP_VALUES).unwrap();
+            let needed = crate::deny_sets::needed_for(&spec.backend, &kit, &[]);
+            let inner = up_denies(&args, &spec.backend, &needed).unwrap();
+            assert_eq!(inner, deny, "{argv:?}");
+        }
     }
 
     #[test]

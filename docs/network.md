@@ -99,6 +99,42 @@ A kit's allow-list can only open hosts, never close one. Under `deny-all`, these
 - **No kit allows a telemetry host.**
 - A host that is not allowed cannot be resolved by DNS. ICMP is blocked.
 
+### Deny sets
+
+A deny set is a named list of hosts that [`aisbx up`](headless.md#aisbx-up) denies for one sandbox at creation, as
+`--deny-network` does for one host. A deny beats every allow, also a kit's. Name a set with `--deny-set NAME`
+(repeatable). aisbx defines these sets:
+
+| Set | Hosts | Default |
+| --- | --- | --- |
+| `accounts` | `claude.ai`, `claude.com`, `console.anthropic.com`, `mcp-proxy.anthropic.com`, `mcp-proxy-staging.anthropic.com`, `bridge.claudeusercontent.com`, `openai.com`, `chatgpt.com`, `www.chatgpt.com`, `aiplatform.googleapis.com`, `vertexai.googleapis.com` | on |
+| `github` | `github.com`, `**.github.com`, `**.githubusercontent.com`, `**.githubcopilot.com`, `**.ghcr.io` | off |
+
+`accounts` holds the account, connector and bridge hosts where sbx puts your sign-ins: the claude.ai connectors
+(through `mcp-proxy.anthropic.com`), the ChatGPT and OpenAI account pages, and Vertex AI. It leaves out the hosts the
+sandbox's backend needs:
+
+| Backend | Needs (never denied by `accounts`) |
+| --- | --- |
+| `claude-anthropic` | `api.anthropic.com`, `platform.claude.com` (the token refresh of a stored `/login`) |
+| `codex-openai`, `agy` | every host its kit allows at run time (see the table above): `codex-openai` keeps `openai.com` and `chatgpt.com` |
+| every other backend | every host its kit allows at run time, and its connection's or engine's host |
+
+- **On by default.** `aisbx up` adds `accounts` to every sandbox it creates and prints one note on stderr about it
+  ([`accounts-default`](deprecations.md#accounts-default)). `--deny-set accounts` keeps it without the note.
+- **The opt-out.** `aisbx up --no-deny-set accounts` leaves the set out, as before: use it where the sandbox needs
+  `/login`, the claude.ai connectors or Claude in Chrome. `--deny-set` and `--no-deny-set` with the same set exit 2.
+- **`github` is opt-in.** An OpenCode backend allows GitHub for release assets (language servers); with
+  `--deny-set github` it works, without those downloads.
+- **A conflict exits 2.** A set you name with `--deny-set` must not deny a host the backend needs, by its exact name
+  or by a wildcard: `up` exits 2 before it creates anything and names the set, the host and the backend. An unknown
+  set name exits 2 and lists the sets.
+- **At creation only.** On an existing sandbox `--deny-set` and `--no-deny-set` warn on stderr and change nothing.
+  The dashboard does not apply the sets.
+- An [`aisbx step`](step-protocol.md) passes `--no-deny-set accounts` to its inner `up`: a step with `network: true`
+  already denies every kit host that `allow_hosts` does not name, and an open step lists in `deny_hosts` what stays
+  closed.
+
 ### Open steps
 
 An [`aisbx step`](step-protocol.md) with `"network": "open"` allows every host on TCP 443 to its own sandbox, with

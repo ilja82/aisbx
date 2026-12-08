@@ -65,6 +65,18 @@ prints `2` on stdout, with one warning on stderr. `aisbx doctor --json` keeps `s
 Sandboxes that exist, the wizard's saved answers and rebuilds do not change. A saved empty MCP answer stays the
 dynamic mode. A create with neither flag prints one note on stderr, which `--no-mcp` silences; stdout does not change.
 
+### `accounts-default`
+
+| | |
+| --- | --- |
+| Old way | `aisbx up` created a sandbox that could reach every host its kits allow, also the account, connector and bridge hosts where sbx puts your sign-ins: `/login`, the claude.ai connectors through `mcp-proxy.anthropic.com`, the ChatGPT and OpenAI account pages. |
+| Replacement | `aisbx up` denies the deny set `accounts` at creation, minus the hosts the backend needs ([Deny sets](network.md#deny-sets)). `aisbx up --no-deny-set accounts` gives the old reach. |
+| Your step | Add `--no-deny-set accounts` to each `aisbx up` whose sandbox needs `/login`, the claude.ai connectors or Claude in Chrome. `--deny-set accounts` keeps the new default and silences the note. |
+| Deprecated in | 0.55.0.1 |
+
+Sandboxes that exist, the dashboard and `aisbx step` do not change. A create with neither flag naming `accounts`
+prints one note on stderr; stdout does not change.
+
 ## Breaking changes
 
 A break comes from an sbx release that removed what aisbx needs, where no aisbx change can keep the old behavior, or
@@ -73,6 +85,7 @@ refuses an older sbx, and a row names that sbx release.
 
 | Break | sbx version | Your step |
 | --- | --- | --- |
+| aisbx 0.55.0.1 creates a sandbox with `aisbx up` that cannot reach the account, connector and bridge hosts of the deny set `accounts` (`claude.ai`, `mcp-proxy.anthropic.com`, `chatgpt.com`, …) unless its backend needs them ([`accounts-default`](#accounts-default)). A `/login` inside such a sandbox fails. This is a decision of aisbx, not of sbx. | none (aisbx) | Add `--no-deny-set accounts` to each `aisbx up` that needs `/login` or the claude.ai connectors. |
 | aisbx 0.55.0.0 changes the agent step of the [step protocol](step-protocol.md); its versions are deprecated ([`step-protocol`](#step-protocol)). An agent step is an ACP session that the caller drives: `work.agent` takes only `stop_grace_seconds`, so `prompt_file`, `model`, `effort`, `max_turns`, `args` and `usage_stop` exit 2. Exit 75, `stream.ndjson` and the `agent` and `usage` events are gone. This is a decision of aisbx, not of sbx. | none (aisbx) | For an agent step, add an ACP kit (`claude-acp`, `opencode-acp`) to `kits`, speak ACP on the step's stdin and stdout, and send the prompt, the model and the turn limit in the session ([The pipe](step-protocol.md#the-pipe)). Read `acp.ndjson` instead of `stream.ndjson`, and stop the session yourself at a usage threshold. |
 | aisbx 0.55.0.0 needs sbx 0.55.0 or later and refuses an older sbx. | 0.55.0 | Upgrade sbx to 0.55.0 or later, then check it with `sbx version`. |
 | sbx puts a stored key only into HTTPS requests. The `*-local` backends reach their engine over HTTP, so an engine that needs a key refuses the sandbox's requests. An engine without a key works as before. aisbx warns where it stores or finds an engine key ([The key and the network](local.md#the-key-and-the-network)). | 0.55.0 | Start the engine without a key, listening on 127.0.0.1 only, for example `llama-server --host 127.0.0.1` without `--api-key-file`. |

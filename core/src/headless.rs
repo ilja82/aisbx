@@ -15,8 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::kits::{self, Catalog, HeadlessRun, OutputFormat, Tools};
 use crate::store_skills::{self, Scope, Switches};
 use crate::{
-    bindings, compat, folders, host_run, litellm, model, models, sbx, skill_repos, skill_select,
-    skill_source, state, tmpfs, tokens,
+    bindings, compat, deny_sets, folders, host_run, litellm, model, models, sbx, skill_repos,
+    skill_select, skill_source, state, tmpfs, tokens,
 };
 
 /// Usage error: nothing ran.
@@ -42,6 +42,11 @@ HEADLESS USE — the same kits and names as the dashboard, for scripts:
         --clone                clone mode: the agent works on its own clone, your repo is read-only
         --skills MODE          off | readonly | readwrite (default: the host's skills.defaultMode)
         --deny-network HOST    keep this sandbox off a host (repeatable; deny beats every allow)
+        --deny-set NAME        deny every host of a named set (repeatable): accounts (the account,
+                               connector and bridge hosts, minus those the backend needs; on by
+                               default) or github; a set that would close a needed host exits 2
+        --no-deny-set NAME     leave out a set that is on by default: `--no-deny-set accounts`
+                               keeps /login and the claude.ai connectors reachable
         --read-only-host HOST  allow HOST, deny POST/PUT/PATCH/DELETE to it (repeatable; GET
                                still carries data in path and query: deny a host not needed)
         --mount DIR[:ro]       an extra host folder at its own path, read-only with :ro (repeatable;
@@ -570,41 +575,60 @@ fn up(raw: &[String]) -> Outcome {
     Ok(0)
 }
 
+pub(crate) const UP_SWITCHES: &[&str] = &[
+    "clone",
+    "ssh-agent",
+    "tmpfs-volumes",
+    "git-readonly",
+    "no-host-folders",
+    "no-mcp",
+    "mcp",
+];
+
+pub(crate) const UP_VALUES: &[&str] = &[
+    "backend",
+    "name",
+    "kit",
+    "token",
+    "litellm",
+    "local",
+    "skills",
+    "deny-network",
+    "deny-set",
+    "no-deny-set",
+    "read-only-host",
+    "mount",
+    "cpus",
+    "memory",
+    "page-size",
+    "label",
+    "template",
+    "skill",
+    "skill-on",
+    "skill-off",
+];
+
+/// The create-time denies of `up`: `--deny-network`, then the hosts of the deny sets
+/// (docs/network.md, *Deny sets*) for a backend that needs `needed`, each host once.
+pub(crate) fn up_denies(
+    args: &Args,
+    backend: &str,
+    needed: &[String],
+) -> Result<Vec<String>, Fail> {
+    let sets = deny_sets::resolve(
+        &args.all("deny-set"),
+        &args.all("no-deny-set"),
+        backend,
+        needed,
+    )
+    .map_err(Fail::usage)?;
+    Ok(deny_sets::merge(&args.all("deny-network"), &sets))
+}
+
 /// `up` without its one line of stdout: the sandbox's name, created or reused. `aisbx step`
 /// creates its sandbox through it, so both commands make the same sandbox from the same flags.
 pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
-    let args = Args::parse(
-        raw,
-        &[
-            "clone",
-            "ssh-agent",
-            "tmpfs-volumes",
-            "git-readonly",
-            "no-host-folders",
-            "no-mcp",
-            "mcp",
-        ],
-        &[
-            "backend",
-            "name",
-            "kit",
-            "token",
-            "litellm",
-            "local",
-            "skills",
-            "deny-network",
-            "read-only-host",
-            "mount",
-            "cpus",
-            "memory",
-            "page-size",
-            "label",
-            "template",
-            "skill",
-            "skill-on",
-            "skill-off",
-        ],
-    )?;
+    let args = Args::parse(raw, UP_SWITCHES, UP_VALUES)?;
     if !args.trailing.is_empty() {
         return Err(Fail::usage("up takes no agent arguments"));
     }
@@ -702,6 +726,15 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
         }
         _ => None,
     };
+    let extra: Vec<String> = connection
+        .iter()
+        .map(|(c, _)| litellm::allow_entry(c))
+        .collect();
+    let deny_network = up_denies(
+        &args,
+        &backend.kit.name,
+        &deny_sets::needed_hosts(backend, &extra),
+    )?;
 
     let workspace = match args.positional.as_slice() {
         [] => {
@@ -817,7 +850,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
                 }
             }
         }
-        for flag in ["no-mcp", "mcp"] {
+        for flag in ["no-mcp", "mcp", "deny-set", "no-deny-set"] {
             if args.has(flag) {
                 eprintln!(
                     "aisbx: warning: --{flag} only applies when a sandbox is created; it cannot \
@@ -872,7 +905,6 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
         eprintln!("{READWRITE_WARNING}");
     }
     let (cpus, memory) = limit_args(args.one("cpus")?, args.one("memory")?)?;
-    let deny_network = args.all("deny-network");
     let home = model::home_dir();
     let extra_mounts = args
         .all("mount")
@@ -976,6 +1008,11 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
     let static_mcp = static_mcp_for(&args);
     if !args.has("mcp") && !args.has("no-mcp") {
         eprintln!("{}", compat::mcp_default_warning());
+    }
+    if let Some(line) =
+        compat::accounts_default_note(&args.all("deny-set"), &args.all("no-deny-set"))
+    {
+        eprintln!("{line}");
     }
     let argv = sbx::create_argv(sbx::Create {
         name: &name,
@@ -6886,6 +6923,115 @@ mod tests {
             assert!(fail.message.contains("4k, 16k, 64k"), "{}", fail.message);
         }
         assert!(HELP.contains("--page-size SIZE"), "{HELP}");
+    }
+
+    /// The `sbx create` argv `up` builds with the denies `deny_network`.
+    fn deny_argv(deny_network: &[String]) -> Vec<String> {
+        sbx::create_argv(sbx::Create {
+            name: "n",
+            agent: "claude",
+            agent_kit: None,
+            kit_dirs: &[],
+            workspace: Path::new("/w"),
+            mounts: &[],
+            clone: false,
+            ports: &[],
+            skills: None,
+            deny_network,
+            static_mcp: &[],
+            cpus: None,
+            memory: None,
+            page_size: None,
+            template: None,
+        })
+    }
+
+    fn up_denies_for(backend: &str, flags: &[&str]) -> Result<Vec<String>, Fail> {
+        let raw: Vec<String> = flags.iter().map(|s| s.to_string()).collect();
+        let args = Args::parse(&raw, UP_SWITCHES, UP_VALUES)?;
+        let catalog = Catalog::load().unwrap();
+        let needed = deny_sets::needed_hosts(catalog.backend(backend).expect(backend), &[]);
+        up_denies(&args, backend, &needed)
+    }
+
+    fn denied(argv: &[String]) -> Vec<&str> {
+        argv.windows(2)
+            .filter(|w| w[0] == "--deny-network")
+            .map(|w| w[1].as_str())
+            .collect()
+    }
+
+    #[test]
+    fn up_denies_the_accounts_hosts_by_default_but_not_what_claude_anthropic_needs() {
+        let argv = deny_argv(&up_denies_for("claude-anthropic", &[]).unwrap());
+        let denied = denied(&argv);
+        let accounts = deny_sets::find(deny_sets::ACCOUNTS).unwrap();
+        for host in accounts.hosts {
+            assert_eq!(denied.iter().filter(|d| *d == host).count(), 1, "{argv:?}");
+        }
+        for needed in ["api.anthropic.com", "platform.claude.com"] {
+            assert!(!denied.contains(&needed), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn up_without_accounts_keeps_the_old_argv() {
+        let flags = [
+            "--deny-network",
+            "example.com",
+            "--deny-network",
+            "example.com",
+            "--no-deny-set",
+            "accounts",
+        ];
+        let today = vec!["example.com".to_string(), "example.com".to_string()];
+        for backend in ["claude-anthropic", "codex-openai", "opencode-litellm"] {
+            let denies = up_denies_for(backend, &flags).unwrap();
+            assert_eq!(deny_argv(&denies), deny_argv(&today), "{backend}");
+        }
+        let none = up_denies_for("claude-anthropic", &["--no-deny-set", "accounts"]).unwrap();
+        assert_eq!(deny_argv(&none), deny_argv(&[]));
+        assert!(!deny_argv(&none).contains(&"--deny-network".to_string()));
+    }
+
+    #[test]
+    fn up_deny_set_github_adds_each_pattern_once() {
+        let github = deny_sets::find("github").unwrap().hosts;
+        for off in [&[][..], &["--no-deny-set", "accounts"][..]] {
+            let mut flags = vec![
+                "--deny-set",
+                "github",
+                "--deny-set",
+                "github",
+                "--deny-network",
+                "github.com",
+                "--deny-network",
+                "claude.ai",
+            ];
+            flags.extend(off);
+            let argv = deny_argv(&up_denies_for("claude-anthropic", &flags).unwrap());
+            let denied = denied(&argv);
+            for host in github.iter().chain(&["claude.ai"]) {
+                assert_eq!(denied.iter().filter(|d| *d == host).count(), 1, "{argv:?}");
+            }
+            assert_eq!(denied[..2], ["github.com", "claude.ai"], "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn up_refuses_an_unknown_or_conflicting_deny_set() {
+        for flag in ["--deny-set", "--no-deny-set"] {
+            let fail = up_denies_for("claude-anthropic", &[flag, "nope"]).unwrap_err();
+            assert_eq!(fail.code, EXIT_USAGE);
+            assert!(
+                fail.message.contains("accounts, github"),
+                "{}",
+                fail.message
+            );
+        }
+        let ok = up_denies_for("opencode-litellm", &["--deny-set", "github"]).unwrap();
+        assert!(ok.contains(&"**.githubusercontent.com".to_string()));
+        assert!(HELP.contains("--deny-set NAME") && HELP.contains("--no-deny-set NAME"));
     }
 
     #[test]

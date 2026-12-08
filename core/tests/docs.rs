@@ -206,3 +206,41 @@ fn an_image_link_gives_its_alt_text() {
         ]
     );
 }
+
+/// The rows of the table under `### Deny sets` in `docs/network.md`: each set's name and hosts.
+fn deny_set_table(text: &str) -> Vec<(String, Vec<String>)> {
+    let ticked = |cell: &str| -> Vec<String> {
+        cell.split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect()
+    };
+    text.lines()
+        .skip_while(|l| l.trim() != "### Deny sets")
+        .skip(1)
+        .skip_while(|l| !l.starts_with("| Set |"))
+        .skip(2)
+        .take_while(|l| l.starts_with('|'))
+        .map(|row| {
+            let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+            let name = ticked(cells[1]).concat();
+            (name, ticked(cells[2]))
+        })
+        .collect()
+}
+
+#[test]
+fn the_deny_set_table_lists_each_set_of_the_code() {
+    let text = fs::read_to_string(repo_root().join("docs/network.md")).unwrap();
+    let code: Vec<(String, Vec<String>)> = aisbx_core::deny_sets::SETS
+        .iter()
+        .map(|s| {
+            let hosts = s.hosts.iter().map(|h| h.to_string()).collect();
+            (s.name.to_string(), hosts)
+        })
+        .collect();
+    assert_eq!(deny_set_table(&text), code);
+    let changed = text.replacen("`**.ghcr.io`", "`ghcr.io`", 1);
+    assert_ne!(deny_set_table(&changed), code);
+}
