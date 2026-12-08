@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::state::Registry;
 
 /// The oldest sbx release the dashboard accepts. docs/development.md, *sbx version*, says why.
-pub const REQUIRED_VERSION: &str = "0.55.0";
+pub const REQUIRED_VERSION: &str = "0.55.2";
 
 /// How a sandbox mounts the host's shared agent-skills store (`--skills`). sbx reports the mode
 /// nowhere, so a rebuild repeats it from the registry; see [`crate::state::Entry`].
@@ -776,7 +776,7 @@ struct VersionClient {
     version: String,
 }
 
-/// The CLI's own version, `v0.55.0`, from `sbx version --json`.
+/// The CLI's own version, `v0.55.2`, from `sbx version --json`.
 pub fn version() -> Result<String> {
     let out = crate::proc::command("sbx")
         .args(["version", "--json"])
@@ -4607,31 +4607,34 @@ mod tests {
 
     #[test]
     fn the_gate_names_the_version_it_refuses() {
-        assert_eq!(gate("v0.55.0".into()).unwrap(), "v0.55.0");
-        assert!(gate("v0.54.1".into()).is_err());
-        let err = gate("v0.54.1".into()).unwrap_err().to_string();
+        assert_eq!(gate("v0.55.2".into()).unwrap(), "v0.55.2");
+        assert!(gate("v0.55.0".into()).is_err());
+        let err = gate("v0.55.0".into()).unwrap_err().to_string();
         assert!(
-            err.starts_with("this sbx is v0.54.1, but this dashboard needs 0.55.0+ — "),
+            err.starts_with("this sbx is v0.55.0, but this dashboard needs 0.55.2+ — "),
             "{err}"
         );
     }
 
     #[test]
-    fn version_gate_accepts_0550_and_newer() {
-        assert!(meets_required_version("v0.55.0"));
-        assert!(meets_required_version("0.55.0"));
-        assert!(meets_required_version("v0.55.0-rc1"));
-        assert!(meets_required_version("v0.55.1"));
+    fn version_gate_accepts_0552_and_newer() {
+        assert!(meets_required_version("v0.55.2"));
+        assert!(meets_required_version("0.55.2"));
+        assert!(meets_required_version("v0.55.2-rc3"));
+        assert!(meets_required_version("v0.55.3"));
         assert!(meets_required_version("v0.56.0"));
         assert!(meets_required_version("v1.0.0"));
+        assert!(!meets_required_version("v0.55.1-rc1"));
+        assert!(!meets_required_version("v0.55.0"));
+        assert!(!meets_required_version("0.55.0"));
+        assert!(
+            !meets_required_version("v0.55"),
+            "a missing part counts as 0"
+        );
         assert!(!meets_required_version("v0.54.1"));
         assert!(!meets_required_version("0.54.1"));
         assert!(!meets_required_version("v0.54.1-rc1"));
         assert!(!meets_required_version("v0.54.2"));
-        assert!(
-            meets_required_version("v0.55"),
-            "a missing part counts as 0"
-        );
         assert!(!meets_required_version("v0.54.0"));
         assert!(!meets_required_version("0.54.0"));
         assert!(!meets_required_version("v0.54.0-rc1"));

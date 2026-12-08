@@ -110,10 +110,13 @@ any kit change. Build one sandbox per changed backend before you merge it.
 
 ## sbx version
 
-The dashboard needs **sbx 0.55.0** or later and refuses an older sbx. The JSON it reads and every kit build are
-measured on sbx 0.55.0. The checks by hand in [On an upgrade](#on-an-upgrade) were last run on sbx 0.50, the
+The dashboard needs **sbx 0.55.2** or later and refuses an older sbx. The JSON it reads and every kit build are
+measured on sbx 0.55.2. The checks by hand in [On an upgrade](#on-an-upgrade) were last run on sbx 0.50, the
 setup-token swap on 0.55.0. aisbx uses these sbx features, which older releases lack:
 
+- A restart of the sbx daemon keeps the existing sandboxes. sbx 0.55.0 could remove them when old network
+  allocations collided with saved subnets. The Settings screen tells you to run `sbx daemon restart` after two of its
+  settings.
 - `sbx port ls` also lists the ports a stopped sandbox keeps, marked inactive. The Ports tab shows them, and a
   rebuild publishes them again.
 - `sbx template prune` removes the unused base images. `aisbx prune-images` runs it after it removes the unused kit
@@ -166,11 +169,11 @@ check that the daemon socket belongs to the same user.
 
 ### aisbx version
 
-The aisbx version is the sbx version it needs plus a counter: aisbx **0.55.0.0** needs sbx 0.55.0. Count the last
+The aisbx version is the sbx version it needs plus a counter: aisbx **0.55.2.0** needs sbx 0.55.2. Count the last
 number up for each aisbx release on the same sbx version. Set it back to 0 when aisbx moves to a newer sbx.
 
-Cargo accepts only three numbers, so the root `Cargo.toml` writes 0.55.0.0 as `version = "0.55.0+0"`.
-`aisbx --version` and `aisbx-ui --version` print 0.55.0.0. A test in `core/src/lib.rs` fails when the first three
+Cargo accepts only three numbers, so the root `Cargo.toml` writes 0.55.2.0 as `version = "0.55.2+0"`.
+`aisbx --version` and `aisbx-ui --version` print 0.55.2.0. A test in `core/src/lib.rs` fails when the first three
 numbers differ from `sbx::REQUIRED_VERSION`.
 
 ### Rules for sbx calls
@@ -234,9 +237,9 @@ platform on the GitHub release page.
 
    ```console
    $ python3 scripts/package.py version
-   0.55.0.0
-   $ git tag v0.55.0.0
-   $ git push origin v0.55.0.0
+   0.55.2.0
+   $ git tag v0.55.2.0
+   $ git push origin v0.55.2.0
    ```
 
 3. The workflow stops when the tag is not `v` plus the `Cargo.toml` version. Otherwise it makes a draft
