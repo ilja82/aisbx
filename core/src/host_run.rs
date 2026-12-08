@@ -64,6 +64,7 @@ pub fn watched(rel: &str) -> bool {
         [".git", "hooks", _, ..] | [".git", "config"] => true,
         [".gitmodules"] | [".vscode", "tasks.json"] | [".vscode", "settings.json"] => true,
         [".idea", _, ..] => true,
+        [.., ".git"] => true,
         _ if parts.contains(&".git") => false,
         [.., file] => {
             IN_ANY_FOLDER.contains(file)
@@ -282,6 +283,8 @@ mod tests {
             "core/build.rs",
             ".envrc",
             "x/.envrc",
+            ".git",
+            "sub/.git",
         ] {
             assert!(watched(rel), "{rel}");
         }
@@ -333,6 +336,32 @@ mod tests {
             strings(&[".git/config", ".git/hooks/pre-commit", "sub/.gitattributes"])
         );
         assert!(changes.added.is_empty() && changes.removed.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_file_or_link_at_any_depth_is_compared_and_a_git_folder_is_walked() {
+        let root = testkit::scratch("host-run-git-file");
+        put(&root, "src/main.rs", "fn main() {}\n");
+        put(&root, "sub/.git", "gitdir: ../.git/modules/sub\n");
+        let before = snapshot(&root);
+        assert_eq!(before.keys().collect::<Vec<_>>(), ["sub/.git"]);
+        put(&root, ".git", "gitdir: .cache/g\n");
+        put(&root, ".cache/g/config", "[core]\n\tfsmonitor = ./x\n");
+        put(&root, "sub/.git", "gitdir: ../.cache/g\n");
+        let changes = diff(&before, &snapshot(&root));
+        assert_eq!(changes.added, strings(&[".git"]));
+        assert_eq!(changes.changed, strings(&["sub/.git"]));
+        fs::remove_file(root.join(".git")).unwrap();
+        std::os::unix::fs::symlink(".cache/g", root.join(".git")).unwrap();
+        assert_eq!(
+            snapshot(&root).get(".git"),
+            Some(&Digest::Link(".cache/g".into()))
+        );
+        fs::remove_file(root.join(".git")).unwrap();
+        put(&root, ".git/config", "[core]\n");
+        let walked = snapshot(&root);
+        assert!(walked.contains_key(".git/config") && !walked.contains_key(".git"));
     }
 
     #[test]

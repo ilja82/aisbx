@@ -122,15 +122,19 @@ impl Own {
         }
     }
 
-    /// Only the switches for folders on `list` that differ from their switch for all.
-    fn pruned(&self, list: &[Entry]) -> Own {
-        let mut own = Own::default();
-        for e in list {
-            if let Some(on) = self.get(&e.path) {
-                own.set(&e.path, on, e.enabled);
+    /// Give `path` the own switch `other` has for it, or none.
+    pub fn copy_from(&mut self, other: &Own, path: &Path) {
+        self.on.remove(path);
+        self.off.remove(path);
+        match other.get(path) {
+            Some(true) => {
+                self.on.insert(path.to_path_buf());
             }
+            Some(false) => {
+                self.off.insert(path.to_path_buf());
+            }
+            None => {}
         }
-        own
     }
 
     /// Only the switches for folders on `list`, also those equal to their switch for all.
@@ -326,14 +330,13 @@ pub fn set_enabled(state: &Path, path: &Path, on: bool) -> Result<bool> {
     })
 }
 
-/// Keep `own` as the switches of `sandbox`, without those equal to the switch for all. No own
+/// Keep `own` as the switches of `sandbox`, also those equal to the switch for all. No own
 /// switch only drops those kept before.
 pub fn set_own(state: &Path, sandbox: &str, own: Own) -> Result<()> {
     if own.is_empty() {
         return forget_sandbox(state, sandbox);
     }
     update(&config_path(state), |config| {
-        let own = own.pruned(&config.folders);
         config.sandboxes.insert(sandbox.to_string(), own);
         Ok(())
     })
@@ -1121,9 +1124,10 @@ mod tests {
         own.set(docs, true, true);
         own.on.insert(docs.to_path_buf());
         set_own(&state, "box", own).unwrap();
-        assert!(
-            load(&path).unwrap().sandboxes.is_empty(),
-            "a sandbox's own switch equal to the switch for all is not kept"
+        assert_eq!(
+            load(&path).unwrap().own("box").on,
+            [docs.to_path_buf()].into(),
+            "a sandbox's own switch equal to the switch for all is kept"
         );
         let mut own = Own::default();
         own.set(docs, false, true);
@@ -1152,6 +1156,45 @@ mod tests {
         assert!(config.mounted(&config.own("box")).is_empty());
         assert_eq!(config.mounted(&Own::default()).len(), 1);
         fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn saving_a_sandboxs_switches_keeps_one_the_switch_for_all_now_equals() {
+        let state = scratch("own-kept-on-save");
+        let path = config_path(&state);
+        let (kb, docs) = (Path::new("/srv/kb"), Path::new("/srv/docs"));
+        put(&state, entry(kb, Access::Read, "")).unwrap();
+        put(&state, entry(docs, Access::Read, "")).unwrap();
+        assert!(set_enabled(&state, kb, true).unwrap());
+        assert!(set_enabled(&state, docs, false).unwrap());
+        let mut own = Own::default();
+        own.set(kb, false, true);
+        set_own(&state, "box", own).unwrap();
+        assert!(set_enabled(&state, kb, false).unwrap());
+        let mut own = load(&path).unwrap().own("box");
+        own.set(docs, true, false);
+        set_own(&state, "box", own).unwrap();
+        assert!(set_enabled(&state, kb, true).unwrap());
+        let config = load(&path).unwrap();
+        assert_eq!(config.own("box").off, [kb.to_path_buf()].into());
+        let mounted: Vec<_> = (config.mounted(&config.own("box")).into_iter())
+            .map(|e| e.path)
+            .collect();
+        assert_eq!(mounted, [docs.to_path_buf()]);
+        fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn copy_from_gives_a_path_the_other_sandboxs_switch_or_none() {
+        let (kb, docs) = (Path::new("/srv/kb"), Path::new("/srv/docs"));
+        let mut was = Own::default();
+        was.off.insert(kb.to_path_buf());
+        let mut own = Own::default();
+        own.on.insert(kb.to_path_buf());
+        own.on.insert(docs.to_path_buf());
+        own.copy_from(&was, kb);
+        own.copy_from(&was, docs);
+        assert_eq!(own, was);
     }
 
     #[test]

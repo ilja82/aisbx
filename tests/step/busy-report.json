@@ -5,6 +5,7 @@
   "error_kind": "concurrency",
   "exit": 5,
   "finished_at": "2026-11-30T11:02:22.654Z",
+  "host_run_files": null,
   "image": "",
   "ms": {
     "after": 0,

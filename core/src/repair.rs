@@ -78,7 +78,7 @@ pub fn next_area(area: Area) -> Option<Area> {
         .copied()
 }
 pub fn detected(reg: &Registry) -> Option<Area> {
-    reg.is_unreadable().then_some(Area::Preferences)
+    reg.is_unreadable().then_some(Area::SandboxRecords)
 }
 pub fn registry_notice(reg: &Registry) -> Option<String> {
     reg.read_problem().map(|problem| {
@@ -605,7 +605,7 @@ mod tests {
         let backup = run_step(&dir, Area::Preferences, 2).unwrap();
         assert_eq!(fs::read(backup.join("registry.json")).unwrap(), b"{ broken");
         assert_eq!(fs::read(dir.join("registry.json")).unwrap(), b"{ broken");
-        assert_eq!(detected(&Registry::at(&dir)), Some(Area::Preferences));
+        assert_eq!(detected(&Registry::at(&dir)), Some(Area::SandboxRecords));
         run_step(&dir, Area::SandboxRecords, 3).unwrap();
         assert!(!Registry::at(&dir).is_unreadable());
     }
@@ -725,7 +725,9 @@ mod tests {
                 && notice.contains("Settings (T)")
                 && notice.contains("Repair")
         );
-        assert_eq!(Flow::pick(&reg).focus, 0);
+        let records = ORDER.iter().position(|a| *a == Area::SandboxRecords);
+        assert_eq!(Some(Flow::pick(&reg).focus), records);
+        assert_eq!(Flow::pick(&reg).area, Area::SandboxRecords);
         assert!(Flow::pick(&reg).broken);
     }
 
@@ -735,7 +737,12 @@ mod tests {
         fs::write(dir.join("registry.json"), "{ broken").unwrap();
         let mut registry = Registry::at(&dir);
         registry.set_display_name("one", Some("One".into()));
-        registry.save().unwrap();
+        let refused = format!("{:#}", registry.save().unwrap_err());
+        assert!(
+            refused.contains("registry.json") && refused.contains("Settings (T) → Repair"),
+            "{refused}"
+        );
+        assert!(Registry::at(&dir).save().is_ok(), "nothing changed");
         assert_eq!(
             fs::read_to_string(dir.join("registry.json")).unwrap(),
             "{ broken"

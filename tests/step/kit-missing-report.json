@@ -5,6 +5,7 @@
   "error_kind": "kit_image",
   "exit": 125,
   "finished_at": "2026-11-30T11:07:51.683Z",
+  "host_run_files": null,
   "image": "",
   "kit_key": "269982e30642b18f",
   "ms": {

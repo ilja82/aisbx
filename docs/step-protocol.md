@@ -79,7 +79,8 @@ to the sandbox, active, and cover all four methods on the path `/**` of the host
 4). `policy.json` lists the result as `read_only`, one `{"host", "methods", "ok"}` per host, and the hosts are part
 of the proof key.
 
-`GET`, `HEAD` and `OPTIONS` still pass to a read-only host, and a request can carry data out in its path and query.
+Every method but those four still passes to a read-only host, such as `GET`, `HEAD`, `OPTIONS` or `TRACE`, and a
+request can carry data out in its path, its query and its body.
 A read-only host stops uploads, not leaks: leave a host the step does not need out of every list, so it stays
 closed, instead of making it read-only.
 

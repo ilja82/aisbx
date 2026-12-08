@@ -223,8 +223,10 @@ follow the steps in order:
 | Full reset | The whole aisbx state folder | All saved choices, connections, source kits and rebuild facts |
 
 An unreadable `registry.json` produces one startup message naming the file and problem. Repair marks Preferences
-and Sandbox records as broken and starts on Preferences. Preferences backs up an unreadable registry without
-rewriting it; Sandbox records later replaces it with fresh defaults. Only the registry is checked at startup.
+and Sandbox records as broken and starts on Sandbox records, which backs it up and replaces it with fresh defaults.
+Preferences only backs up an unreadable registry, without rewriting it. Until the repair, aisbx saves no change to
+the registry: labels, start folders and rebuild facts are lost, and a headless command such as `aisbx up` says so on
+stderr. Only the registry is checked at startup.
 
 Every step asks first. Its red confirmation names the area, source path, backup path and what existing sandboxes
 lose. Cancelling changes nothing. After the step, **Does it work now?** shows the backup path: **Yes** finishes,

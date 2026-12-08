@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, UtcOffset};
 
@@ -559,10 +559,18 @@ impl Registry {
     }
 
     /// Write only when something actually changed; write-then-rename so a crash mid-write
-    /// cannot truncate the existing file.
+    /// cannot truncate the existing file. A change to an unreadable registry is an error: the
+    /// file stays as it is until the dashboard's repair replaces it.
     pub fn save(&mut self) -> Result<()> {
-        if !self.dirty || self.unreadable {
+        if !self.dirty {
             return Ok(());
+        }
+        if self.unreadable {
+            bail!(
+                "{} cannot be read, so aisbx keeps it as it is and saves no change to it; \
+                 repair it in the dashboard: Settings (T) → Repair…",
+                self.path.display()
+            );
         }
         // Under test, only a scratch registry writes; the real one is the user's.
         if cfg!(any(test, feature = "test-support")) && !self.scratch {

@@ -2523,8 +2523,8 @@ pub fn missing_backend_denies(backend: &str, rules: &[PolicyRule], sandbox: &str
     missing
 }
 
-/// The methods a read-only host refuses: every method that sends a body. GET, HEAD and OPTIONS
-/// still pass (docs/network.md, *Rules for part of an API*).
+/// The methods a read-only host refuses: the ones an upload such as `npm publish` uses. Every
+/// other method still passes, with its body (docs/network.md, *Read-only hosts*).
 pub const WRITE_METHODS: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
 
 /// The sandbox-scoped HTTP deny of a read-only host: [`WRITE_METHODS`] on every path of `host`.
