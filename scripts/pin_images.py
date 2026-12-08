@@ -9,6 +9,7 @@ core/src/model_fetch.rs (`<image>:<tag>@sha256:<index digest>`), the npm version
 """
 
 import argparse
+import http.client
 import json
 import re
 import sys
@@ -58,7 +59,7 @@ def fetch(url, headers=None, method="GET"):
             return response.headers, response.read()
     except urllib.error.HTTPError as e:
         raise Unresolved(f"HTTP {e.code} from {url}") from None
-    except (urllib.error.URLError, OSError) as e:
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
         raise Unresolved(f"{url}: {getattr(e, 'reason', e)}") from None
 
 

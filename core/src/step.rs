@@ -545,16 +545,18 @@ impl Spec {
             network => probes(&self.allow_hosts, &self.probe_hosts, network.reaches()),
         };
         for host in self.read_only() {
-            let target = format!("{host}:443");
-            if !out
-                .iter()
-                .any(|p| p.protocol == "tcp" && p.target == target)
-            {
-                out.push(Probe {
-                    protocol: "tcp",
-                    target,
-                    must_allow: true,
-                });
+            for (port, must_allow) in [(443, true), (80, false)] {
+                let target = format!("{host}:{port}");
+                if !out
+                    .iter()
+                    .any(|p| p.protocol == "tcp" && p.target == target)
+                {
+                    out.push(Probe {
+                        protocol: "tcp",
+                        target,
+                        must_allow,
+                    });
+                }
             }
         }
         out
@@ -625,8 +627,9 @@ pub fn denies(
     denies_keeping(kit_allows, allow_hosts, &[], network)
 }
 
-/// [`denies`] that also keeps the read-only hosts open: no deny names one, not even on port 80
-/// (`up --read-only-host` opens only 443), and a kit wildcard that covers one is an error.
+/// [`denies`] that also keeps the read-only hosts open on 443: no deny names one but its port 80
+/// when a kit opens that host (`up --read-only-host` opens only 443, the kit's allow also 80),
+/// and a kit wildcard that covers one is an error.
 pub fn denies_keeping(
     kit_allows: &[String],
     allow_hosts: &[String],
@@ -656,7 +659,11 @@ pub fn denies_keeping(
         }
         out.push(resource.clone());
     }
-    for host in &allowed {
+    let read_only_in_kits = read_only
+        .iter()
+        .map(|r| host_of(r))
+        .filter(|r| kit_allows.iter().any(|k| host_of(k) == *r));
+    for host in allowed.iter().cloned().chain(read_only_in_kits) {
         let deny = format!("{host}:80");
         if !out.contains(&deny) {
             out.push(deny);
@@ -4079,14 +4086,22 @@ mod tests {
         let spec = Spec::parse(&SPEC.replacen("\"work\"", READ_ONLY, 1)).unwrap();
         let kit = strings(&["api.anthropic.com", "registry.npmjs.org", "claude.ai"]);
         let deny = denies_keeping(&kit, &spec.allow_hosts, &spec.read_only(), true).unwrap();
-        assert_eq!(deny, strings(&["claude.ai", "api.anthropic.com:80"]));
+        assert_eq!(
+            deny,
+            strings(&["claude.ai", "api.anthropic.com:80", "registry.npmjs.org:80"])
+        );
+        let not_in_kit = strings(&["api.anthropic.com", "claude.ai"]);
+        assert_eq!(
+            denies_keeping(&not_in_kit, &spec.allow_hosts, &spec.read_only(), true).unwrap(),
+            strings(&["claude.ai", "api.anthropic.com:80"])
+        );
         let argv = up_args(&spec, &[], &deny, Path::new("/w"));
         let at = argv.iter().position(|a| a == "--read-only-host").unwrap();
         assert_eq!(argv[at + 1], "registry.npmjs.org");
         assert_eq!(argv.iter().filter(|a| *a == "--read-only-host").count(), 1);
         for (i, a) in argv.iter().enumerate() {
-            if a == "--deny-network" {
-                assert!(!argv[i + 1].contains("registry.npmjs.org"), "{argv:?}");
+            if a == "--deny-network" && argv[i + 1].contains("registry.npmjs.org") {
+                assert_eq!(argv[i + 1], "registry.npmjs.org:80", "{argv:?}");
             }
         }
         let wild = strings(&["*.npmjs.org"]);
@@ -4130,18 +4145,25 @@ mod tests {
     }
 
     #[test]
-    fn read_only_hosts_are_probed_reachable_on_443() {
+    fn read_only_hosts_are_probed_reachable_on_443_and_closed_on_80() {
         let spec = Spec::parse(&SPEC.replacen("\"work\"", READ_ONLY, 1)).unwrap();
         let plain = Spec::parse(SPEC).unwrap().probes();
         let probes = spec.probes();
         assert_eq!(probes[..plain.len()], plain[..]);
         assert_eq!(
             probes[plain.len()..],
-            [Probe {
-                protocol: "tcp",
-                target: "registry.npmjs.org:443".into(),
-                must_allow: true,
-            }]
+            [
+                Probe {
+                    protocol: "tcp",
+                    target: "registry.npmjs.org:443".into(),
+                    must_allow: true,
+                },
+                Probe {
+                    protocol: "tcp",
+                    target: "registry.npmjs.org:80".into(),
+                    must_allow: false,
+                }
+            ]
         );
         let open = Spec::parse(&OPEN.replacen("\"work\"", READ_ONLY, 1)).unwrap();
         assert!(open.probes().contains(&Probe {

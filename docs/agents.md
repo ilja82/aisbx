@@ -102,6 +102,8 @@ conversations, files and memories are on the same host. So aisbx closes these ro
 - They are deny rules for this sandbox only, shown on the Network tab, and a rebuild adds them again. sbx matches the
   paths without case ([Rules for part of an API](network.md#rules-for-part-of-an-api)).
 - `aisbx step` reads the sandbox's rules back before the agent starts and stops when one is missing.
+- `aisbx up` on an existing `codex-openai` sandbox adds the rules it lacks, and exits 125 when it cannot read or add
+  them.
 - A `codex-openai` sandbox made by an older aisbx, or with plain `sbx run --kit`, has none of them. Add them:
 
   ```console

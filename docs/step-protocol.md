@@ -71,10 +71,10 @@ it is: aisbx does not rewrite paths in it.
 Each entry of `read_only_hosts` is a plain host name (no wildcard, scheme, path, port or whitespace; anything else
 is exit 2). The step passes each to its `aisbx up` as `--read-only-host`, which adds, for this sandbox only, an
 allow of the host on 443 and a deny of `POST`, `PUT`, `PATCH` and `DELETE` on every path of it. No `--deny-network`
-names a read-only host, and a kit wildcard that covers one is a spec error, as for `allow_hosts`. A rule sbx refuses
-ends the step in phase `create` (exit 125).
+names a read-only host, except its port 80 when a kit also opens the host, and a kit wildcard that covers one is a
+spec error, as for `allow_hosts`. A rule sbx refuses ends the step in phase `create` (exit 125).
 
-The proof checks each read-only host reachable on 443 and reads the deny back from `sbx policy ls`: it must be scoped
+The proof checks each read-only host reachable on 443 and unreachable on 80, and reads the deny back from `sbx policy ls`: it must be scoped
 to the sandbox, active, and cover all four methods on the path `/**` of the host. Without it the proof fails (exit
 4). `policy.json` lists the result as `read_only`, one `{"host", "methods", "ok"}` per host, and the hosts are part
 of the proof key.
@@ -508,7 +508,7 @@ permission mode, and its own review or reset of the workspace between steps.
    (`sbx policy check network`), in parallel, and the proof is written (to a temporary file, then renamed). The
    probes: every allowed host on its port (443 unless the entry names one) reachable (unreachable without
    `network`), its port 80 and UDP unreachable, every probe host unreachable, every read-only host reachable on
-   443; an open step has [its own](#open-network), plus the read-only hosts. A read-only host without its write
+   443 and unreachable on 80; an open step has [its own](#open-network), plus the read-only hosts. A read-only host without its write
    deny fails the proof as a probe does. A probe with the wrong answer ends the step (phase `prove`, exit 4), and the sandbox is
    removed.
 4. **Log before.** `sbx policy log --json` is saved as `network-before.json`.

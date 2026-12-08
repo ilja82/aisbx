@@ -139,8 +139,9 @@ import it again.
 
 - **Pause** (Space or `p`; the row's switch in `aisbx-ui`): every update skips the repository, the daily one,
   *Update now* and `aisbx skills update`. Its skills stay in the store as they are, with their switches; the report
-  says `owner/repo: paused, not updated`. *Update now* then passes `sbx skills update` the other skills by name, so
-  it does not refresh the paused ones either. Once every repository is paused, the daily update does not run.
+  says `owner/repo: paused, not updated`. *Update now* then passes `sbx skills update` the skills of the other
+  repositories by name, so it does not refresh the paused ones either. Skills under *Other skills* wait until no
+  repository is paused: sbx refuses the whole update when one named skill was not added from Git. Once every repository is paused, the daily update does not run.
   *Update daily* stays the switch for all of them.
 - **Resume** (the same key): the next update takes the repository in again and brings its new, changed and deleted
   skills, as before the pause.

@@ -101,7 +101,7 @@ Give the workspace folder as the last argument: `aisbx up --backend <kit> [optio
 | `--skill-on SKILL`, `--skill-off SKILL` | the sandbox's own switch for a skill of the [skills store](skills.md#switches) (repeatable; see below) |
 | `--skill REPO[#SKILL]` | **deprecated**, use `--skill-on`: skills from a cached skill repo (repeatable; [Skills from skill repos](skills.md#skills-from-skill-repos-aisbx-skill), [Deprecations](deprecations.md#skill-repos)) |
 | `--deny-network HOST` | keeps the sandbox off a host (repeatable; a deny beats every allow) |
-| `--deny-set NAME` | denies every host of a named set at creation (repeatable): `accounts` (on by default) or `github` ([Deny sets](network.md#deny-sets)). A set that would deny a host the backend needs exits 2 and names the set, the host and the backend; an unknown name exits 2 and lists the sets. On an existing sandbox it warns on stderr and changes nothing |
+| `--deny-set NAME` | denies every host of a named set at creation (repeatable): `accounts` (on by default) or `github` ([Deny sets](network.md#deny-sets)). A set that would deny a host the backend needs exits 2 and names the set, the host and the backend; an unknown name exits 2 and lists the sets. On an existing sandbox it warns on stderr and changes nothing, also for an unknown name |
 | `--no-deny-set NAME` | leaves out a set that is on by default: `--no-deny-set accounts` keeps `/login`, the claude.ai connectors and Claude in Chrome reachable, as before ([`accounts-default`](deprecations.md#accounts-default)) |
 | `--read-only-host HOST` | allows a plain host name on 443 for this sandbox and denies `POST`, `PUT`, `PATCH` and `DELETE` on every path of it (repeatable). Every other method, such as `GET`, `HEAD` or `OPTIONS`, still passes and can carry data in path, query and body: deny a host the sandbox does not need instead ([Read-only hosts](network.md#read-only-hosts)). A wildcard, port, path or scheme exits 2; a rule sbx refuses exits 125 naming the host. On an existing sandbox it adds only the rules it lacks |
 | `--mount DIR[:ro]` | adds a host folder as an extra workspace (repeatable; see below) |
@@ -172,9 +172,9 @@ When the sandbox exists, `up` compares the `--kit` addons with the kits `sbx ins
   [on](sandboxes.md#switching-host-folders-on-and-off) for the sandbox: its own choice, else the switch for all
   sandboxes.
 - `--folder-on DIR` mounts a folder of the list into the new sandbox, also when it is off for all sandboxes.
-  `--folder-off DIR` leaves one out. `up` keeps these choices, so a dashboard rebuild mounts the same folders. A folder
-  that is not in the list, the same folder in both flags, or either flag with `--no-host-folders` exits 2 before
-  anything is created. On an existing sandbox both flags warn on stderr and change nothing.
+  `--folder-off DIR` leaves one out. `up` keeps these choices, also one equal to the switch for all sandboxes, so a
+  dashboard rebuild mounts the same folders after `aisbx folders on` or `off`. A folder that is not in the list, the
+  same folder in both flags, or either flag with `--no-host-folders` exits 2 before anything is created. On an existing sandbox both flags warn on stderr and change nothing.
 - `--mount` adds any folder to one sandbox, without the list.
 - `aisbx folders add DIR` adds a folder **off**: `aisbx folders on DIR` switches it on for all sandboxes, `aisbx
   folders off DIR` off again. Changing a listed folder with `add` keeps its switch. `on` and `off` exit 1 for a folder

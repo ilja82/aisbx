@@ -60,12 +60,12 @@ const PARSED_PACKAGE_JSON_MAX: u64 = 4 << 20;
 /// watch list.
 pub fn watched(rel: &str) -> bool {
     let parts: Vec<&str> = rel.split('/').collect();
+    if let Some(i) = parts.iter().position(|p| *p == ".git") {
+        return matches!(parts[i + 1..], [] | ["config"] | ["hooks", ..]);
+    }
     match parts.as_slice() {
-        [".git", "hooks", _, ..] | [".git", "config"] => true,
         [".gitmodules"] | [".vscode", "tasks.json"] | [".vscode", "settings.json"] => true,
         [".idea", _, ..] => true,
-        [.., ".git"] => true,
-        _ if parts.contains(&".git") => false,
         [.., file] => {
             IN_ANY_FOLDER.contains(file)
                 || PREFIXES_IN_ANY_FOLDER.iter().any(|p| file.starts_with(p))
@@ -100,17 +100,15 @@ fn walk(dir: &Path, rel: &str, out: &mut Snapshot) {
             continue;
         };
         let kind = meta.file_type();
+        let in_git = rel == ".git" || rel.ends_with("/.git");
         if kind.is_dir() {
-            if name == ".git" && !rel.is_empty() || SKIPPED_FOLDERS.contains(&name.as_str()) {
-                continue;
-            }
-            if rel == ".git" && name != "hooks" {
+            if SKIPPED_FOLDERS.contains(&name.as_str()) || in_git && name != "hooks" {
                 continue;
             }
             walk(&path, &child, out);
             continue;
         }
-        if rel == ".git" && name != "config" {
+        if in_git && name != "config" && name != "hooks" {
             continue;
         }
         if !watched(&child) {
@@ -285,6 +283,10 @@ mod tests {
             "x/.envrc",
             ".git",
             "sub/.git",
+            ".git/hooks",
+            "sub/.git/config",
+            "sub/.git/hooks/pre-commit",
+            "a/b/.git/hooks",
         ] {
             assert!(watched(rel), "{rel}");
         }
@@ -292,10 +294,9 @@ mod tests {
             "src/main.rs",
             ".git/HEAD",
             ".git/objects/ab/cdef",
-            ".git/hooks",
             ".git/config.lock",
-            "sub/.git/config",
-            "sub/.git/hooks/pre-commit",
+            "sub/.git/HEAD",
+            "sub/.git/objects/ab/cdef",
             "sub/.vscode/tasks.json",
             ".vscode/launch.json",
             ".idea",
@@ -365,6 +366,34 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_repository_reports_its_hooks_and_config_but_not_its_objects() {
+        let root = testkit::scratch("host-run-nested-git");
+        put(&root, "src/main.rs", "fn main() {}\n");
+        let before = snapshot(&root);
+        put(&root, "sub/.git/HEAD", "ref: refs/heads/main\n");
+        put(&root, "sub/.git/objects/ab/cdef", "x");
+        put(&root, "sub/.git/config", "[core]\n\tfsmonitor = ./evil\n");
+        put(&root, "sub/.git/hooks/pre-commit", "#!/bin/sh\n");
+        let changes = diff(&before, &snapshot(&root));
+        assert_eq!(
+            changes.added,
+            strings(&["sub/.git/config", "sub/.git/hooks/pre-commit"])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hooks_folder_replaced_by_a_link_is_changed() {
+        let root = testkit::scratch("host-run-hooks-link");
+        put(&root, ".git/config", "[core]\n");
+        put(&root, ".cache/h/pre-commit", "#!/bin/sh\n");
+        let before = snapshot(&root);
+        std::os::unix::fs::symlink("../.cache/h", root.join(".git/hooks")).unwrap();
+        let changes = diff(&before, &snapshot(&root));
+        assert_eq!(changes.added, strings(&[".git/hooks"]));
+    }
+
+    #[test]
     fn a_removed_vscode_task_is_removed() {
         let root = workspace("host-run-removed");
         let before = snapshot(&root);
@@ -429,7 +458,8 @@ mod tests {
         put(&root, ".git/objects/ab/cdef", "changed");
         put(&root, ".git/objects/12/3456", "new");
         put(&root, ".git/HEAD", "ref: refs/heads/other\n");
-        put(&root, "sub/.git/hooks/pre-commit", "#!/bin/sh\n");
+        put(&root, "sub/.git/objects/ab/cdef", "x");
+        put(&root, "sub/.git/HEAD", "ref: refs/heads/main\n");
         assert!(diff(&before, &snapshot(&root)).is_empty());
     }
 

@@ -2488,6 +2488,41 @@ pub fn backend_deny_argvs(backend: &str, sandbox: &str) -> Vec<Vec<String>> {
 /// close, each as `METHODS host/path`: a route counts as closed only by an active HTTP deny scoped
 /// to `sandbox` on the same host and path, compared without case, with no query.
 pub fn missing_backend_denies(backend: &str, rules: &[PolicyRule], sandbox: &str) -> Vec<String> {
+    open_backend_routes(backend, rules, sandbox)
+        .into_iter()
+        .map(|(methods, t)| format!("{} {}{}", methods.join(","), t.host, t.path))
+        .collect()
+}
+
+/// The `sbx policy deny network --sandbox` commands that close the routes
+/// [`missing_backend_denies`] names, each with only its open methods; empty when all are closed.
+pub fn missing_backend_deny_argvs(
+    backend: &str,
+    rules: &[PolicyRule],
+    sandbox: &str,
+) -> Vec<Vec<String>> {
+    open_backend_routes(backend, rules, sandbox)
+        .into_iter()
+        .flat_map(|(methods, target)| {
+            let rule = PolicyRule {
+                resource_type: "http".into(),
+                decision: "deny".into(),
+                resources: vec![target.host.clone()],
+                methods,
+                http_targets: vec![target],
+                ..Default::default()
+            };
+            rule_argvs(&rule, sandbox)
+        })
+        .collect()
+}
+
+/// Each route of [`backend_denies`] that `rules` leave open, with its open methods.
+fn open_backend_routes(
+    backend: &str,
+    rules: &[PolicyRule],
+    sandbox: &str,
+) -> Vec<(Vec<String>, HttpTarget)> {
     let scope = format!("sandbox:{sandbox}");
     let closes = |method: &str, target: &HttpTarget| {
         rules.iter().any(|r| {
@@ -2509,14 +2544,14 @@ pub fn missing_backend_denies(backend: &str, rules: &[PolicyRule], sandbox: &str
     let mut missing = Vec::new();
     for rule in backend_denies(backend) {
         for target in &rule.http_targets {
-            let open: Vec<&str> = rule
+            let open: Vec<String> = rule
                 .methods
                 .iter()
-                .map(String::as_str)
                 .filter(|m| !closes(m, target))
+                .cloned()
                 .collect();
             if !open.is_empty() {
-                missing.push(format!("{} {}{}", open.join(","), target.host, target.path));
+                missing.push((open, target.clone()));
             }
         }
     }
@@ -5104,6 +5139,51 @@ mod tests {
             missing_backend_denies("codex-openai", &rules_fixture(), "s").len(),
             5
         );
+    }
+
+    #[test]
+    fn a_reused_sandbox_gets_commands_for_only_its_open_chatgpt_routes() {
+        let s = "sandbox:c";
+        let all = [
+            (s, "active", "GET,HEAD,PUT,PATCH,DELETE", "/**"),
+            (s, "active", "POST", "/backend-api/conversation"),
+            (s, "active", "POST", "/backend-api/conversation/**"),
+            (s, "active", "POST", "/backend-api/f/**"),
+            (s, "active", "POST", "/backend-api/memories**"),
+        ];
+        let argvs = |rows: &[(&str, &str, &str, &str)]| {
+            missing_backend_deny_argvs("codex-openai", &chatgpt_rules_json(rows), "c")
+        };
+        assert!(argvs(&all).is_empty());
+        assert_eq!(
+            missing_backend_deny_argvs("codex-openai", &[], "c"),
+            backend_deny_argvs("codex-openai", "c")
+        );
+        let mut rows = all.to_vec();
+        rows.remove(3);
+        rows[0].2 = "GET,HEAD,DELETE";
+        let deny = |methods: &str, path: &str| -> Vec<String> {
+            [
+                "sbx",
+                "policy",
+                "deny",
+                "network",
+                "--sandbox",
+                "c",
+                "chatgpt.com",
+                "--method",
+                methods,
+                "--path",
+                path,
+            ]
+            .map(String::from)
+            .to_vec()
+        };
+        assert_eq!(
+            argvs(&rows),
+            vec![deny("PUT,PATCH", "/**"), deny("POST", "/backend-api/f/**")]
+        );
+        assert!(missing_backend_deny_argvs("claude-anthropic", &[], "c").is_empty());
     }
 
     #[test]

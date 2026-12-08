@@ -371,8 +371,9 @@ mounted as before.
 - On the `f` screen of an existing sandbox, the host's folders are listed under *Host folders (F)* with this sandbox's
   state. `Space` switches one for this sandbox. *Apply* saves it and asks to rebuild, as for its own folders.
 - A sandbox keeps its own choices in the host's list file (`mounts.json` in the aisbx state folder), by sandbox name.
-  A rebuild mounts the same folders. A choice equal to the switch for all sandboxes is not kept, and changing the
-  switch for all sandboxes keeps the choices of each sandbox. Deleting the sandbox in aisbx drops its choices.
+  A rebuild mounts the same folders. A choice in the dashboard equal to the switch for all sandboxes is not kept;
+  one from `aisbx up --folder-on` or `--folder-off` is. Changing the switch for all sandboxes keeps the choices of
+  each sandbox, and so does a new path for a folder on the `F` screen. Deleting the sandbox in aisbx drops its choices.
 - A folder that is switched off for a sandbox can still be added to that sandbox with *Mount a folder…* or `f`.
 - Headless, `aisbx folders on DIR` and `aisbx folders off DIR` switch a folder for all sandboxes, and
   `aisbx up --folder-on DIR` or `--folder-off DIR` for the new sandbox alone ([Extra folders](headless.md#extra-folders)).
@@ -445,8 +446,9 @@ An agent in the sandbox can write all of them.
 After [`aisbx step`](step-protocol.md#files-in-the-run-directory) and headless
 [`aisbx run`](headless.md#aisbx-run), aisbx lists which of these files the work added, changed or removed:
 
-- `.git/hooks/**`, `.git/config`, `.gitmodules`, `.vscode/tasks.json`, `.vscode/settings.json` and `.idea/**`, at the
-  workspace root;
+- `.gitmodules`, `.vscode/tasks.json`, `.vscode/settings.json` and `.idea/**`, at the workspace root;
+- `.git/hooks/**` and `.git/config` of every repository in the workspace, also a nested one such as
+  `sub/.git/config`;
 - `.gitattributes`, `Makefile`, `build.gradle*`, `settings.gradle*`, `pom.xml`, `pyproject.toml`, `setup.py`,
   `Cargo.toml`, `build.rs` and `.envrc`, in any folder;
 - a `.git` that is a file or a symlink, in any folder: it tells git where the repository is, so a changed `.git`
