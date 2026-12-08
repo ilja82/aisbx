@@ -449,6 +449,8 @@ After [`aisbx step`](step-protocol.md#files-in-the-run-directory) and headless
   workspace root;
 - `.gitattributes`, `Makefile`, `build.gradle*`, `settings.gradle*`, `pom.xml`, `pyproject.toml`, `setup.py`,
   `Cargo.toml`, `build.rs` and `.envrc`, in any folder;
+- a `.git` that is a file or a symlink, in any folder: it tells git where the repository is, so a changed `.git`
+  can point git at another config with its own hooks and `core.fsmonitor`;
 - `package.json` in any folder, when its `scripts` changed (a file that is no valid JSON or larger than 4 MiB
   counts on any change).
 

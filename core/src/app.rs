@@ -1821,7 +1821,10 @@ impl SandboxFoldersForm {
             return;
         };
         let on = !self.own.mounts(entry);
-        self.own.set(&entry.path, on, entry.enabled);
+        match self.own_original.mounts(entry) == on {
+            true => self.own.copy_from(&self.own_original, &entry.path),
+            false => self.own.set(&entry.path, on, entry.enabled),
+        }
     }
 
     /// The host path of folder `i` with `~` for home, and its access.
@@ -18172,6 +18175,49 @@ mod tests {
             .unwrap()
             .own(&name);
         assert_eq!(own.off, [more.clone()].into());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn f_keeps_a_switch_the_switch_for_all_now_equals_through_toggles_and_apply() {
+        let (mut app, root, name) =
+            on_sandbox_folders("aisbx-tests-sbx-folders-kept", &["ROOT/data:ro"]);
+        let (kb, more) = (root.join("kb"), root.join("more"));
+        for path in [&kb, &more] {
+            let entry = folders::Entry {
+                path: path.clone(),
+                access: folders::Access::Read,
+                purpose: String::new(),
+                enabled: true,
+            };
+            folders::put(&app.mounts_state, entry).unwrap();
+        }
+        let mut own = folders::Own::default();
+        own.set(&kb, false, true);
+        folders::set_own(&app.mounts_state, &name, own).unwrap();
+        assert!(folders::set_enabled(&app.mounts_state, &kb, false).unwrap());
+        app.screen = Screen::List;
+        app.perform(Action::SandboxFolders);
+        let form = sandbox_folders(&app);
+        let at = |path: &Path| form.host.iter().position(|e| e.path == path).unwrap();
+        let (kb_at, more_at) = (at(&kb), at(&more));
+        assert!(form.host_own(kb_at));
+        if let Screen::SandboxFolders(form) = &mut app.screen {
+            form.toggle_host(kb_at);
+            form.toggle_host(kb_at);
+            assert!(form.host_own(kb_at), "switching back keeps the own switch");
+            form.toggle_host(more_at);
+        }
+        app.apply_sandbox_folders();
+        assert!(
+            matches!(app.modal, Some(Modal::Confirm(_))),
+            "{:?}",
+            app.status
+        );
+        assert!(folders::set_enabled(&app.mounts_state, &kb, true).unwrap());
+        let config = folders::load(&folders::config_path(&app.mounts_state)).unwrap();
+        assert_eq!(config.own(&name).off, [kb.clone(), more.clone()].into());
+        assert!(config.mounted(&config.own(&name)).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -4820,8 +4820,18 @@ mod tests {
                 "sbx_version",
                 "aisbx_version",
                 "sandbox_paths",
+                "host_run_files",
             ] {
                 assert!(d.get(key).is_some(), "{name} lacks {key}");
+            }
+            let host = &d["host_run_files"];
+            match d["work"]["started"].as_bool() == Some(true) || d["phase"] == "work" {
+                true => {
+                    for key in ["added", "changed", "removed"] {
+                        assert!(host[key].is_array(), "{name}: host_run_files lacks {key}");
+                    }
+                }
+                false => assert!(host.is_null(), "{name}: no work ran"),
             }
             for key in [
                 "create", "prove", "before", "work", "after", "remove", "total",

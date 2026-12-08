@@ -59,7 +59,9 @@ $ sbx policy deny network --sandbox <name> <host> --method POST,PUT,PATCH,DELETE
 ```
 
 This stops an upload such as `npm publish` with a token the agent got from somewhere. It does not make the host
-safe for secrets: `GET`, `HEAD` and `OPTIONS` still pass, and a request can carry data out in its path and query.
+safe for secrets: every other method still passes, such as `GET`, `HEAD`, `OPTIONS`, `TRACE` or WebDAV's `MKCOL`,
+and a request can carry data out in its path, its query and its body (measured on sbx 0.55.0: a `GET` or `TRACE`
+with a body reached the host).
 Deny a host the sandbox does not need (`--deny-network`) instead of making it read-only.
 
 A deny beats the read-only allow. So `aisbx up` exits 2 before it creates anything when a read-only host is also

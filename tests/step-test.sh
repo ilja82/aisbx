@@ -117,8 +117,10 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 assert "protocol" not in d, "there are no protocol versions"
 for key in ("name", "phase", "ok", "exit", "created_at", "finished_at", "ms", "proof_cached", "work", "network", "image",
-            "sbx_version", "aisbx_version", "sandbox_paths"):
+            "sbx_version", "aisbx_version", "sandbox_paths", "host_run_files"):
     assert key in d, key
+h = d["host_run_files"]
+assert h is None or (set(h) == {"added", "changed", "removed"} and all(v == sorted(v) for v in h.values())), h
 for key in ("create", "prove", "before", "work", "after", "remove", "total"):
     assert isinstance(d["ms"][key], int), key
 w = d["work"]

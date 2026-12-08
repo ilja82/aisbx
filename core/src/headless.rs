@@ -969,8 +969,8 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
     }
     mounts.extend(extra_mounts);
     let (folder_plan, folder_own) = match args.has("no-host-folders") {
-        true => (folders::Plan::default(), None),
-        false => host_folders(&state::state_dir(), &workspace, &name, &folder_switches)?,
+        true => (folders::Plan::default(), folders::Own::default()),
+        false => host_folders(&state::state_dir(), &workspace, &folder_switches)?,
     };
     for note in &folder_plan.notes {
         eprintln!("aisbx: warning: {note}");
@@ -1089,7 +1089,10 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
         registry.set_last_litellm(&conn.name);
     }
     if let Err(e) = registry.save() {
-        eprintln!("aisbx: could not record the sandbox's label ({e:#}) — harmless");
+        eprintln!(
+            "aisbx: could not record the sandbox's label and rebuild facts ({e:#}); a dashboard \
+             rebuild cannot repeat --clone, --skills, --mcp or --page-size"
+        );
     }
     // A selection left under this name by an earlier sandbox is replaced, never inherited.
     let selected = !skill_picks.is_empty();
@@ -1108,13 +1111,11 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
             eprintln!("aisbx: warning: the skill switches of {name} were not recorded ({e:#})")
         }
     }
-    if let Some(own) = folder_own {
-        if let Err(e) = folders::set_own(&state::state_dir(), &name, own) {
-            eprintln!(
-                "aisbx: warning: the folder switches of {name} were not recorded ({e:#}); a \
-                 rebuild mounts the folders that are on for all sandboxes"
-            );
-        }
+    if let Err(e) = folders::set_own(&state::state_dir(), &name, folder_own) {
+        eprintln!(
+            "aisbx: warning: the folder switches of {name} were not recorded ({e:#}); a \
+             rebuild mounts the folders that are on for all sandboxes"
+        );
     }
     Ok(name)
 }
@@ -2686,21 +2687,18 @@ fn doctor(raw: &[String]) -> Outcome {
 
 /// `aisbx litellm ls | add | rm | fetch` — the LiteLLM connections ([`litellm`]). A key goes to sbx on
 /// stdin, never in argv or a file, and `connection.json` is written only once sbx stored it.
-/// The folders `up` mounts beside `workspace`: its companion.json's and those of the host's list
-/// that are on for `sandbox`. A list that does not load stops `up` (exit 2), as a refused
-/// `--mount` does.
-/// The host folders a new sandbox mounts: its own switches kept under its name, then those of
-/// `switches` (`--folder-on`, `--folder-off`), else the switch for all. With switches, also the own
-/// switches to record once the sandbox exists. A switched folder not in the list exits 2.
+/// The folders a new sandbox mounts beside `workspace`: its companion.json's, and those of the
+/// host's list that `switches` (`--folder-on`, `--folder-off`) or else the switch for all turn on;
+/// with the own switches to record once the sandbox exists. Switches an earlier sandbox of the
+/// same name left are not taken. A list that does not load, or a switched folder not in it, exits 2.
 fn host_folders(
     state: &Path,
     workspace: &Path,
-    sandbox: &str,
     switches: &[(PathBuf, bool)],
-) -> Result<(folders::Plan, Option<folders::Own>), Fail> {
+) -> Result<(folders::Plan, folders::Own), Fail> {
     let config =
         folders::load(&folders::config_path(state)).map_err(|e| Fail::usage(format!("{e:#}")))?;
-    let mut own = config.own(sandbox);
+    let mut own = folders::Own::default();
     for (path, on) in switches {
         let Some(entry) = config.folders.iter().find(|e| &e.path == path) else {
             return Err(Fail::usage(format!(
@@ -2716,7 +2714,7 @@ fn host_folders(
         &config.mounted(&own),
         model::home_dir().as_deref(),
     );
-    Ok((plan, (!switches.is_empty()).then_some(own)))
+    Ok((plan, own))
 }
 
 // --- folders ---------------------------------------------------------------------------------------
@@ -5039,10 +5037,9 @@ mod tests {
         }
         let real = |p: &PathBuf| std::fs::canonicalize(p).map(sbx::plain_path).unwrap();
         let switches = [(off.clone(), true), (on.clone(), false)];
-        let (plan, own) = host_folders(&state, Path::new(""), "box", &switches).unwrap();
+        let (plan, own) = host_folders(&state, Path::new(""), &switches).unwrap();
         let planned: Vec<PathBuf> = plan.folders.into_iter().map(|f| f.path).collect();
         assert_eq!(planned, [real(&off)]);
-        let own = own.expect("switches are recorded for the rebuild");
         assert_eq!(own.on, [off.clone()].into());
         assert_eq!(own.off, [on.clone()].into());
         let config = folders::load(&folders::config_path(&state)).unwrap();
@@ -5050,14 +5047,13 @@ mod tests {
             config.sandboxes.is_empty(),
             "nothing is written before the create"
         );
-        let (plan, _) = host_folders(&state, Path::new(""), "box", &[(on.clone(), true)]).unwrap();
+        let (plan, _) = host_folders(&state, Path::new(""), &[(on.clone(), true)]).unwrap();
         assert_eq!(
             plan.folders.len(),
             1,
             "a switch equal to the one for all changes nothing"
         );
-        let fail =
-            host_folders(&state, Path::new(""), "box", &[(state.join("none"), true)]).unwrap_err();
+        let fail = host_folders(&state, Path::new(""), &[(state.join("none"), true)]).unwrap_err();
         assert_eq!(fail.code, EXIT_USAGE);
         assert!(
             fail.message.contains("aisbx folders add"),
@@ -5372,7 +5368,7 @@ mod tests {
     }
 
     #[test]
-    fn up_mounts_the_host_folders_on_for_its_sandbox() {
+    fn up_mounts_the_folders_on_for_all_and_not_those_an_earlier_sandbox_kept() {
         let state = scratch_state("up-host-folders");
         let (on, off) = (state.join("on"), state.join("off"));
         for (dir, enabled) in [(&on, true), (&off, false)] {
@@ -5385,19 +5381,22 @@ mod tests {
             };
             folders::put(&state, entry).unwrap();
         }
-        let planned = |name: &str| -> Vec<PathBuf> {
-            let (plan, own) = host_folders(&state, Path::new(""), name, &[]).unwrap();
-            assert_eq!(own, None, "no flag records nothing");
+        let planned = || -> Vec<PathBuf> {
+            let (plan, own) = host_folders(&state, Path::new(""), &[]).unwrap();
+            assert!(own.is_empty(), "no flag records no own switch");
             plan.folders.into_iter().map(|f| f.path).collect()
         };
         let real = |p: &PathBuf| std::fs::canonicalize(p).map(sbx::plain_path).unwrap();
-        assert_eq!(planned("box"), [real(&on)]);
+        assert_eq!(planned(), [real(&on)]);
         let mut own = folders::Own::default();
         own.set(&on, false, true);
         own.set(&off, true, false);
         folders::set_own(&state, "box", own).unwrap();
-        assert_eq!(planned("box"), [real(&off)]);
-        assert_eq!(planned("other"), [real(&on)]);
+        assert_eq!(
+            planned(),
+            [real(&on)],
+            "a leftover of an earlier box is not taken"
+        );
         std::fs::remove_dir_all(&state).unwrap();
     }
 
