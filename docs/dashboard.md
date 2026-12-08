@@ -229,8 +229,9 @@ rewriting it; Sandbox records later replaces it with fresh defaults. Only the re
 Every step asks first. Its red confirmation names the area, source path, backup path and what existing sandboxes
 lose. Cancelling changes nothing. After the step, **Does it work now?** shows the backup path: **Yes** finishes,
 **No – try next step** asks before the next area, and **Stop** ends the flow. Full reset has no next step; restore
-a backup or report the problem if it does not help. A launch without a registry treats clipboard setup as a new install; a refresh may recreate the registry
-first.
+a backup or report the problem if it does not help. No step makes the next launch change the clipboard settings
+([The host clipboard](sandboxes.md#the-host-clipboard-t)): Preferences keeps which ones aisbx handled, and Full reset
+writes a new `registry.json` that keeps them.
 
 Repair refuses while a dashboard job or headless step runs. Wait for it to finish. Close other aisbx dashboards
 and avoid starting jobs in another process during repair. No repair step changes sandboxes, sbx settings, secrets,

@@ -62,6 +62,9 @@ This stops an upload such as `npm publish` with a token the agent got from somew
 safe for secrets: `GET`, `HEAD` and `OPTIONS` still pass, and a request can carry data out in its path and query.
 Deny a host the sandbox does not need (`--deny-network`) instead of making it read-only.
 
+A deny beats the read-only allow. So `aisbx up` exits 2 before it creates anything when a read-only host is also
+denied at creation, by `--deny-network` or a [deny set](#deny-sets), and a step does the same for `deny_hosts`.
+
 ## Egress
 
 A kit's allow-list can only open hosts, never close one. Under `deny-all`, these lists are all a sandbox can reach.

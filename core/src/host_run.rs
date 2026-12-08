@@ -6,9 +6,11 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, Read};
 use std::path::Path;
 
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 
 use crate::step::sha256_hex;
 
@@ -47,6 +49,12 @@ const IN_ANY_FOLDER: &[&str] = &[
 ];
 
 const PREFIXES_IN_ANY_FOLDER: &[&str] = &["build.gradle", "settings.gradle"];
+
+/// Folders the walk skips in any folder: what a package manager installs, not the project's own.
+const SKIPPED_FOLDERS: &[&str] = &["node_modules"];
+
+/// A `package.json` larger than this is compared byte for byte, without being parsed.
+const PARSED_PACKAGE_JSON_MAX: u64 = 4 << 20;
 
 /// Whether `rel`, a path relative to the workspace root with `/` between its parts, is on the
 /// watch list.
@@ -92,7 +100,7 @@ fn walk(dir: &Path, rel: &str, out: &mut Snapshot) {
         };
         let kind = meta.file_type();
         if kind.is_dir() {
-            if name == ".git" && !rel.is_empty() {
+            if name == ".git" && !rel.is_empty() || SKIPPED_FOLDERS.contains(&name.as_str()) {
                 continue;
             }
             if rel == ".git" && name != "hooks" {
@@ -112,11 +120,41 @@ fn walk(dir: &Path, rel: &str, out: &mut Snapshot) {
                 Digest::Link(target.to_string_lossy().into_owned())
             })
         } else if kind.is_file() {
-            fs::read(&path).map_or(Digest::Unreadable, |bytes| digest_of(&name, &bytes))
+            file_digest(&path, &name, meta.len())
         } else {
             Digest::Unreadable
         };
         out.insert(child, digest);
+    }
+}
+
+/// The digest of a regular file: a `package.json` up to [`PARSED_PACKAGE_JSON_MAX`] by its
+/// scripts, every other file by its bytes, read in pieces.
+fn file_digest(path: &Path, name: &str, len: u64) -> Digest {
+    if name == "package.json" && len <= PARSED_PACKAGE_JSON_MAX {
+        return fs::read(path).map_or(Digest::Unreadable, |bytes| digest_of(name, &bytes));
+    }
+    let mut hasher = Sha256::new();
+    let streamed = fs::File::open(path).and_then(|mut file| {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => return Ok(()),
+                Ok(n) => hasher.update(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    });
+    match streamed {
+        Ok(()) => Digest::Bytes(
+            hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        ),
+        Err(_) => Digest::Unreadable,
     }
 }
 
@@ -162,9 +200,28 @@ pub fn stderr_lines(name: &str, changes: &Changes) -> Vec<String> {
         ("changed", &changes.changed),
         ("removed", &changes.removed),
     ] {
-        lines.extend(paths.iter().map(|p| format!("aisbx: {name}:   {kind} {p}")));
+        lines.extend(
+            paths
+                .iter()
+                .map(|p| format!("aisbx: {name}:   {kind} {}", shown(p))),
+        );
     }
     lines
+}
+
+/// `path` for a terminal: each control or bidirectional formatting character escaped, so a file
+/// name cannot move the cursor, erase a line or reorder the text around it.
+fn shown(path: &str) -> String {
+    path.chars()
+        .map(|c| match c.is_control() || is_bidi_control(c) {
+            true => c.escape_unicode().to_string(),
+            false => c.to_string(),
+        })
+        .collect()
+}
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 #[cfg(test)]
@@ -408,6 +465,62 @@ mod tests {
                 "aisbx: box:   changed Makefile",
                 "aisbx: box:   removed .vscode/tasks.json",
             ])
+        );
+    }
+
+    #[test]
+    fn the_stderr_lines_escape_control_and_bidi_characters_in_a_path() {
+        let changes = Changes {
+            added: strings(&[
+                ".git/hooks/x\u{1b}[1A\u{1b}[2K\rpre-commit",
+                "a\u{202e}b/Makefile",
+            ]),
+            ..Changes::default()
+        };
+        let lines = stderr_lines("box", &changes);
+        assert_eq!(
+            lines[1..],
+            strings(&[
+                "aisbx: box:   added .git/hooks/x\\u{1b}[1A\\u{1b}[2K\\u{d}pre-commit",
+                "aisbx: box:   added a\\u{202e}b/Makefile",
+            ])
+        );
+        assert!(lines.iter().all(|l| !l.chars().any(char::is_control)));
+    }
+
+    #[test]
+    fn node_modules_is_skipped_in_any_folder() {
+        let root = workspace("host-run-node-modules");
+        let before = snapshot(&root);
+        put(
+            &root,
+            "node_modules/left-pad/package.json",
+            r#"{"scripts":{"x":"y"}}"#,
+        );
+        put(&root, "web/node_modules/a/Makefile", "all:\n");
+        put(&root, "web/package.json", r#"{"scripts":{"build":"tsc"}}"#);
+        let changes = diff(&before, &snapshot(&root));
+        assert_eq!(changes.added, strings(&["web/package.json"]));
+    }
+
+    #[test]
+    fn a_large_package_json_is_compared_by_its_bytes() {
+        let root = workspace("host-run-large-package-json");
+        let big = format!(
+            r#"{{"scripts":{{}},"pad":"{}"}}"#,
+            "x".repeat(PARSED_PACKAGE_JSON_MAX as usize)
+        );
+        put(&root, "package.json", &big);
+        let before = snapshot(&root);
+        put(&root, "package.json", &big.replace("\"pad\"", "\"paD\""));
+        let changes = diff(&before, &snapshot(&root));
+        assert_eq!(changes.changed, strings(&["package.json"]));
+        let small = workspace("host-run-small-file");
+        put(&small, "Makefile", "all:\n");
+        assert_eq!(
+            snapshot(&small)["Makefile"],
+            Digest::Bytes(sha256_hex(b"all:\n")),
+            "the streamed digest equals the digest of the bytes"
         );
     }
 

@@ -71,6 +71,9 @@ HEADLESS USE — the same kits and names as the dashboard, for scripts:
                                reads the history but cannot commit or change hooks
         --no-host-folders      mount neither the folders of `aisbx folders` nor those the
                                workspace's companion.json names (mounted by default)
+        --folder-on DIR        mount a folder of `aisbx folders` into this sandbox, also when
+                               it is off for all sandboxes; kept for its rebuilds (repeatable)
+        --folder-off DIR       leave a folder of `aisbx folders` out of this sandbox (repeatable)
         --no-mcp               no MCP servers and no tools to find the host's: the default at
                                creation; the flag only silences the note about it
         --mcp                  let the agent find and add the host's MCP servers; applied at
@@ -606,6 +609,8 @@ pub(crate) const UP_VALUES: &[&str] = &[
     "skill",
     "skill-on",
     "skill-off",
+    "folder-on",
+    "folder-off",
 ];
 
 /// The create-time denies of `up`: `--deny-network`, then the hosts of the deny sets
@@ -730,11 +735,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
         .iter()
         .map(|(c, _)| litellm::allow_entry(c))
         .collect();
-    let deny_network = up_denies(
-        &args,
-        &backend.kit.name,
-        &deny_sets::needed_hosts(backend, &extra),
-    )?;
+    let needed = deny_sets::needed_hosts(backend, &extra);
 
     let workspace = match args.positional.as_slice() {
         [] => {
@@ -765,6 +766,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
     };
     let ssh_agent = args.has("ssh-agent");
     let tmpfs_volumes = args.has("tmpfs-volumes");
+    let folder_switches = folder_switch_flags(&args, model::home_dir().as_deref())?;
 
     let list = sbx::list().map_err(|e| Fail::sandbox(format!("{e:#}")))?;
     let names: Vec<String> = list.iter().map(|e| e.name.clone()).collect();
@@ -850,7 +852,15 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
                 }
             }
         }
-        for flag in ["no-mcp", "mcp", "deny-set", "no-deny-set"] {
+        for flag in [
+            "no-mcp",
+            "mcp",
+            "deny-set",
+            "no-deny-set",
+            "mount",
+            "folder-on",
+            "folder-off",
+        ] {
             if args.has(flag) {
                 eprintln!(
                     "aisbx: warning: --{flag} only applies when a sandbox is created; it cannot \
@@ -889,6 +899,10 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
             sync_after_up(&name);
         }
         return Ok(name);
+    }
+    let deny_network = up_denies(&args, &backend.kit.name, &needed)?;
+    if let Some(refusal) = read_only_denied(&read_only, &deny_network) {
+        return Err(Fail::usage(refusal));
     }
     // Checked before anything is created; recorded once the sandbox exists.
     let (skill_picks, skill_notes) =
@@ -954,9 +968,9 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
         }
     }
     mounts.extend(extra_mounts);
-    let folder_plan = match args.has("no-host-folders") {
-        true => folders::Plan::default(),
-        false => host_folders(&state::state_dir(), &workspace, &name)?,
+    let (folder_plan, folder_own) = match args.has("no-host-folders") {
+        true => (folders::Plan::default(), None),
+        false => host_folders(&state::state_dir(), &workspace, &name, &folder_switches)?,
     };
     for note in &folder_plan.notes {
         eprintln!("aisbx: warning: {note}");
@@ -1094,7 +1108,58 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
             eprintln!("aisbx: warning: the skill switches of {name} were not recorded ({e:#})")
         }
     }
+    if let Some(own) = folder_own {
+        if let Err(e) = folders::set_own(&state::state_dir(), &name, own) {
+            eprintln!(
+                "aisbx: warning: the folder switches of {name} were not recorded ({e:#}); a \
+                 rebuild mounts the folders that are on for all sandboxes"
+            );
+        }
+    }
     Ok(name)
+}
+
+/// The first read-only host that a create-time deny of `deny_network` closes: `up` exits 2 for
+/// it, since the deny beats the allow and the host could never be reached.
+fn read_only_denied(read_only: &[String], deny_network: &[String]) -> Option<String> {
+    read_only.iter().find_map(|host| {
+        let pattern = deny_network
+            .iter()
+            .find(|p| crate::step::deny_pattern(p).is_ok_and(|d| d.matches(host, 443)))?;
+        Some(format!(
+            "--read-only-host {host}: the sandbox denies it ({pattern}, from --deny-network or a \
+             deny set), so it could never be reached; drop one of them"
+        ))
+    })
+}
+
+/// `--folder-on` and `--folder-off`: this sandbox's own switches for folders of `aisbx folders`,
+/// each path as typed and once. A path named by both, or either with `--no-host-folders`, exits 2.
+fn folder_switch_flags(args: &Args, home: Option<&Path>) -> Result<Vec<(PathBuf, bool)>, Fail> {
+    let mut out: Vec<(PathBuf, bool)> = Vec::new();
+    for (flag, on) in [("folder-on", true), ("folder-off", false)] {
+        for raw in args.all(flag) {
+            let path = folders::typed_path(&raw, home)
+                .map_err(|e| Fail::usage(format!("--{flag}: {e}")))?;
+            match out.iter().find(|(p, _)| p == &path) {
+                Some((_, was)) if *was != on => {
+                    return Err(Fail::usage(format!(
+                        "--folder-on and --folder-off both name {}",
+                        path.display()
+                    )))
+                }
+                Some(_) => {}
+                None => out.push((path, on)),
+            }
+        }
+    }
+    if !out.is_empty() && args.has("no-host-folders") {
+        return Err(Fail::usage(
+            "--folder-on and --folder-off switch folders of `aisbx folders`, which \
+             --no-host-folders leaves out",
+        ));
+    }
+    Ok(out)
 }
 
 /// Add a new sandbox's backend rules ([`sbx::backend_deny_argvs`]) one by one; the first that
@@ -1161,6 +1226,7 @@ pub(crate) fn add_read_only_rules(
         eprintln!("aisbx: {}", argv.join(" "));
         if let Err(why) = run(argv) {
             let host = argv.get(6).map(String::as_str).unwrap_or_default();
+            let host = host.strip_suffix(":443").unwrap_or(host);
             return Err(Fail::sandbox(format!(
                 "read-only host {host}: could not add the rule `{}` ({why}); the sandbox \
                  exists without it",
@@ -2623,14 +2689,34 @@ fn doctor(raw: &[String]) -> Outcome {
 /// The folders `up` mounts beside `workspace`: its companion.json's and those of the host's list
 /// that are on for `sandbox`. A list that does not load stops `up` (exit 2), as a refused
 /// `--mount` does.
-fn host_folders(state: &Path, workspace: &Path, sandbox: &str) -> Result<folders::Plan, Fail> {
+/// The host folders a new sandbox mounts: its own switches kept under its name, then those of
+/// `switches` (`--folder-on`, `--folder-off`), else the switch for all. With switches, also the own
+/// switches to record once the sandbox exists. A switched folder not in the list exits 2.
+fn host_folders(
+    state: &Path,
+    workspace: &Path,
+    sandbox: &str,
+    switches: &[(PathBuf, bool)],
+) -> Result<(folders::Plan, Option<folders::Own>), Fail> {
     let config =
         folders::load(&folders::config_path(state)).map_err(|e| Fail::usage(format!("{e:#}")))?;
-    Ok(folders::plan(
+    let mut own = config.own(sandbox);
+    for (path, on) in switches {
+        let Some(entry) = config.folders.iter().find(|e| &e.path == path) else {
+            return Err(Fail::usage(format!(
+                "{} is not in the list of `aisbx folders`; add it with `aisbx folders add`, or \
+                 mount it into this sandbox alone with --mount",
+                path.display()
+            )));
+        };
+        own.set(path, *on, entry.enabled);
+    }
+    let plan = folders::plan(
         workspace,
-        &config.mounted(&config.own(sandbox)),
+        &config.mounted(&own),
         model::home_dir().as_deref(),
-    ))
+    );
+    Ok((plan, (!switches.is_empty()).then_some(own)))
 }
 
 // --- folders ---------------------------------------------------------------------------------------
@@ -4874,6 +4960,112 @@ mod tests {
             .message
             .contains("--method POST,PUT,PATCH,DELETE --path /**"));
         assert!(!fail.message.contains("  "), "{}", fail.message);
+        let fail = run(Some(0)).1.unwrap_err();
+        assert!(
+            fail.message
+                .starts_with("read-only host registry.npmjs.org: "),
+            "the allow's failure names the host without its port: {}",
+            fail.message
+        );
+    }
+
+    #[test]
+    fn up_refuses_a_read_only_host_that_a_create_time_deny_closes() {
+        let ro = strings(&["chatgpt.com", "api.example.org"]);
+        let accounts = deny_sets::merge(
+            &[],
+            &deny_sets::resolve(&[], &[], "claude-anthropic", &[]).unwrap(),
+        );
+        let why = read_only_denied(&ro, &accounts).unwrap();
+        assert!(
+            why.starts_with("--read-only-host chatgpt.com: the sandbox denies it (chatgpt.com"),
+            "{why}"
+        );
+        assert!(!why.contains("  "), "{why}");
+        let why = read_only_denied(&ro, &strings(&["**.example.org"])).unwrap();
+        assert!(why.contains("api.example.org"), "{why}");
+        assert_eq!(read_only_denied(&ro, &strings(&["example.com"])), None);
+        assert_eq!(read_only_denied(&[], &accounts), None);
+    }
+
+    #[test]
+    fn up_folder_switch_flags_are_checked_before_anything_is_created() {
+        let home = Path::new("/home/me");
+        let parse = |raw: &[&str]| {
+            let args = Args::parse(&strings(raw), UP_SWITCHES, UP_VALUES).unwrap();
+            folder_switch_flags(&args, Some(home))
+        };
+        assert_eq!(
+            parse(&[
+                "--folder-on",
+                "~/kb",
+                "--folder-off=/srv/docs",
+                "--folder-on",
+                "/home/me/kb",
+            ])
+            .unwrap(),
+            [
+                (PathBuf::from("/home/me/kb"), true),
+                (PathBuf::from("/srv/docs"), false)
+            ]
+        );
+        assert_eq!(parse(&[]).unwrap(), []);
+        for bad in [
+            &["--folder-on", "/srv/kb", "--folder-off", "/srv/kb"][..],
+            &["--folder-on", "/srv/kb", "--no-host-folders"],
+            &["--folder-off", "relative"],
+        ] {
+            let fail = parse(bad).unwrap_err();
+            assert_eq!(fail.code, EXIT_USAGE, "{bad:?}");
+            assert!(!fail.message.contains("  "), "{}", fail.message);
+        }
+        assert!(HELP.contains("\n        --folder-on DIR        mount a folder of `aisbx folders`"));
+        assert!(HELP.contains("\n        --folder-off DIR       leave a folder of `aisbx folders`"));
+    }
+
+    #[test]
+    fn up_folder_switches_mount_listed_folders_for_the_new_sandbox_only() {
+        let state = scratch_state("up-folder-switches");
+        let (on, off) = (state.join("on"), state.join("off"));
+        for (dir, enabled) in [(&on, true), (&off, false)] {
+            std::fs::create_dir_all(dir).unwrap();
+            let entry = folders::Entry {
+                path: dir.clone(),
+                access: folders::Access::Read,
+                purpose: String::new(),
+                enabled,
+            };
+            folders::put(&state, entry).unwrap();
+        }
+        let real = |p: &PathBuf| std::fs::canonicalize(p).map(sbx::plain_path).unwrap();
+        let switches = [(off.clone(), true), (on.clone(), false)];
+        let (plan, own) = host_folders(&state, Path::new(""), "box", &switches).unwrap();
+        let planned: Vec<PathBuf> = plan.folders.into_iter().map(|f| f.path).collect();
+        assert_eq!(planned, [real(&off)]);
+        let own = own.expect("switches are recorded for the rebuild");
+        assert_eq!(own.on, [off.clone()].into());
+        assert_eq!(own.off, [on.clone()].into());
+        let config = folders::load(&folders::config_path(&state)).unwrap();
+        assert!(
+            config.sandboxes.is_empty(),
+            "nothing is written before the create"
+        );
+        let (plan, _) = host_folders(&state, Path::new(""), "box", &[(on.clone(), true)]).unwrap();
+        assert_eq!(
+            plan.folders.len(),
+            1,
+            "a switch equal to the one for all changes nothing"
+        );
+        let fail =
+            host_folders(&state, Path::new(""), "box", &[(state.join("none"), true)]).unwrap_err();
+        assert_eq!(fail.code, EXIT_USAGE);
+        assert!(
+            fail.message.contains("aisbx folders add"),
+            "{}",
+            fail.message
+        );
+        assert!(fail.message.contains("--mount"), "{}", fail.message);
+        std::fs::remove_dir_all(&state).unwrap();
     }
 
     #[test]
@@ -5194,7 +5386,8 @@ mod tests {
             folders::put(&state, entry).unwrap();
         }
         let planned = |name: &str| -> Vec<PathBuf> {
-            let plan = host_folders(&state, Path::new(""), name).unwrap();
+            let (plan, own) = host_folders(&state, Path::new(""), name, &[]).unwrap();
+            assert_eq!(own, None, "no flag records nothing");
             plan.folders.into_iter().map(|f| f.path).collect()
         };
         let real = |p: &PathBuf| std::fs::canonicalize(p).map(sbx::plain_path).unwrap();

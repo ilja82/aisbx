@@ -59,7 +59,7 @@ impl Area {
             Self::Tokens => "Remove named token source kits; rebuilds using them need the backup restored. sbx secrets stay stored.",
             Self::ModelKits => "Remove model source kits; rebuilds lose their model pins until restored.",
             Self::SandboxRecords => "Reset labels, start folders and rebuild facts, including skills mode and extra folders; rebuilds cannot repeat them until restored.",
-            Self::Full => "Reset all aisbx saved data, including rebuild facts and source kits. Restore the backup before rebuilding existing sandboxes. A launch with no registry treats clipboard setup as a new install; a refresh may recreate the registry first.",
+            Self::Full => "Reset all aisbx saved data, including rebuild facts and source kits. Restore the backup before rebuilding existing sandboxes.",
         }
     }
     pub fn source(self, dir: &Path) -> PathBuf {
@@ -184,8 +184,14 @@ fn run_planned(dir: &Path, area: Area, now: u64, backup: &Path) -> Result<PathBu
                 .context("Registry reset failed; the backup is preserved")?;
         }
     } else if source.exists() {
+        let registry = (area == Area::Full).then(|| Registry::in_dir(dir));
         let target = backup.join(area.folder().unwrap_or("state"));
         fs::rename(&source, target).context("Could not move data into backup; nothing reset")?;
+        if let Some(old) = registry.filter(Registry::was_on_disk) {
+            Registry::in_dir(dir)
+                .keep_clipboard(old.clipboard_keys())
+                .context("The state was reset, but the clipboard bookkeeping was not kept")?;
+        }
     }
     Ok(backup.into())
 }
@@ -631,6 +637,31 @@ mod tests {
     }
 
     #[test]
+    fn resets_keep_the_clipboard_bookkeeping_so_no_launch_changes_sbx_settings() {
+        let dir = fixture("repair-clipboard");
+        let old = br#"{"ui":{"last_token":"t","clipboard_handled":["clipboard.textCopy"]},"sandboxes":{"one":{"clone":true}}}"#;
+        fs::write(dir.join("registry.json"), old).unwrap();
+        run_step(&dir, Area::Preferences, 1).unwrap();
+        let registry = Registry::at(&dir);
+        assert!(registry.clipboard_handled("clipboard.textCopy"));
+        assert_eq!(registry.last_token(), None);
+        let backup = run_step(&dir, Area::Full, 2).unwrap();
+        assert!(backup.join("state/registry.json").exists());
+        let registry = Registry::at(&dir);
+        assert!(registry.was_on_disk(), "the next launch is no first run");
+        assert!(registry.clipboard_handled("clipboard.textCopy"));
+        let doc: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("registry.json")).unwrap()).unwrap();
+        assert!(doc
+            .get("sandboxes")
+            .is_none_or(|v| v.as_object().unwrap().is_empty()));
+        fs::write(dir.join("registry.json"), b"{ broken").unwrap();
+        run_step(&dir, Area::Full, 3).unwrap();
+        assert!(Registry::at(&dir).was_on_disk());
+        assert!(!Registry::at(&dir).is_unreadable());
+    }
+
+    #[test]
     fn full_reset_moves_everything_and_names_are_unique() {
         let dir = fixture("repair-full");
         fs::write(dir.join("unknown"), "keep").unwrap();
@@ -789,7 +820,7 @@ mod tests {
         let Some(Modal::Confirm(c)) = &app.modal else {
             panic!()
         };
-        assert!(c.body.join(" ").contains("clipboard"));
+        assert!(c.body.join(" ").contains("No sbx settings"));
         app.confirm_answer(true);
         let flow = app.repair_flow().unwrap();
         assert_eq!(

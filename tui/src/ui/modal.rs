@@ -91,6 +91,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("f", "the folders this sandbox mounts beside its workspace"),
             ("", "a change applies with a rebuild"),
             ("T", "sbx's settings on this computer, such as telemetry"),
+            ("", "also Repair… and Backups for aisbx's saved data"),
             (
                 "i",
                 "the skills this sandbox's agent gets: switch each on or off",
@@ -143,6 +144,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("tab / ⇧tab", "next / previous tab"),
             ("1 … 7", "jump to a tab"),
+            ("v", "on Activity: since the last start / all requests"),
             ("ctrl-↑↓", "scroll the details pane"),
             ("m", "maximize the details pane; esc restores it"),
         ],

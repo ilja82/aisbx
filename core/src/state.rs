@@ -216,9 +216,28 @@ impl Registry {
         }
     }
 
+    /// Reset the saved choices, but keep which clipboard settings this host has handled: a reset
+    /// must not make the next launch change them.
     pub(crate) fn clear_ui(&mut self) {
-        self.doc.ui = Ui::default();
+        let handled = std::mem::take(&mut self.doc.ui.clipboard_handled);
+        self.doc.ui = Ui {
+            clipboard_handled: handled,
+            ..Ui::default()
+        };
         self.dirty = true;
+    }
+
+    /// The clipboard settings this host has handled, for a registry that replaces this one.
+    pub(crate) fn clipboard_keys(&self) -> Vec<String> {
+        self.doc.ui.clipboard_handled.clone()
+    }
+
+    /// Start this registry with `handled` as the clipboard settings this host has handled, and
+    /// write it, so that the next launch is no first run.
+    pub(crate) fn keep_clipboard(&mut self, handled: Vec<String>) -> Result<()> {
+        self.doc.ui.clipboard_handled = handled;
+        self.dirty = true;
+        self.save()
     }
 
     pub(crate) fn clear_sandboxes(&mut self) {

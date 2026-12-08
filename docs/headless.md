@@ -110,6 +110,7 @@ Give the workspace folder as the last argument: `aisbx up --backend <kit> [optio
 | `--name NAME` | the sandbox name; default the dashboard's own `<backend>-<folder>`, or the next of `-2`, `-3`, … where another sandbox has that name in other upper and lower case ([Names](sandboxes.md#names)); a `NAME` that only another case of exists exits 2 |
 | `--label TEXT` | the label the dashboard shows |
 | `--no-host-folders` | leaves out the host folders (see below) |
+| `--folder-on DIR`, `--folder-off DIR` | the new sandbox's own switch for a folder of `aisbx folders` (repeatable; see below) |
 | `--ssh-agent` | forwards the host's SSH agent (off by default) |
 | `--git-readonly` | also mounts the workspace's `.git` read-only: the agent reads the history but cannot commit or change hooks |
 | `--tmpfs-volumes` | keeps the kits' volumes in RAM (see below) |
@@ -168,8 +169,13 @@ When the sandbox exists, `up` compares the `--kit` addons with the kits `sbx ins
 - Like the dashboard's create, `up` mounts the [host folders](sandboxes.md#host-folders-f-and-companionjson) of
   `aisbx folders` and of the workspace's `companion.json`. `--no-host-folders` leaves them out.
 - Of the `aisbx folders` list, `up` mounts each folder that is
-  [on](sandboxes.md#switching-host-folders-on-and-off) for the sandbox: its own choice from the dashboard, else the
-  switch for all sandboxes. `up` has no flag for that choice; `--mount` adds a folder for one sandbox.
+  [on](sandboxes.md#switching-host-folders-on-and-off) for the sandbox: its own choice, else the switch for all
+  sandboxes.
+- `--folder-on DIR` mounts a folder of the list into the new sandbox, also when it is off for all sandboxes.
+  `--folder-off DIR` leaves one out. `up` keeps these choices, so a dashboard rebuild mounts the same folders. A folder
+  that is not in the list, the same folder in both flags, or either flag with `--no-host-folders` exits 2 before
+  anything is created. On an existing sandbox both flags warn on stderr and change nothing.
+- `--mount` adds any folder to one sandbox, without the list.
 - `aisbx folders add DIR` adds a folder **off**: `aisbx folders on DIR` switches it on for all sandboxes, `aisbx
   folders off DIR` off again. Changing a listed folder with `add` keeps its switch. `on` and `off` exit 1 for a folder
   that is not in the list, and 2 for a folder that is not an absolute path.

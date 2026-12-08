@@ -14427,7 +14427,17 @@ mod tests {
             .unwrap()
             .own(&name);
         assert_eq!(own.on, [root.join("notes")].into(), "kept");
-        assert!(own.off.is_empty(), "equal to the switch for all now");
+        assert_eq!(
+            own.off,
+            [root.join("kb")].into(),
+            "kept, though equal to the switch for all now"
+        );
+        folders::set_enabled(&state, &root.join("kb"), true).unwrap();
+        assert_eq!(
+            app.folder_plan(&root.join("ws"), &name).sbx_specs(),
+            std::slice::from_ref(&notes),
+            "switching a folder off and on for all keeps this sandbox's choice"
+        );
         app.apply_post(&PostJob {
             forget: Some(name.clone()),
             ..Default::default()
