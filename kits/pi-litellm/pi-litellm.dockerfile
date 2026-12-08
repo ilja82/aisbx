@@ -5,6 +5,14 @@ FROM docker.io/sbx/shell-docker-image:latest@sha256:34ec565446e727b4fbded6502a25
 
 COPY --chmod=0755 files/ /usr/local/lib/aisbx/
 
+# npm 10, the line Node 22 ships, in place of Ubuntu's npm 9.2.0 (docs/kits.md, *npm in the
+# workloads*). The build's version: scripts/pin_images.py refreshes it within its major.
+ARG NPM_VERSION=10.9.11
+RUN npm install -g "npm@${NPM_VERSION}" \
+ && npm cache clean --force \
+ && hash -r \
+ && test "$(npm --version)" = "${NPM_VERSION}"
+
 # Pi's find tool runs fd (Ubuntu's fdfind); the image has rg but no fd.
 USER root
 RUN apt-get update \

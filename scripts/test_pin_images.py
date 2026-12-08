@@ -46,7 +46,10 @@ class Registry:
             "@earendil-works/pi-coding-agent": "1.9.0",
             "@agentclientprotocol/claude-agent-acp": "0.115.0",
         }
-        self.versions = {"@opencode/cli": ["2.4.5", "2.10.1", "2.11.0-beta.1", "3.0.0"]}
+        self.versions = {
+            "@opencode/cli": ["2.4.5", "2.10.1", "2.11.0-beta.1", "3.0.0"],
+            "npm": ["9.9.4", "10.9.11", "10.10.0", "10.11.0-pre.1", "11.21.3", "12.2.3"],
+        }
         self.offline = False
         self.calls = []
 
@@ -90,7 +93,9 @@ FILES = {
         f"FROM docker.io/sbx/shell-image:latest@sha256:{OLD}\n"
         "ARG CODEX_VERSION=0.174.0\n"
         'RUN npm install -g "@openai/codex@${CODEX_VERSION}"\n'
+        "ARG NPM_VERSION=10.9.11\n"
     ),
+    "kits/claude-token/claude-token.dockerfile": "FROM scratch\nARG NPM_VERSION=10.9.11\n",
     "kits/opencode-litellm/opencode-litellm.dockerfile": opencode("2.4.5"),
     "kits/opencode-local/opencode-local.dockerfile": opencode("2.4.5"),
     "kits/pi-litellm/pi-litellm.dockerfile": "FROM scratch\r\nARG PI_VERSION=1.8.0\r\n",
@@ -156,7 +161,9 @@ class PinImagesTest(unittest.TestCase):
             f"FROM docker.io/sbx/shell-image:latest@sha256:{SHELL}\n"
             "ARG CODEX_VERSION=0.200.0\n"
             'RUN npm install -g "@openai/codex@${CODEX_VERSION}"\n'
+            "ARG NPM_VERSION=10.10.0\n"
         )
+        expected["kits/claude-token/claude-token.dockerfile"] = "FROM scratch\nARG NPM_VERSION=10.10.0\n"
         for kit in ("opencode-litellm", "opencode-local"):
             expected[f"kits/{kit}/{kit}.dockerfile"] = (
                 opencode("2.10.1")
@@ -187,6 +194,7 @@ class PinImagesTest(unittest.TestCase):
             out,
         )
         self.assertIn("kits/codex-openai/codex-openai.dockerfile:4: @openai/codex 0.174.0 -> 0.200.0\n", out)
+        self.assertIn("kits/claude-token/claude-token.dockerfile:2: npm 10.9.11 -> 10.10.0\n", out)
         self.assertIn("core/src/model_fetch.rs:3: docker.io/sbx/shell-image:latest -> ", out)
 
     def test_a_second_run_changes_nothing(self):
@@ -240,6 +248,24 @@ class PinImagesTest(unittest.TestCase):
         heads = [url for method, url in self.registry.calls if method == "HEAD"]
         self.assertEqual(len(heads), len(set(heads)))
         self.assertEqual(len(heads), 3)
+
+    def test_npm_itself_stays_in_the_major_its_line_names(self):
+        (self.tree.root / "kits/claude-token/claude-token.dockerfile").write_text("FROM scratch\nARG NPM_VERSION=11.0.0\n")
+        fetch = self.tree.root / "core/src/model_fetch.rs"
+        fetch.write_text(fetch.read_text() + "ARG NPM_VERSION=10.9.11\n")
+        code, out, _ = self.run_script()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.tree.read("kits/claude-token/claude-token.dockerfile"), "FROM scratch\nARG NPM_VERSION=11.21.3\n")
+        self.assertIn("ARG NPM_VERSION=10.10.0\n", self.tree.read("kits/codex-openai/codex-openai.dockerfile"))
+        self.assertTrue(self.tree.read("core/src/model_fetch.rs").endswith("ARG NPM_VERSION=10.9.11\n"))
+        self.assertNotIn("12.2.3", out)
+
+    def test_an_unknown_npm_major_fails_and_keeps_the_line(self):
+        (self.tree.root / "kits/claude-token/claude-token.dockerfile").write_text("FROM scratch\nARG NPM_VERSION=13.0.0\n")
+        code, _, err = self.run_script()
+        self.assertNotEqual(code, 0)
+        self.assertIn("unresolved: kits/claude-token/claude-token.dockerfile:2: npm: npm: no release in major 13", err)
+        self.assertEqual(self.tree.read("kits/claude-token/claude-token.dockerfile"), "FROM scratch\nARG NPM_VERSION=13.0.0\n")
 
     def test_a_missing_npm_pin_line_fails(self):
         (self.tree.root / "kits/pi-local/pi-local.dockerfile").write_text("FROM scratch\n")

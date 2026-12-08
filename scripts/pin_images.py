@@ -4,7 +4,8 @@
     python3 scripts/pin_images.py --check   write nothing, exit 1 when a pin moved
 
 Pins: every `FROM` and `# syntax=` image in kits/*/*.dockerfile and the model-list kit's base image in
-core/src/model_fetch.rs (`<image>:<tag>@sha256:<index digest>`), and the npm versions in NPM_PINS.
+core/src/model_fetch.rs (`<image>:<tag>@sha256:<index digest>`), the npm versions in NPM_PINS, and every
+`ARG NPM_VERSION=x.y.z` of a kit Dockerfile (npm itself, within the major it names).
 """
 
 import argparse
@@ -40,6 +41,7 @@ NPM_PINS = (
     ("kits/pi-litellm/pi-litellm.dockerfile", "ARG PI_VERSION=", "@earendil-works/pi-coding-agent", None),
     ("kits/pi-local/pi-local.dockerfile", "ARG PI_VERSION=", "@earendil-works/pi-coding-agent", None),
 )
+NPM_SELF = re.compile(r"^ARG NPM_VERSION=" + VERSION + r"\r?$", re.M)
 HELD_PINS = (
     ("kits/claude-acp/claude-acp.dockerfile", "ARG ACP_VERSION=", "@agentclientprotocol/claude-agent-acp"),
 )
@@ -189,6 +191,19 @@ def plan_file(root, path, resolver, errors):
                 continue
             if new != m.group("version"):
                 changes.append(f"{rel}:{n}: {pkg} {m.group('version')} -> {new}")
+                edits.append((*m.span("version"), new))
+
+    if path.parent.parent == root / "kits":
+        for m in NPM_SELF.finditer(text):
+            n = line_of(text, m.start())
+            major = parse_version(m.group("version"))[0]
+            try:
+                new = resolver.get(("npm", "npm", major), lambda: npm_latest("npm", major))
+            except Unresolved as e:
+                errors.append(f"{rel}:{n}: npm: {e}")
+                continue
+            if new != m.group("version"):
+                changes.append(f"{rel}:{n}: npm {m.group('version')} -> {new}")
                 edits.append((*m.span("version"), new))
 
     for start, end, new in sorted(edits, reverse=True):

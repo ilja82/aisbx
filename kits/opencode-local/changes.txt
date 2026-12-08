@@ -1,2 +1,3 @@
+npm 10 replaces Ubuntu's npm 9.2.0, which broke off large installs such as mermaid-cli with ECONNRESET.
 OpenCode reads its model catalog again, from its new host models.opencode.ai.
 The shared skills you switched off stay out of the agent, also at a plain sbx run start.
