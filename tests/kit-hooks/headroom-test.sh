@@ -90,8 +90,8 @@ static() {
   check "install: system Python only" install_has 'UV_PYTHON_PREFERENCE=only-system'
   check "install: binaries to /usr/local/bin" install_has 'UV_TOOL_BIN_DIR=/usr/local/bin'
   check "install: tool dir /opt/headroom" install_has 'UV_TOOL_DIR=/opt/headroom'
-  check "install: resolved as of 2026-10-15" install_has '--exclude-newer 2026-10-15T00:00:00Z'
-  check "install: pinned headroom-ai[sandbox]==0.41.0" install_has '"headroom-ai[sandbox]==0.41.0"'
+  check "install: resolved as of 2026-11-23" install_has '--exclude-newer 2026-11-23T00:00:00Z'
+  check "install: pinned headroom-ai[sandbox]==0.45.0" install_has '"headroom-ai[sandbox]==0.45.0"'
   check "install: prints headroom --version" install_has 'headroom --version'
   check "install: a failure fails the create (no || echo)" not install_has '||'
   check "install: then settings.sh, as the agent" sh -c \

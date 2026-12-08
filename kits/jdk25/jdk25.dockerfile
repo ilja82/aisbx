@@ -5,12 +5,12 @@ FROM docker.io/sbx/shell-image:latest@sha256:360a42dd44d5b2c374e5bcdfd3aad33f0ce
 USER root
 ARG TARGETARCH
 RUN set -eu; \
-    JDK_TAG="jdk-25.0.3%2B9"; \
+    JDK_TAG="jdk-25.0.5.1%2B2"; \
     case "$TARGETARCH" in \
-      amd64) TARBALL="OpenJDK25U-jdk_x64_linux_hotspot_25.0.3_9.tar.gz"; \
-             SHA256="69264a7a211bf5029830d07bc3370f879769d62ebc5b5488e90c9343a2da0e1f" ;; \
-      arm64) TARBALL="OpenJDK25U-jdk_aarch64_linux_hotspot_25.0.3_9.tar.gz"; \
-             SHA256="3e4287cb98870ba824ed698854bdc27cff984254caf66dd12cc291e7bfdde26b" ;; \
+      amd64) TARBALL="OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"; \
+             SHA256="760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0" ;; \
+      arm64) TARBALL="OpenJDK25U-jdk_aarch64_linux_hotspot_25.0.5.1_2.tar.gz"; \
+             SHA256="c37879e0d08eeb1baa69fcbb7758cd455b7b1c0ceab1e2a136ccb1713c530984" ;; \
       *) echo "unsupported arch: $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/jdk.tgz \

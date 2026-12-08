@@ -23,12 +23,12 @@ capabilities:
         - command: |
             set -eu
             UV_TOOL_DIR=/opt/headroom UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_PREFERENCE=only-system \
-              uv tool install --exclude-newer 2026-10-15T00:00:00Z "headroom-ai[sandbox]==0.41.0"
+              uv tool install --exclude-newer 2026-11-23T00:00:00Z "headroom-ai[sandbox]==0.45.0"
             headroom --version
           user: "0"
           # A hook sees only what it declares: headroom's switches (this kit's ENV) for the check.
           env: [HEADROOM_BEACON, HEADROOM_TELEMETRY, HEADROOM_UPDATE_CHECK, DO_NOT_TRACK]
-          description: "Install headroom-ai 0.41.0 (the torch-free 'sandbox' extra) to /usr/local/bin"
+          description: "Install headroom-ai 0.45.0 (the torch-free 'sandbox' extra) to /usr/local/bin"
         - command: ["sh", "/usr/local/lib/aisbx/headroom/settings.sh"]
           user: agent
           description: Point Claude Code at the proxy (env.ANTHROPIC_BASE_URL in settings.json, merged)

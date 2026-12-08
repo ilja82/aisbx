@@ -96,8 +96,9 @@ error, an image without a multi-platform index), and keeps that item as it was. 
 prints the latest adapter release instead, because a new adapter needs the step test (`sh tests/step-test.sh`).
 
 Bump the ACP adapter by hand, after the live step test, together with every file that names its version:
-`kits/claude-acp/acp.txt`, `kits/claude-acp/changes.txt`, `docs/kits.md`, `docs/addons.md`, `docs/step-protocol.md`
-and the fixtures in `tests/step/`.
+`kits/claude-acp/acp.txt`, `kits/claude-acp/changes.txt`, `core/src/kits.rs`, `docs/kits.md`, `docs/addons.md` and
+`docs/step-protocol.md`. The fixtures in `tests/step/` are recordings of real runs: they change only with a new
+recording.
 
 Refresh the pins:
 

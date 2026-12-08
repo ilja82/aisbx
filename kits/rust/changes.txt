@@ -1,2 +1,3 @@
+Updates Rust to 1.100.1 (rustc, cargo, clippy, rustfmt); rebuild to get it.
 Built on the newest Docker shell image; the Rust toolchain itself is unchanged, so a rebuild is optional.
 Built with Docker's maintained shell image; the Rust toolchain itself is unchanged, so a rebuild is optional.

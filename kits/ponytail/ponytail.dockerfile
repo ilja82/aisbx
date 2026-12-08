@@ -4,8 +4,8 @@
 FROM docker.io/sbx/shell-image:latest@sha256:360a42dd44d5b2c374e5bcdfd3aad33f0ce806d747240a50162266fbec38ecbc AS build
 USER root
 RUN set -eu; \
-    VERSION=5.3.2; \
-    SHA256=d2e8ef2f98e8f70bf40ffcd3ff157634fe13b2572e10ad70a62fc26db6de6dc5; \
+    VERSION=5.3.3; \
+    SHA256=c5246b2dbaf3b733e5a7b9dc51d5e208497ada790b094adf14c13b6df045a697; \
     curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/ponytail.tgz \
       "https://registry.npmjs.org/@dietrichgebert/ponytail/-/ponytail-${VERSION}.tgz"; \
     echo "${SHA256}  /tmp/ponytail.tgz" | sha256sum -c -; \

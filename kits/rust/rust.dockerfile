@@ -1,30 +1,30 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Image of the rust mixin: the Rust toolchain at /opt/rust, its binaries linked into /usr/local/bin,
 # and the linker hook. Version and digests: https://static.rust-lang.org/dist/channel-rust-stable.toml
-# of 2026-10-15, the `hash` of each component's .tar.gz.
+# of 2026-11-27, the `hash` of each component's .tar.gz.
 FROM docker.io/sbx/shell-image:latest@sha256:360a42dd44d5b2c374e5bcdfd3aad33f0ce806d747240a50162266fbec38ecbc AS build
 USER root
 ARG TARGETARCH
 RUN <<'SH'
 set -eu
-DIST="https://static.rust-lang.org/dist/2026-10-15"
-V="1.99.1"
+DIST="https://static.rust-lang.org/dist/2026-11-27"
+V="1.100.1"
 case "$TARGETARCH" in
   amd64)
     T="x86_64-unknown-linux-gnu"
-    SUMS="rustc:85e7c0e6f21636f714e2a42966011364a6cc56b6548126d32144d6ba90904966
-cargo:47babc028247e26577f8a1bf390b11f447ad9b7ab93f5c9a0dda078935fc149b
-rust-std:d1290c05994a59c029e562cb75be1bddc6fb11a4c501e1b7b0f61d119c6cbb12
-clippy:3c6d008544b6e456cc785c86f8ce3713f0d845b94be3a6c8a34662b8504561b5
-rustfmt:e3a88008061f485126fe24569c4d3e5a0f49462a06ee6339920f8f202124b13a"
+    SUMS="rustc:11c38d8d8e935a7ad871227d51053eb7f8d0a9e3c998b6f500d7ad35eb4120d9
+cargo:965d154ea193f8f446482b627bf636690923ea05acebc95a54ffc9545065ed96
+rust-std:ceaa1fd4662ec04a1d3008f3d4bfe9f781773ae6e25eedb3419b348a72a9db40
+clippy:ff6f7b4a63c62382e26d5cf7c85e73d95a53014851086034aa0ed1c0cf815160
+rustfmt:e73a3fd54bc05f9924f8ba7307409aede3ce58752f70f58582ed6f2e0f44cb16"
     ;;
   arm64)
     T="aarch64-unknown-linux-gnu"
-    SUMS="rustc:e4656174f0ba5ea3dab5f58d069b7afae6d7616187de31c65cb6432e4f941399
-cargo:201dbeac1795713b98aeae044e01695e70ae2ea3ded42683ebce5a8a1c90f8a6
-rust-std:32d1ddb44cd49d6497ab6a24f440d4286a20b2667fdf928b876f59c66d13d722
-clippy:e1082c9d61ce461d2f5cd1878c9efe8c3faf6a5b896e0807481e0301791de848
-rustfmt:b61cf040e386c53732522066da16d2ba88d5766a743b3b411f1c66f3d0cb97e2"
+    SUMS="rustc:c7d99abaedc213b0d0f2671d1fab706547e54f88f1682d62d777f2cca80fd751
+cargo:f5093f119f1390caea4acbc7d97476e53b88f959964ebfe57718773c7ed693b7
+rust-std:49d26d5591cb129588397dfb4fd3156206a9f5ab8323bb189533536f0fc88ba0
+clippy:fb0a050057051b2a507b8f1bc63f994bb096ff96c2796e1365911fac5ca19868
+rustfmt:06258630c287f2eec499aa6d4bee8c5ad0f74540454b241efa58520990174492"
     ;;
   *)
     echo "unsupported arch: $TARGETARCH" >&2

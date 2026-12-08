@@ -28,7 +28,7 @@ Pick the kits in the create wizard (`n`, or **New sandbox**). You can add an *ad
 | `opencode-local` | workload on `shell-docker-image` | OpenCode 2.x → an inference engine on this computer |
 | `claude-local` | workload on `claude-code-docker` | Claude Code → an inference engine on this computer |
 | `jdk25` | stackable mixin, add-able | Temurin JDK 25 |
-| `rust` | stackable mixin | Rust 1.99.1: rustc, cargo, clippy, rustfmt ([Rust projects](addons.md#rust-projects)) |
+| `rust` | stackable mixin | Rust 1.100.1: rustc, cargo, clippy, rustfmt ([Rust projects](addons.md#rust-projects)) |
 | `swiftlint` | stackable mixin, add-able | SwiftLint 0.65.1 for Linux ([SwiftLint](addons.md#swiftlint-swift-projects)) |
 | `rtk` | stackable mixin, add-able | the RTK token reducer |
 | `headroom` | stackable mixin | **unmeasured**: the headroom context-compression proxy for Claude Code's model requests ([Headroom](addons.md#headroom-context-compression-proxy-unmeasured)) |
@@ -40,7 +40,7 @@ Pick the kits in the create wizard (`n`, or **New sandbox**). You can add an *ad
 | `host-pip` | stackable mixin | the host's pip and uv caches, read-only, through sandbox-local overlays |
 | `host-skills` | stackable mixin, deprecated | the host's own skills (`~/.agents/skills`, `~/.claude/skills`), read-only and live; import them on `K` instead ([Deprecations](deprecations.md#host-skills)) |
 | `pkg-cache` | stackable mixin, headless only | installs npm/pip/uv/cargo dependencies offline from a cache the caller mounted read-only |
-| `claude-acp` | stackable mixin, headless only | the ACP adapter `claude-agent-acp` 0.113.0 on its own Node 22, for `aisbx step` on the Claude Code backends ([ACP adapters](addons.md#acp-adapters-claude-acp-opencode-acp--aisbx-step-only)) |
+| `claude-acp` | stackable mixin, headless only | the ACP adapter `claude-agent-acp` 0.115.0 on its own Node 22, for `aisbx step` on the Claude Code backends ([ACP adapters](addons.md#acp-adapters-claude-acp-opencode-acp--aisbx-step-only)) |
 | `opencode-acp` | stackable mixin, headless only | the launcher of `opencode acp`, OpenCode's own ACP server, for `aisbx step` on the OpenCode backends |
 | `web` | stackable mixin | full web egress for the agents' fetch and search tools |
 | `remote-dev` | stackable mixin | lets VS Code / Cursor / JetBrains install their server inside |

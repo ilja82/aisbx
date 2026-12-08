@@ -112,7 +112,7 @@ pub const CHANGES_FILE: &str = "changes.txt";
 pub const HARNESSES_FILE: &str = "harnesses.txt";
 
 /// The file that marks an ACP kit, beside its descriptor: one line, the adapter's name and pinned
-/// version (`@agentclientprotocol/claude-agent-acp 0.113.0`). `aisbx step` copies it to the report
+/// version (`@agentclientprotocol/claude-agent-acp 0.115.0`). `aisbx step` copies it to the report
 /// and reads nothing else from it. It describes the kit and is not part of its hash.
 pub const ACP_FILE: &str = "acp.txt";
 
@@ -2784,7 +2784,7 @@ mod tests {
         for want in [
             "ENV SBX_KIT_RUST=1",
             "ENV CARGO_TARGET_DIR=/home/agent/.cache/cargo-target",
-            "V=\"1.99.1\"",
+            "V=\"1.100.1\"",
             "sha256sum -c -",
             "T=\"x86_64-unknown-linux-gnu\"",
             "T=\"aarch64-unknown-linux-gnu\"",
