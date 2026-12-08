@@ -25,6 +25,7 @@
       "localhost:8080",
       "raw.githubusercontent.com:443"
     ],
+    "expected": [],
     "foreign": [
       "example.com:443"
     ],

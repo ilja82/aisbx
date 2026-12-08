@@ -147,6 +147,8 @@ pub enum Clicked {
     Action(Action),
     Unpublish(Port),
     Tab(Tab),
+    /// The Activity tab's switch between the requests since the last start and all of them.
+    LogScope,
 }
 
 impl Clicked {
@@ -157,6 +159,7 @@ impl Clicked {
             Clicked::Action(action) => actions::run(app, action, busy),
             Clicked::Unpublish(port) => app.unpublish(&port),
             Clicked::Tab(tab) => app.click(Hit::TabAt(tab.index())),
+            Clicked::LogScope => app.toggle_log_scope(),
         }
     }
 }
@@ -177,7 +180,7 @@ pub fn body(ui: &mut egui::Ui, app: &App) -> Option<Clicked> {
         Tab::Ports => return ports(ui, app, sb),
         Tab::Network => network(ui, app, sb),
         Tab::Filesystem => filesystem(ui, app, sb),
-        Tab::Activity => activity(ui, app),
+        Tab::Activity => return activity(ui, app),
     };
     action.map(Clicked::Action)
 }
@@ -666,9 +669,10 @@ fn rule_row(ui: &egui::Ui, sb: &Sandbox, rule: &PolicyRule) -> Row {
     row
 }
 
-/// The requests the proxy logged: a table of the blocked hosts, each with why, then one of those
-/// let through — host, how it went, how often and when last.
-fn activity(ui: &mut egui::Ui, app: &App) -> Option<Action> {
+/// The requests the proxy logged, since the last start or all of them: a table of the blocked
+/// hosts, each with why and, where a kit expects it refused, that kit, then one of those let
+/// through — host, how it went, how often and when last.
+fn activity(ui: &mut egui::Ui, app: &App) -> Option<Clicked> {
     let cell = &app.insight.log;
     error(ui, cell.error.as_deref());
     let Some(log) = &cell.value else {
@@ -680,12 +684,34 @@ fn activity(ui: &mut egui::Ui, app: &App) -> Option<Action> {
         return None;
     }
     let dark = ui.visuals().dark_mode;
-    let rows = |hosts: &[LogHost], blocked| -> Vec<Row> {
-        (hosts.iter())
-            .map(|host| host_row(ui, host, blocked))
-            .collect()
-    };
-    let (blocked, allowed) = (rows(&log.blocked, true), rows(&log.allowed, false));
+    let scope = app.log_scope();
+    let kits = app.log_kits();
+    let view = insight::log_view(log, &kits, scope);
+    let mut switch = false;
+    ui.horizontal(|ui| {
+        ui.label(weak(ui, insight::log_scope_caption(scope, view.hidden)));
+        if let Some(title) = insight::log_scope_button(scope) {
+            switch = ui.small_button(title).clicked();
+        }
+    });
+    ui.add_space(6.0);
+    let blocked: Vec<Row> = (view.blocked.iter())
+        .map(|(host, kit)| {
+            let row = host_row(ui, host, true);
+            match kit {
+                Some(kit) => row.badge(
+                    insight::expected_mark(kit),
+                    theme::accent(dark),
+                    insight::EXPECTED_TIP,
+                ),
+                None => row,
+            }
+        })
+        .collect();
+    let allowed: Vec<Row> = (view.allowed.iter())
+        .map(|host| host_row(ui, host, false))
+        .collect();
+    let asks = view.blocked.iter().any(|(h, _)| h.default_deny());
     let mut clicked = None;
     for (title, marker, rows) in [
         ("Blocked", theme::danger(dark), &blocked),
@@ -698,11 +724,14 @@ fn activity(ui: &mut egui::Ui, app: &App) -> Option<Action> {
         table::heading(ui, app, title, &count, Some(marker), &[]);
         let columns = ["Host", "Via", "Requests", "Last seen"];
         table::aligned(ui, title, &columns, rows, "", &[&blocked, &allowed]);
-        if title == "Blocked" && insight::asks_approval(log) {
+        if title == "Blocked" && asks {
             clicked = clicked.or(captions(ui, app, &[insight::approval_note()]));
         }
     }
-    clicked
+    match switch {
+        true => Some(Clicked::LogScope),
+        false => clicked.map(Clicked::Action),
+    }
 }
 
 /// A logged host: its name, the proxy's way, the count and the time, and under them why.

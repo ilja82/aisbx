@@ -553,3 +553,58 @@ fn a_rule_names_its_reach_only_beyond_the_sandbox() {
         );
     }
 }
+
+#[test]
+fn the_activity_tab_marks_expected_rows_and_shows_those_since_the_start() {
+    use aisbx_core::sbx::LogHost;
+    let mut sb = model::sample("box", Some("codex-openai"), &[]);
+    sb.running = true;
+    let mut w = window(sb);
+    let log = w.app.insight.log.value.as_mut().unwrap();
+    log.allowed.clear();
+    let row = |host: &str, seen: &str| LogHost {
+        host: host.into(),
+        proxy_type: "forward".into(),
+        last_seen: seen.into(),
+        count: 1,
+        ..Default::default()
+    };
+    log.blocked = vec![
+        row("github.com:443", "2026-07-24T11:00:01Z"),
+        row("example.org:443", "2026-07-24T11:00:02Z"),
+        row("old.example.org:443", "2026-07-24T09:00:00Z"),
+    ];
+    open_tab(&mut w, Tab::Activity);
+    let unknown = insight::log_scope_caption(insight::LogScope::StartUnknown, 0);
+    assert_has(&w, &unknown);
+    assert_has(&w, "old.example.org:443");
+    assert!(!w.drawn.iter().any(|t| t == "Show all"), "{:?}", w.drawn);
+
+    let start = aisbx_core::state::parse_rfc3339("2026-07-24T10:00:00Z").unwrap();
+    w.app.registry.set_started_at("box", start);
+    w.frame(Vec::new());
+    assert_has(
+        &w,
+        &insight::log_scope_caption(insight::LogScope::SinceStart(start), 1),
+    );
+    assert_has(&w, &insight::expected_mark("codex-openai"));
+    let marks = (w.drawn.iter())
+        .filter(|t| t.contains(&insight::expected_mark("codex-openai")))
+        .count();
+    assert_eq!(marks, 1, "only github.com is expected: {:?}", w.drawn);
+    assert_has(&w, "example.org:443");
+    assert!(
+        !w.drawn.iter().any(|t| t == "old.example.org:443"),
+        "{:?}",
+        w.drawn
+    );
+
+    let at = in_panel(&w, "Show all");
+    click(&mut w, at);
+    assert!(w.app.log_all);
+    assert_has(&w, "old.example.org:443");
+    assert_has(
+        &w,
+        &insight::log_scope_caption(insight::LogScope::All(start), 0),
+    );
+}

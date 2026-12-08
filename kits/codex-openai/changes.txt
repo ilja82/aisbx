@@ -1,2 +1,3 @@
+The Activity tab and step reports mark the GitHub and plugin catalog requests Codex is refused as expected.
 The shared skills you switched off stay out of the agent, also at a plain sbx run start.
 Built on Docker's maintained shell image instead of the Codex template Docker no longer publishes.

@@ -19,6 +19,7 @@
     "blocked": [
       "mcp-proxy.anthropic.com:443"
     ],
+    "expected": [],
     "foreign": [
       "mcp-gateway.docker.internal:80"
     ],

@@ -47,6 +47,12 @@ pub struct Kit {
     /// An ACP kit's adapter, the first line of its [`ACP_FILE`]: the kit gives `aisbx step` the
     /// launcher [`crate::step::ACP_LAUNCHER`]. `None` for every other kit.
     pub acp: Option<String>,
+    /// The requests the kit's harness is refused on every run: the entries of its
+    /// [`EXPECTED_FILE`] that parse ([`crate::expected::explain`]).
+    pub expected_blocked: Vec<crate::expected::ExpectedEntry>,
+    /// The lines of its [`EXPECTED_FILE`] that do not parse, each with why: skipped, never a
+    /// failed load.
+    pub expected_problems: Vec<String>,
     /// The features the descriptor's `requires:` names, without versions ([`feature_name`]).
     pub requires: Vec<String>,
     /// The features the descriptor's `provides:` names, without versions ([`feature_name`]).
@@ -109,6 +115,29 @@ pub const HARNESSES_FILE: &str = "harnesses.txt";
 /// version (`@agentclientprotocol/claude-agent-acp 0.113.0`). `aisbx step` copies it to the report
 /// and reads nothing else from it. It describes the kit and is not part of its hash.
 pub const ACP_FILE: &str = "acp.txt";
+
+/// The requests a kit's harness is refused on every run, beside its descriptor: one per line, a
+/// host as `deny_hosts` writes it (`github.com`, `*.example.com`, `**.example.com`) with an
+/// optional path pattern (`chatgpt.com/backend-api/plugins/**`); blank lines and `#` lines are
+/// skipped. `aisbx step` and the dashboard's network log mark a blocked row it names as expected.
+/// It describes the kit and is not part of its hash.
+pub const EXPECTED_FILE: &str = "expected-blocked.txt";
+
+/// The entries of `dir`'s [`EXPECTED_FILE`] that parse, and a problem for each line that does not.
+pub fn read_expected(dir: &Path) -> (Vec<crate::expected::ExpectedEntry>, Vec<String>) {
+    let mut entries = Vec::new();
+    let mut problems = Vec::new();
+    for line in read_lines(dir, EXPECTED_FILE) {
+        match crate::expected::parse_entry(&line) {
+            Ok(entry) => entries.push(entry),
+            Err(why) => problems.push(format!(
+                "{}: {EXPECTED_FILE}: {line:?} skipped: {why}",
+                dir.display()
+            )),
+        }
+    }
+    (entries, problems)
+}
 
 /// The changes a kit folder lists in its [`CHANGES_FILE`], newest first; none without one.
 pub fn read_changes(dir: &Path) -> Vec<String> {
@@ -750,7 +779,8 @@ pub struct Catalog {
     pub models_source: crate::models::Source,
     /// The folders searched for user-managed kits ([`user_kit_dirs`]), in order.
     pub user_dirs: Vec<PathBuf>,
-    /// User kit folders that were skipped, each with why: a broken one never stops the load.
+    /// User kit folders that were skipped, and kit lines that were ([`Kit::expected_problems`]),
+    /// each with why: a broken one never stops the load.
     pub user_problems: Vec<String>,
 }
 
@@ -769,8 +799,10 @@ impl Catalog {
             .collect();
         entries.sort();
 
+        let mut problems = Vec::new();
         for dir in entries {
             let kit = Kit::parse(&dir)?;
+            problems.extend(kit.expected_problems.iter().cloned());
             let agent = kit.is_workload.then(|| kit.name.clone());
             match agent {
                 Some(agent) => backends.push(Backend { kit, agent }),
@@ -794,7 +826,7 @@ impl Catalog {
             addons,
             headless,
             user_dirs: user_kit_dirs(),
-            user_problems: Vec::new(),
+            user_problems: problems,
         };
         for dir in catalog.user_dirs.clone() {
             catalog.add_user_kits(&dir);
@@ -855,11 +887,14 @@ impl Catalog {
             ));
         }
         kit.user = true;
+        self.user_problems
+            .extend(kit.expected_problems.iter().cloned());
         self.addons.push(Addon { kit });
         Ok(())
     }
 
-    fn find_kit(&self, name: &str) -> Option<&Kit> {
+    /// The kit named `name`: a backend, an addon or a headless-only one.
+    pub fn find_kit(&self, name: &str) -> Option<&Kit> {
         self.backends
             .iter()
             .map(|b| &b.kit)
@@ -986,6 +1021,7 @@ impl Kit {
                 }
             }
         }
+        let (expected_blocked, expected_problems) = read_expected(dir);
         Ok(Self {
             name,
             dir: dir.to_path_buf(),
@@ -998,6 +1034,8 @@ impl Kit {
             changes: read_changes(dir),
             harnesses: read_lines(dir, HARNESSES_FILE),
             acp: read_lines(dir, ACP_FILE).into_iter().next(),
+            expected_blocked,
+            expected_problems,
             volumes: caps.iter().any(|c| c.kind == "volume@1"),
             skills: caps.iter().any(|c| c.kind == "agent-skills@1"),
             skill_dirs: store_link_dirs(&caps),
@@ -1198,15 +1236,15 @@ fn kit_add_blocker(caps: &[Capability]) -> Option<&'static str> {
 
 /// Stable content hash of a directory tree: sorted `relpath\0sha256(content)` pairs, hashed,
 /// where the content of a descriptor, a Dockerfile or a shell script is [`without_comments`]. A
-/// Finder `.DS_Store`, the [`CHANGES_FILE`], the [`HARNESSES_FILE`] and the [`ACP_FILE`] are left
-/// out, so none marks the kit's sandboxes as drifted.
+/// Finder `.DS_Store`, the [`CHANGES_FILE`], the [`HARNESSES_FILE`], the [`ACP_FILE`] and the
+/// [`EXPECTED_FILE`] are left out, so none marks the kit's sandboxes as drifted.
 fn hash_dir(dir: &Path) -> Result<String> {
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     collect(dir, dir, &mut files)?;
     files.sort();
     let mut h = Sha256::new();
     for (rel, path) in files {
-        if rel == CHANGES_FILE || rel == HARNESSES_FILE || rel == ACP_FILE {
+        if [CHANGES_FILE, HARNESSES_FILE, ACP_FILE, EXPECTED_FILE].contains(&rel.as_str()) {
             continue;
         }
         h.update(rel.as_bytes());
@@ -2913,6 +2951,58 @@ mod tests {
         fs::write(dir.join("hashed.dockerfile"), b"FROM scratch\n").unwrap();
         assert_ne!(hash_dir(&dir).unwrap(), before, "a real file does");
         let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn the_expected_blocked_file_does_not_change_a_kits_hash() {
+        let dir = scratch_kit("expecting", "kind: mixin\n");
+        let before = hash_dir(&dir).unwrap();
+        fs::write(dir.join(EXPECTED_FILE), "github.com\nbad host\n").unwrap();
+        assert_eq!(hash_dir(&dir).unwrap(), before);
+        let kit = Kit::parse(&dir).unwrap();
+        assert_eq!(kit.expected_blocked.len(), 1);
+        assert_eq!(
+            kit.expected_problems.len(),
+            1,
+            "{:?}",
+            kit.expected_problems
+        );
+        assert!(kit.expected_problems[0].contains("\"bad host\""));
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn the_backends_name_what_their_harness_is_refused() {
+        let catalog = Catalog::load().unwrap();
+        let expected = |name: &str| -> Vec<String> {
+            let kit = &catalog.backend(name).unwrap().kit;
+            assert!(kit.expected_problems.is_empty(), "{name}");
+            kit.expected_blocked
+                .iter()
+                .map(|e| format!("{}{}", e.host.host, e.path.as_deref().unwrap_or("")))
+                .collect()
+        };
+        assert_eq!(
+            expected("codex-openai"),
+            [
+                "github.com",
+                "api.github.com",
+                "chatgpt.com/backend-api/plugins/**"
+            ]
+        );
+        assert_eq!(expected("agy"), ["play.googleapis.com"]);
+        for backend in &catalog.backends {
+            if backend.harness() == "claude" {
+                assert!(
+                    expected(&backend.kit.name).is_empty(),
+                    "{}",
+                    backend.kit.name
+                );
+            }
+        }
+        assert!(catalog
+            .all_addons()
+            .all(|a| a.kit.expected_blocked.is_empty() && a.kit.expected_problems.is_empty()));
     }
 
     #[test]

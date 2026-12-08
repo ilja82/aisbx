@@ -552,6 +552,24 @@ struct PolicyLsOutput {
     rules: Vec<PolicyRule>,
 }
 
+/// A proxy log time (`2026-10-17T23:00:46.33636+02:00`, sbx writes the local offset) -> Unix
+/// seconds; `None` for anything else.
+pub fn log_epoch(s: &str) -> Option<u64> {
+    let s = s.trim();
+    if let Some(utc) = s.strip_suffix('Z') {
+        return crate::state::parse_rfc3339(&format!("{utc}Z"));
+    }
+    let (at, sign, offset) = match s.len().checked_sub(6).map(|i| s.split_at(i)) {
+        Some((at, off)) if off.starts_with('+') => (at, 1i64, &off[1..]),
+        Some((at, off)) if off.starts_with('-') => (at, -1i64, &off[1..]),
+        _ => return None,
+    };
+    let (h, m) = offset.split_once(':')?;
+    let offset = sign * (h.parse::<i64>().ok()? * 3600 + m.parse::<i64>().ok()? * 60);
+    let local = crate::state::parse_rfc3339(&format!("{at}Z"))? as i64;
+    u64::try_from(local - offset).ok()
+}
+
 /// One host in `sbx policy log --json`, with how often the proxy saw it.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct LogHost {
@@ -580,6 +598,10 @@ pub struct LogHost {
     /// How many requests the proxy decided this way since `first_seen`.
     #[serde(default)]
     pub count: u64,
+    /// The request's path. The log of sbx 0.55.0 has none, so a path entry of a kit's
+    /// [`crate::kits::EXPECTED_FILE`] explains no row until sbx logs one.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 impl LogHost {

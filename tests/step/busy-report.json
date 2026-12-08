@@ -18,6 +18,7 @@
   "name": "sf-step-10busy",
   "network": {
     "blocked": [],
+    "expected": [],
     "foreign": [],
     "mode": "off"
   },

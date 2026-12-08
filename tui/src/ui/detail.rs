@@ -1218,25 +1218,30 @@ fn activity(app: &App) -> Vec<Line<'static>> {
         lines.push(note(insight::NO_REQUESTS));
         return lines;
     }
+    let scope = app.log_scope();
+    let kits = app.log_kits();
+    let view = insight::log_view(log, &kits, scope);
+    lines.push(note_line(&insight::log_scope_note(scope, view.hidden)));
+    lines.push(Line::from(""));
 
-    if !log.blocked.is_empty() {
+    if !view.blocked.is_empty() {
         lines.push(heading("blocked"));
-        lines.extend(log.blocked.iter().map(|h| host_line(h, true)));
-        if insight::asks_approval(log) {
+        lines.extend((view.blocked.iter()).map(|(h, kit)| host_line(h, true, kit.as_deref())));
+        if view.blocked.iter().any(|(h, _)| h.default_deny()) {
             let mut line = note_line(&insight::approval_note());
             line.spans[0].content = format!("  {}", line.spans[0].content).into();
             lines.push(line);
         }
         lines.push(Line::from(""));
     }
-    if !log.allowed.is_empty() {
+    if !view.allowed.is_empty() {
         lines.push(heading("allowed"));
-        lines.extend(log.allowed.iter().map(|h| host_line(h, false)));
+        lines.extend(view.allowed.iter().map(|h| host_line(h, false, None)));
     }
     lines
 }
 
-fn host_line(host: &LogHost, blocked: bool) -> Line<'static> {
+fn host_line(host: &LogHost, blocked: bool, expected: Option<&str>) -> Line<'static> {
     let style = if blocked {
         theme::danger()
     } else {
@@ -1251,6 +1256,12 @@ fn host_line(host: &LogHost, blocked: bool) -> Line<'static> {
     let why = insight::log_reason(host, blocked);
     if !why.is_empty() {
         spans.push(Span::styled(format!("   {why}"), theme::muted()));
+    }
+    if let Some(kit) = expected {
+        spans.push(Span::styled(
+            format!("   {}", insight::expected_mark(kit)),
+            Style::default().fg(theme::ACCENT),
+        ));
     }
     Line::from(spans)
 }
@@ -2038,6 +2049,62 @@ mod tests {
         assert_eq!(pin(&activity(&app)), PIN_ACTIVITY);
     }
 
+    #[test]
+    fn pinned_activity_marks_expected_rows_and_hides_those_before_the_start() {
+        let mut sb = crate::model::sample("s", Some("codex-openai"), &[]);
+        sb.running = true;
+        let mut app = sampled(&sb);
+        let log = app.insight.log.value.as_mut().unwrap();
+        log.allowed.clear();
+        log.blocked = vec![
+            LogHost {
+                host: "github.com:443".into(),
+                proxy_type: "forward".into(),
+                last_seen: "2026-07-24T11:00:01Z".into(),
+                count: 2,
+                ..Default::default()
+            },
+            LogHost {
+                host: "example.org:443".into(),
+                proxy_type: "forward".into(),
+                last_seen: "2026-07-24T11:00:02Z".into(),
+                count: 1,
+                ..Default::default()
+            },
+            LogHost {
+                host: "old.example.org:443".into(),
+                proxy_type: "forward".into(),
+                last_seen: "2026-07-24T09:00:00Z".into(),
+                count: 1,
+                ..Default::default()
+            },
+        ];
+        let unknown = pin(&activity(&app));
+        assert!(unknown.contains("old.example.org"), "{unknown}");
+        assert!(
+            unknown.starts_with("all requests: aisbx did not start"),
+            "{unknown}"
+        );
+        let start = crate::state::parse_rfc3339("2026-07-24T10:00:00Z").unwrap();
+        app.registry.set_started_at("s", start);
+        let since = pin(&activity(&app));
+        let time = crate::state::format_local(start);
+        assert_eq!(
+            since,
+            PIN_ACTIVITY_SINCE_START.replace("{time}", &time),
+            "{since}"
+        );
+        let v = || aisbx_core::input::KeyEvent::from(aisbx_core::input::KeyCode::Char('v'));
+        app.on_key(v());
+        assert!(!app.log_all, "v belongs to the Activity tab only");
+        app.tab = Tab::Activity;
+        app.on_key(v());
+        assert!(app.log_all);
+        let all = pin(&activity(&app));
+        assert!(all.contains("old.example.org"), "{all}");
+        assert!(all.starts_with("all requests, also those before"), "{all}");
+    }
+
     const PIN_RESOURCES_RUNNING: &str = "      CPUs  ‹muted›██▏░░░░░░░░░░░░░░░‹running›  12%‹running›   2 vCPU‹muted›\n    Memory  ‹muted›▍░░░░░░░░░░░░░░░░░‹running›   2%‹running›   0.3 GB used / 15.8 GB total‹muted›\n      Disk  ‹muted›▎░░░░░░░░░░░░░░░░░‹running›   2%‹running›   0.3 GB used / 19.5 GB total‹muted›\n    Uptime  ‹muted›8m 25s\n\nThe sandbox's own CPUs, memory and disk, not your computer's.‹muted›";
     const PIN_RESOURCES_STOPPED: &str = "The sandbox is stopped.‹muted›\n\n↵‹key›  start it, or  ‹muted›x‹key›  open a shell inside it‹muted›";
     const PIN_RESOURCES_FIRST: &str = "      CPUs  ‹muted›2 vCPU   load needs a second reading‹muted›\n    Memory  ‹muted›▍░░░░░░░░░░░░░░░░░‹running›   2%‹running›   0.3 GB used / 15.8 GB total‹muted›\n      Disk  ‹muted›▎░░░░░░░░░░░░░░░░░‹running›   2%‹running›   0.3 GB used / 19.5 GB total‹muted›\n    Uptime  ‹muted›8m 25s\n\nThe sandbox's own CPUs, memory and disk, not your computer's.‹muted›";
@@ -2053,5 +2120,6 @@ mod tests {
     const PIN_PORTS_STOPPED: &str = "  http://127.0.0.1:8080       ‹muted›→  sandbox ‹muted›3000  tcp‹muted›  inactive‹muted›\n  host port picked at start   ‹muted›→  sandbox ‹muted›8000  tcp‹muted›  ephemeral‹warn›  inactive‹muted›\n\np‹key›  publish another   ‹muted›u‹key›  unpublish‹muted›\n\nA server in the sandbox must listen on 0.0.0.0, not 127.0.0.1.‹muted›\nThe sandbox is stopped. Its ports come back when it starts; publishing one starts it.‹muted›\nThen it stops again soon after, unless ‹muted›b‹key› keeps it running.‹muted›";
     const PIN_NETWORK: &str = "    policy  ‹muted›global scope\n     proxy  ‹muted›http://gateway.docker.internal:3128   enforces the rules below‹muted›\n   network  ‹muted›sbx-net‹muted›\n\n deny  ‹danger›http            ‹muted›added‹muted›\n        POST api.github.com/repos/**?state=open\n deny  ‹danger›network         ‹muted›local    ‹muted›all sandboxes   tcp+udp‹muted›\n        both.example.com\n deny  ‹danger›network         ‹muted›local    ‹muted›all sandboxes   udp‹muted›   (inactive)‹warn›\n        dns.example.com\n allow ‹running›network         ‹muted›approved‹warn›\n        registry.npmjs.org:443\n allow ‹running›network         ‹muted›kit‹accent›\n        api.anthropic.com  console.anthropic.com  claude.ai\n        platform.claude.com  downloads.claude.ai:443\n        github.com  *.githubusercontent.com\n deny  ‹danger›network         ‹muted›fallback ‹muted›all sandboxes   tcp+udp‹muted›\n        **\n\n⚠ the web kit lets this sandbox reach every host on the internet‹danger›\n\nc‹key›  check whether a host is reachable from this sandbox‹muted›";
     const PIN_FILESYSTEM: &str = "Which host paths any sandbox may be given as a workspace.‹muted›\n\n allow ‹running›filesystem:read ‹muted›local    ‹muted›all sandboxes\n        **";
-    const PIN_ACTIVITY: &str = "blocked‹heading›\n  registry.example.com:443              ‹danger›forward         ‹muted›×3     ‹muted›10:39:45‹muted›   no rule (default deny)‹muted›\n  evil.example.com:443                  ‹danger›forward         ‹muted›×1     ‹muted›11:00:01‹muted›   deny-evil‹muted›\n  no rule allowed those — the sandbox asked for approval: ‹muted›y‹key› answers it‹muted›\n\nallowed‹heading›\n  api.anthropic.com:443                 ‹running›forward         ‹muted›×128   ‹muted›10:39:45‹muted›\n  github.com:443                        ‹running›forward-bypass  ‹muted›×4     ‹muted›10:39:45‹muted›";
+    const PIN_ACTIVITY_SINCE_START: &str = "since the last start, {time}; 1 older hidden — ‹muted›v‹key› shows all‹muted›\n\nblocked‹heading›\n  github.com:443                        ‹danger›forward         ‹muted›×2     ‹muted›11:00:01‹muted›   expected: codex-openai‹accent›\n  example.org:443                       ‹danger›forward         ‹muted›×1     ‹muted›11:00:02‹muted›\n";
+    const PIN_ACTIVITY: &str = "all requests: aisbx did not start this sandbox, so its last start is unknown‹muted›\n\nblocked‹heading›\n  registry.example.com:443              ‹danger›forward         ‹muted›×3     ‹muted›10:39:45‹muted›   no rule (default deny)‹muted›\n  evil.example.com:443                  ‹danger›forward         ‹muted›×1     ‹muted›11:00:01‹muted›   deny-evil‹muted›\n  no rule allowed those — the sandbox asked for approval: ‹muted›y‹key› answers it‹muted›\n\nallowed‹heading›\n  api.anthropic.com:443                 ‹running›forward         ‹muted›×128   ‹muted›10:39:45‹muted›\n  github.com:443                        ‹running›forward-bypass  ‹muted›×4     ‹muted›10:39:45‹muted›";
 }

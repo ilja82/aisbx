@@ -22,7 +22,7 @@ use crate::geom::{Position, Rect};
 use crate::input::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use crate::insight::{Fetched, Insight, Payload, Tab};
+use crate::insight::{self, Fetched, Insight, Payload, Tab};
 use crate::job::{Job, Status, Step};
 use crate::kits::{Account, Backend, Catalog};
 use crate::model::{self, Auth, Sandbox, Snapshot};
@@ -3432,6 +3432,9 @@ pub struct App {
     /// Which details tab is on screen, and how far it is scrolled.
     pub tab: Tab,
     pub detail_scroll: u16,
+    /// The Activity tab shows every logged request rather than those since the last start
+    /// ([`App::log_scope`]).
+    pub log_all: bool,
     /// Details pane takes the whole body, hiding the sandbox list.
     pub detail_full: bool,
     /// Scroll offset into the help modal, which is taller than a short terminal.
@@ -3571,6 +3574,7 @@ impl App {
             mounts_state: mounts_state(),
             tab: Tab::Overview,
             detail_scroll: 0,
+            log_all: false,
             detail_full: false,
             help_scroll: 0,
             insight: Insight::default(),
@@ -4439,6 +4443,8 @@ impl App {
             self.registry
                 .set_extra_folders(&made.name, made.extra_folders.clone());
             self.registry.set_page_size(&made.name, made.page_size);
+            self.registry
+                .set_started_at(&made.name, crate::state::now_epoch());
         }
         if let Some(name) = post.auth.as_ref().and_then(|r| r.token_name.as_ref()) {
             self.registry.set_last_token(name);
@@ -4870,6 +4876,9 @@ impl App {
             KeyCode::BackTab => self.select_tab(self.tab.index() + Tab::ALL.len() - 1),
             KeyCode::Char(c @ '1'..='7') => self.select_tab(c as usize - '1' as usize),
             KeyCode::Char('m') => self.detail_full = !self.detail_full,
+            KeyCode::Char(insight::LOG_SCOPE_KEY) if self.tab == Tab::Activity => {
+                self.toggle_log_scope()
+            }
             KeyCode::Char('M') => self.mouse = !self.mouse,
             KeyCode::Char('/') => self.start_find(),
             KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => self.start_now(),
@@ -4904,6 +4913,35 @@ impl App {
             self.cursor = next;
             self.detail_scroll = 0;
         }
+    }
+
+    /// Which logged requests the Activity tab shows for the selected sandbox: those since the
+    /// last start aisbx recorded, unless [`App::log_all`]; all of them when it recorded none.
+    pub fn log_scope(&self) -> insight::LogScope {
+        let started = self
+            .selected()
+            .and_then(|sb| self.registry.started_at(&sb.name));
+        match (started, self.log_all) {
+            (None, _) => insight::LogScope::StartUnknown,
+            (Some(at), false) => insight::LogScope::SinceStart(at),
+            (Some(at), true) => insight::LogScope::All(at),
+        }
+    }
+
+    /// Switch the Activity tab between the requests since the last start and all of them.
+    pub fn toggle_log_scope(&mut self) {
+        self.log_all = !self.log_all;
+        self.detail_scroll = 0;
+    }
+
+    /// What the selected sandbox's kits expect refused, for the Activity tab's marks: its backend
+    /// and addons as `sbx inspect` names them, read from this catalog.
+    pub fn log_kits(&self) -> crate::expected::KitEntries {
+        let Some(sb) = self.selected() else {
+            return Vec::new();
+        };
+        let kits = (sb.backend.iter().chain(&sb.addons)).filter_map(|n| self.catalog.find_kit(n));
+        crate::expected::kit_entries(kits)
     }
 
     pub fn select_tab(&mut self, index: usize) {
@@ -12928,6 +12966,7 @@ impl App {
             mounts_state: mounts_state(),
             tab: Tab::Overview,
             detail_scroll: 0,
+            log_all: false,
             detail_full: false,
             help_scroll: 0,
             insight: Insight::default(),

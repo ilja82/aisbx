@@ -19,6 +19,7 @@
   "name": "sf-step-7",
   "network": {
     "blocked": [],
+    "expected": [],
     "foreign": [],
     "mode": "off"
   },
