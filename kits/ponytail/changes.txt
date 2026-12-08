@@ -1,3 +1,2 @@
 Updates Ponytail for OpenCode to 5.3.3; rebuild to get it.
-Built on the newest Docker shell image; Ponytail itself is unchanged, so a rebuild is optional.
 Built with Docker's maintained shell image; Ponytail itself is unchanged, so a rebuild is optional.

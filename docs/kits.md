@@ -72,7 +72,7 @@ not have. Ask the agent to install them with `sudo apt-get install`; the `web` k
   path segment, `**` across them). Blank lines and `#` lines are skipped; a line that does not parse is skipped and
   named in `aisbx kits`. A host without a port matches every port. `aisbx step` reports a blocked host it names under
   `network.expected`, and the dashboard's Activity tab marks the row *expected*. A path entry marks only a log row
-  that carries a path, and sbx 0.55.0 logs none. `codex-openai` names GitHub and its plugin catalog, `agy` Google's
+  that carries a path, and sbx 0.55.2 logs none. `codex-openai` names GitHub and its plugin catalog, `agy` Google's
   log sink; the Claude Code backends name none. Your own kits may have one too.
 - None of `changes.txt`, `harnesses.txt`, `acp.txt` and `expected-blocked.txt` is part of the kit's hash: changing
   one does not mark its sandboxes as changed.
