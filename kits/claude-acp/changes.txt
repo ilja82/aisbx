@@ -1,1 +1,2 @@
+Updates the ACP adapter claude-agent-acp to 0.115.0.
 First release: claude-agent-acp 0.113.0 on Node 22, against the workload's Claude Code, launched as aisbx-acp.

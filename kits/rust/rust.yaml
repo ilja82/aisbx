@@ -2,9 +2,9 @@
 # The Rust toolchain: a v3 mixin, its image built from rust.dockerfile.
 schemaVersion: "3"
 kind: mixin
-displayName: Rust 1.99.1
+displayName: Rust 1.100.1
 description: >-
-  Install the Rust 1.99.1 toolchain (rustc, cargo, the standard library, clippy, rustfmt) to
+  Install the Rust 1.100.1 toolchain (rustc, cargo, the standard library, clippy, rustfmt) to
   /opt/rust, so cargo builds and tests work in the sandbox. Builds go to a target folder inside
   the sandbox, never into the workspace.
 

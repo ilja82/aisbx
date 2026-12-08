@@ -4,7 +4,7 @@
 # runs. Installed without the optional packages: they are the adapter's own Claude Code binaries,
 # and the launcher points the adapter at the workload's Claude Code instead.
 FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS build
-ARG ACP_VERSION=0.113.0
+ARG ACP_VERSION=0.115.0
 RUN set -eu; \
     d=/out/usr/local/lib/aisbx/claude-acp; \
     mkdir -p "$d"; \
