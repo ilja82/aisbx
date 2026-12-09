@@ -42,6 +42,17 @@ pub fn host_skills_warning(addons: &[String]) -> Option<String> {
     })
 }
 
+/// `kit-add-reuse`: the line `aisbx up --kit` prints on stderr, once per run, before it adds
+/// `kits` to the existing sandbox `name` with `sbx kit add`, which sbx 0.56.0 deprecates.
+pub fn kit_add_reuse_warning(name: &str, kits: &[&str]) -> String {
+    format!(
+        "aisbx: adding {} to the existing sandbox {name} is deprecated, as sbx deprecates `sbx \
+         kit add`: run `aisbx rm {name}`, then `aisbx up` with every --kit; see \
+         docs/deprecations.md#kit-add-reuse",
+        kits.join(", ")
+    )
+}
+
 /// `host-skills`: what the details pane says of a sandbox whose kits (`addons`) hold it, beside
 /// the action that removes it (the kits editor); `None` for one without it.
 pub fn host_skills_note(addons: &[String]) -> Option<&'static str> {
@@ -273,6 +284,21 @@ mod tests {
         assert_eq!(step_protocol_busy_exit(Some(1)), 3);
         assert_eq!(step_protocol_busy_exit(Some(2)), 5);
         assert_eq!(step_protocol_busy_exit(None), 5);
+    }
+
+    #[test]
+    fn kit_add_reuse_warning_names_the_kits_the_replacement_and_the_row() {
+        let line = kit_add_reuse_warning("box", &["rtk", "jdk25"]);
+        assert!(
+            line.starts_with("aisbx: adding rtk, jdk25 to the existing sandbox box"),
+            "{line}"
+        );
+        assert!(line.contains("`aisbx rm box`, then `aisbx up`"), "{line}");
+        assert!(!line.contains("  "), "{line}");
+        assert!(
+            line.ends_with("docs/deprecations.md#kit-add-reuse"),
+            "{line}"
+        );
     }
 
     #[test]

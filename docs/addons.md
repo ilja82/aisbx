@@ -8,9 +8,8 @@ Add an addon in one of these ways:
 
 - Tick it in the create wizard (`n`). A new Claude Code sandbox has the status line ticked already, under *More
   options*.
-- Press `e` on a sandbox. `jdk25`, `rtk`, `statusline` and `swiftlint` join a running sandbox.
-- All other addons join only at creation or with a rebuild, because they have network rules or host folders. See
-  [Names, kits and rebuilds](sandboxes.md#names-kits-and-rebuilds).
+- Press `e` on a sandbox. That rebuilds it with the new kits, because sbx adds kits only when it creates a sandbox.
+  See [Adding and removing kits](sandboxes.md#adding-and-removing-kits-e).
 
 The wizard lists the host-folder kits first, under *Host caches*: `host-gradle`, `host-gradle-properties`, `host-maven`, `host-npm`
 and `host-pip`. A kit that finds no folder on this host is greyed out and shows what it looked for.

@@ -5,8 +5,6 @@ use aisbx_core::app::{App, KitsEffect, KitsRow, RebuildCause, Screen};
 use aisbx_core::model;
 use eframe::egui;
 
-use aisbx_core::create;
-
 use crate::controls::{self, Badge, Item, Mark};
 use crate::form::{self, Rows};
 use crate::{page, theme, wizard};
@@ -39,9 +37,8 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
         let color = match effect {
             KitsEffect::Rebuild(
                 RebuildCause::Models | RebuildCause::Kits | RebuildCause::OtherCheckout,
-            )
-            | KitsEffect::KitAddRefused(_) => theme::warn(dark),
-            KitsEffect::KitAdd | KitsEffect::NoChanges => ui.visuals().text_color(),
+            ) => theme::warn(dark),
+            KitsEffect::NoChanges => ui.visuals().text_color(),
         };
         let note = effect.note(kits.history()).join(" ");
         ui.add(egui::Label::new(theme::with_code(ui, &note, |t| t.color(color))).wrap());
@@ -67,7 +64,6 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
         .unwrap_or_default();
     page::body(ui, "kits", &format!("Kits — {label}"), &subtitle, |ui| {
         // The wizard's items, badges and groups; what Apply would change is a badge too.
-        let add_later = wizard::sentence(create::ADD_LATER);
         let addons = rows.iter().filter_map(|row| match row {
             KitsRow::Addon(i) => Some(*i),
             _ => None,
@@ -105,12 +101,6 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
                                 color: theme::danger(dark),
                             }),
                             _ => {}
-                        }
-                        if addon.create_time_reason().is_none() {
-                            badges.push(Badge {
-                                text: &add_later,
-                                color: theme::running(dark),
-                            });
                         }
                         let item = Item {
                             mark: Mark::Check,

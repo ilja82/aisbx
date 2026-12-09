@@ -45,6 +45,8 @@ fn with_stored_token(app: &mut App, name: &str) {
                 env: String::new(),
                 placeholder: sbx::named_token_placeholder(name),
                 masked: "***".into(),
+                headers: Vec::new(),
+                header_binding: String::new(),
             },
         ],
     });

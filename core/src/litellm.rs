@@ -1139,7 +1139,8 @@ fn descriptor(
          #\n\
          {about}\
          #\n\
-         #   sbx secret set-custom --host {host} --placeholder {ph}\n\
+         #   sbx secret set-custom --host {host} --placeholder {ph} \\\n\
+         #     --header Authorization --header X-Api-Key\n\
          schemaVersion: \"3\"\n\
          kind: mixin\n\
          displayName: \"{display}\"\n\

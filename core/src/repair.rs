@@ -529,6 +529,7 @@ impl App {
             danger: true,
             confirm_label: label.into(),
             yes: false,
+            option: None,
             job: PendingJob {
                 title,
                 steps: Vec::new(),

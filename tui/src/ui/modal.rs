@@ -287,6 +287,28 @@ fn render_confirm(frame: &mut Frame, confirm: &Confirm) -> Hits {
         .map(|l| Line::from(Span::raw(l)))
         .collect();
     lines.push(Line::from(""));
+    let mut option_rows = 0..0;
+    if let Some(option) = &confirm.option {
+        let tick = if option.on { "[x] " } else { "[ ] " };
+        let text = format!(
+            "{tick}{}  ({})",
+            option.label,
+            crate::app::CONFIRM_OPTION_KEY
+        );
+        let first = lines.len() as u16;
+        for (i, part) in super::wrap_text(&text, text_width).into_iter().enumerate() {
+            let part = match i {
+                0 => part,
+                _ => format!("    {part}"),
+            };
+            lines.push(Line::from(Span::styled(
+                part,
+                Style::default().fg(theme::ACCENT),
+            )));
+        }
+        option_rows = first..lines.len() as u16;
+        lines.push(Line::from(""));
+    }
 
     let yes_style = if confirm.yes {
         theme::danger().add_modifier(Modifier::REVERSED | Modifier::BOLD)
@@ -321,26 +343,39 @@ fn render_confirm(frame: &mut Frame, confirm: &Confirm) -> Hits {
     if y >= area.bottom() {
         return Hits::new();
     }
-    vec![
+    let option_hits = option_rows.map(|row| {
         (
             Rect {
                 x,
-                y,
-                width: yes_width,
+                y: area.y + 2 + row,
+                width: text_width as u16,
                 height: 1,
             },
-            Hit::key(KeyCode::Char('y')),
-        ),
-        (
-            Rect {
-                x: x + yes_width + 3,
-                y,
-                width: 10,
-                height: 1,
-            },
-            Hit::key(KeyCode::Esc),
-        ),
-    ]
+            Hit::key(KeyCode::Char(crate::app::CONFIRM_OPTION_KEY)),
+        )
+    });
+    option_hits
+        .chain([
+            (
+                Rect {
+                    x,
+                    y,
+                    width: yes_width,
+                    height: 1,
+                },
+                Hit::key(KeyCode::Char('y')),
+            ),
+            (
+                Rect {
+                    x: x + yes_width + 3,
+                    y,
+                    width: 10,
+                    height: 1,
+                },
+                Hit::key(KeyCode::Esc),
+            ),
+        ])
+        .collect()
 }
 
 /// One line of text about the selected sandbox — a label, a port spec, a host to check — or a

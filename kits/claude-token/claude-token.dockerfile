@@ -21,8 +21,6 @@ RUN mkdir -p /home/agent/.claude/projects /home/agent/.claude/sessions /home/age
 # Marker: tells a process INSIDE the sandbox that this kit is on it (sbx exposes the kit list to
 # the host only). See kits/statusline/statusline.dockerfile for why, and who reads it.
 ENV SBX_KIT_CLAUDE_TOKEN=1
-# Set by sbx's built-in `claude` agent; tools check it.
-ENV IS_SANDBOX=1
 ENV ENABLE_TOOL_SEARCH=true \
     CLAUDE_CODE_ENABLE_AWAY_SUMMARY=0
 

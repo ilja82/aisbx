@@ -16,8 +16,9 @@ and what was skipped. Tests never read user folders: `kits::user_kit_dirs` retur
 
 ## Add a kit
 
-Copy the closest existing kit. A mixin with no network and no host folders (`jdk25`, `rtk`) can be added to a live
-sandbox. Network rules or host folders make the kit create-time only (`rust`, `web`).
+Copy the closest existing kit. The dashboard adds a kit to an existing sandbox only by a rebuild. The deprecated
+`aisbx up --kit` on an existing sandbox still runs `sbx kit add` for a mixin with no network and no host folders
+(`jdk25`, `rtk`); network rules or host folders make the kit create-time only there (`rust`, `web`).
 
 Touch every one of these, or a test or a doc table goes stale:
 
@@ -25,13 +26,14 @@ Touch every one of these, or a test or a doc table goes stale:
   `harnesses.txt` if the kit works only with some agents. Set the marker `ENV SBX_KIT_<NAME>=1`. An ACP kit adds
   `acp.txt`, installs the launcher `/usr/local/bin/aisbx-acp`, and goes into `kits::HEADLESS_ONLY`.
 - `core/src/kits.rs`, `the_shipped_kits_report_why_they_are_create_time_only`: add the kit to the create-time
-  list with its reason, to the add-able list, or (a headless-only kit) to `HEADLESS_ONLY`.
+  list with its reason, to the add-able list (what `aisbx up --kit` still adds to an existing sandbox), or (a
+  headless-only kit) to `HEADLESS_ONLY`.
 - `README.md`: the addon table.
 - `docs/kits.md`: the kit table.
-- `docs/addons.md`: a section for the kit, and the add-able list at the top if the kit can be added live.
+- `docs/addons.md`: a section for the kit.
 - `docs/network.md`: the allow-list table. Kits that allow nothing go in the `nothing` row.
-- `docs/sandboxes.md`: the table of what `e` (add a kit) does.
-- An add-able kit adds a row to the TUI's kit list, which can push rows off screen in `tui/src/ui/mod.rs` tests.
+- Each kit the dashboard offers adds a row to the TUI's kit list, which can push rows off screen in
+  `tui/src/ui/mod.rs` tests.
 
 ## Test a kit's image
 

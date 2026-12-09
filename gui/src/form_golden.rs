@@ -443,6 +443,8 @@ fn stored_token(app: &mut App) {
                 env: String::new(),
                 placeholder: sbx::named_token_placeholder("private"),
                 masked: "***".into(),
+                headers: Vec::new(),
+                header_binding: String::new(),
             },
         ],
     });
@@ -1462,25 +1464,15 @@ fn a_field_edits_the_way_the_platforms_fields_do() {
 }
 
 #[test]
-fn the_kits_step_marks_the_kits_that_can_go_in_later() {
+fn the_kits_step_marks_no_kit_and_says_that_a_later_add_rebuilds() {
     let mut w = open_form();
     run(&mut w, &[Do::Walk(CreateStep::Kits)]);
     w.frame(Vec::new());
-    let badge = sentence_case(aisbx_core::create::ADD_LATER);
-    let marked: Vec<f32> = (w.drawn_at.iter())
-        .filter(|(t, _)| *t == badge)
-        .map(|(_, r)| r.center().y)
-        .collect();
-    let later: Vec<&str> = (w.app.catalog.addons.iter())
-        .filter(|a| a.create_time_reason().is_none())
-        .filter(|a| a.kit.name != aisbx_core::create::STATUS_LINE_KIT)
-        .map(|a| a.kit.display_name.as_str())
-        .collect();
-    assert_eq!(marked.len(), later.len(), "{later:?}: {:?}", w.drawn);
-    for name in later {
-        let title = text_from(&w, name, 0.0).center().y;
-        assert!(marked.iter().any(|y| (y - title).abs() < 6.0), "{name}");
-    }
+    assert!(
+        !w.drawn.iter().any(|t| t.contains("add later")),
+        "{:?}",
+        w.drawn
+    );
     let gloss = sentence_case(aisbx_core::create::ADD_LATER_GLOSS);
     assert!(w.drawn.contains(&gloss), "{:?}", w.drawn);
 }

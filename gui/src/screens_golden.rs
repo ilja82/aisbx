@@ -634,20 +634,13 @@ fn the_notes_of_a_sandbox_with_ram_volumes_say_the_history_goes() {
 
 /// Also: a ticked kit carries *Adding*, and a click on an item ticks it through core.
 #[test]
-fn the_kits_editor_marks_the_kits_that_can_be_added_later() {
+fn the_kits_editor_marks_no_kit_as_one_to_add_later() {
     let sb = model::sample("box", Some("claude-anthropic"), &[]);
     let mut app = App::for_test(Catalog::load().unwrap(), vec![sb]);
     app.open_kits("box");
-    let later = app
-        .catalog
-        .addons
-        .iter()
-        .filter(|a| a.create_time_reason().is_none())
-        .count();
-    assert!(later > 0, "jdk25, rtk and statusline can be added later");
     let mut w = Win::new(app);
     let count = |w: &Win, text: &str| w.drawn.iter().filter(|t| t.as_str() == text).count();
-    assert_eq!(count(&w, "Can add later"), later, "{:?}", w.drawn);
+    assert_eq!(count(&w, "Can add later"), 0, "{:?}", w.drawn);
     assert!(!w.drawn.iter().any(|t| t.contains("needs a rebuild")));
     assert_eq!(count(&w, "Adding"), 0);
 
@@ -717,7 +710,7 @@ fn a_kit_in_the_kits_editor_says_what_it_costs_under_the_pointer() {
         Screen::Kits(form) => form.help(&app.catalog, KitsRow::Addon(headroom.unwrap())),
         other => panic!("the kits editor is open: {other:?}"),
     };
-    let cost = aisbx_core::create::ONLY_NOW_NOTE;
+    let cost = "Adding it rebuilds the sandbox.";
     assert!(help.text.starts_with(cost), "{}", help.text);
     let mut w = Win::new(app);
     let name = w.app.catalog.addons[headroom.unwrap()]
@@ -1837,4 +1830,33 @@ fn the_folders_screen_switches_a_companion_folder() {
     w.frame(Vec::new());
     assert_eq!(kept(), Some(Decision::Declined));
     std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn a_confirmation_draws_its_option_as_a_box_that_a_click_or_o_ticks() {
+    let sb = model::sample("box", Some("claude-anthropic"), &[]);
+    let mut app = App::for_test(Catalog::load().unwrap(), vec![sb]);
+    app.volumes = Some(vec![aisbx_core::sbx::Volume {
+        name: "v-box".into(),
+        sandbox_name: "box".into(),
+        path: "/home/agent/.claude/projects".into(),
+        size: "2g".into(),
+        in_use: true,
+    }]);
+    app.perform(aisbx_core::actions::Action::Delete);
+    let ticked = |w: &Win| match &w.app.modal {
+        Some(Modal::Confirm(c)) => c.option.as_ref().expect("the volumes' box").on,
+        _ => panic!("the confirmation closed: {:?}", w.app.modal),
+    };
+    let mut w = Win::new(app);
+    assert!(!ticked(&w));
+    let label = match &w.app.modal {
+        Some(Modal::Confirm(c)) => c.option.as_ref().unwrap().label.clone(),
+        _ => unreachable!(),
+    };
+    let pos = drawn_at(&mut w, &label);
+    click(&mut w, pos);
+    assert!(ticked(&w), "a click on the label ticks the box");
+    w.frame(vec![pressed(Key::O, Modifiers::NONE)]);
+    assert!(!ticked(&w), "O unticks it");
 }

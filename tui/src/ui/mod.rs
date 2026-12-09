@@ -543,12 +543,18 @@ fn modal_hints(modal: &Modal) -> Vec<(&'static str, &'static str, KeyCode)> {
             ("↑↓", "scroll", KeyCode::Down),
             ("esc", "close", KeyCode::Esc),
         ],
-        Modal::Confirm(_) => vec![
-            ("←→/tab", "choose", KeyCode::Tab),
-            ("↵", "answer", KeyCode::Enter),
-            ("y", "confirm", KeyCode::Char('y')),
-            ("esc", "cancel", KeyCode::Esc),
-        ],
+        Modal::Confirm(confirm) => {
+            let mut hints = vec![
+                ("←→/tab", "choose", KeyCode::Tab),
+                ("↵", "answer", KeyCode::Enter),
+                ("y", "confirm", KeyCode::Char('y')),
+            ];
+            if confirm.option.is_some() {
+                hints.push(("o", "tick", KeyCode::Char(crate::app::CONFIRM_OPTION_KEY)));
+            }
+            hints.push(("esc", "cancel", KeyCode::Esc));
+            hints
+        }
         // ↵ is named by what answering does — `rename`, `publish`, `store` — as the GUI's button.
         Modal::Prompt(prompt) => vec![
             ("↵", prompt.verb(), KeyCode::Enter),
@@ -1836,10 +1842,15 @@ mod tests {
             Some(setting(crate::sbx::CLAUDE_REMOTE_CONTROL, true)),
             Some(setting(crate::sbx::TLS_POST_QUANTUM, false)),
             Some(setting(crate::sbx::CLONE_ORIGIN_FROM_SOURCE, true)),
+            Some(aisbx_core::testkit::text_setting(
+                crate::sbx::SECRET_ALLOW_PLAINTEXT_HTTP,
+                "localhost",
+            )),
         ];
         form.skills = Some(aisbx_core::testkit::skills_default("readonly"));
         let screen = super::tests_support::render_at(&mut app, 110, 30);
-        let [telemetry, copy, paste, fuse, chrome, remote, tls, origin] = crate::app::SETTINGS;
+        let [telemetry, copy, paste, fuse, chrome, remote, tls, origin, keys] =
+            crate::app::SETTINGS;
         for text in [
             "Settings",
             telemetry.label,
@@ -1858,6 +1869,7 @@ mod tests {
             tls.meaning(false),
             origin.label,
             origin.meaning(true),
+            keys.label,
             crate::app::SKILLS_DEFAULT_LABEL,
             "read-only",
             "Close",
@@ -1870,6 +1882,7 @@ mod tests {
             (fuse.label, "on"),
             (tls.label, "off"),
             (origin.label, "on"),
+            (keys.label, "on"),
         ] {
             let line = (screen.lines())
                 .find(|l| l.contains(label))
@@ -3858,6 +3871,46 @@ mod tests {
     }
 
     #[test]
+    fn a_confirmation_draws_its_option_and_a_click_or_o_ticks_it() {
+        let mut app = app_with(populated());
+        app.modal = Some(Modal::Confirm(Confirm {
+            title: "Delete sandbox".into(),
+            body: vec!["claude-anthropic-proj".into()],
+            danger: true,
+            confirm_label: "Delete".into(),
+            yes: false,
+            option: Some(crate::app::ConfirmOption {
+                label: "Also delete the agent's earlier sessions".into(),
+                on: false,
+                steps: Vec::new(),
+            }),
+            job: PendingJob {
+                title: "t".into(),
+                steps: Vec::new(),
+                post: PostJob::default(),
+                fallback: None,
+                fallback_hint: None,
+            },
+        }));
+        let ticked = |app: &App| match &app.modal {
+            Some(Modal::Confirm(c)) => c.option.as_ref().unwrap().on,
+            _ => panic!("the confirmation closed"),
+        };
+        let buffer = buffer_at(&mut app, 100, 30);
+        let found = lines_with(&buffer, "[ ] Also delete the agent's earlier sessions  (o)");
+        assert_eq!(found.len(), 1, "the unticked option, with its key");
+        assert!(!lines_with(&buffer, "tick").is_empty(), "the hint names o");
+        click_at(&mut app, found[0]);
+        assert!(ticked(&app), "a click ticks it");
+        let buffer = buffer_at(&mut app, 100, 30);
+        assert_eq!(lines_with(&buffer, "[x] Also delete").len(), 1);
+        app.on_key(KeyEvent::from(KeyCode::Char(
+            crate::app::CONFIRM_OPTION_KEY,
+        )));
+        assert!(!ticked(&app), "o unticks it");
+    }
+
+    #[test]
     fn renders_every_modal() {
         let mut app = app_with(populated());
 
@@ -3874,6 +3927,7 @@ mod tests {
             danger: true,
             confirm_label: "Delete".into(),
             yes: true,
+            option: None,
             job: PendingJob {
                 title: "t".into(),
                 steps: Vec::new(),
@@ -4003,6 +4057,8 @@ mod tests {
                 env: String::new(),
                 placeholder: crate::litellm::placeholder("acme"),
                 masked: "***".into(),
+                headers: Vec::new(),
+                header_binding: String::new(),
             }],
         });
         let screen = super::tests_support::render_at(&mut app, 110, 40);
@@ -4122,6 +4178,8 @@ mod tests {
                     env: String::new(),
                     placeholder: crate::sbx::named_token_placeholder(name),
                     masked: "***".into(),
+                    headers: Vec::new(),
+                    header_binding: String::new(),
                 })
                 .collect(),
         });
@@ -4703,95 +4761,40 @@ mod tests {
     }
 
     #[test]
-    fn the_kits_step_marks_only_now_quietly_in_one_column() {
+    fn the_kits_step_marks_no_kit_and_says_that_a_later_add_rebuilds() {
         let mut app = app_with(Vec::new());
         open_wizard(&mut app, CreateStep::Kits);
         let buffer = buffer_at(&mut app, 110, 40);
-        // The kit rows' markers; the step's heading names the marker too.
-        let marked: Vec<(u16, u16)> = lines_with(&buffer, crate::create::ONLY_NOW)
-            .into_iter()
-            .filter(|(_, y)| column_of(&buffer, *y, "[ ] ").is_some())
-            .collect();
-        let only_now = app
-            .catalog
-            .addons
-            .iter()
-            .filter(|a| a.create_time_only() && !a.kit.deprecated())
-            .count();
-        assert_eq!(
-            marked.len(),
-            only_now,
-            "one per kit that cannot be added later"
-        );
-        let (column, cursor) = marked[0];
-        for (x, y) in &marked {
-            assert_eq!(*x, column, "line {y}: one column");
-            let muted = match *y == cursor {
-                true => theme::ON_SELECTION,
-                false => theme::MUTED,
-            };
-            assert_eq!(buffer[(*x, *y)].fg, muted, "line {y}: muted");
-        }
-        assert!(lines_with(&buffer, "] statusline ").is_empty());
-        for kit in ["jdk25", "rtk"] {
-            let (_, y) = lines_with(&buffer, &format!("] {kit} "))[0];
-            assert!(
-                column_of(&buffer, y, crate::create::ONLY_NOW).is_none(),
-                "{kit} can be added later"
-            );
-        }
-        // The first row has the cursor: its reason follows it.
+        assert!(lines_with(&buffer, "only now").is_empty());
         let screen = super::tests_support::render_at(&mut app, 110, 40);
-        let first = app
-            .catalog
-            .addons
-            .iter()
-            .find(|a| a.kit.name == "host-gradle");
-        assert!(first.and_then(|a| a.create_time_reason()).is_some());
-        let note = crate::create::ONLY_NOW_NOTE;
-        assert!(strip_text(&screen).contains(note), "{screen}");
+        assert!(
+            screen.contains("adding a kit later rebuilds the sandbox"),
+            "{screen}"
+        );
     }
 
     #[test]
-    fn the_kits_editor_marks_create_time_kits_quietly_in_one_column() {
+    fn the_kits_editor_marks_each_change_and_no_kit_as_create_time_only() {
         let mut app = app_with(populated());
         app.open_kits("claude-anthropic-proj");
         let index = |app: &App, name: &str| {
             let addons = &app.catalog.addons;
             addons.iter().position(|a| a.kit.name == name).unwrap()
         };
-        let (rtk, web, jdk) = (index(&app, "rtk"), index(&app, "web"), index(&app, "jdk25"));
-        let catalog = std::sync::Arc::clone(&app.catalog);
+        let (rtk, web) = (index(&app, "rtk"), index(&app, "web"));
         if let Screen::Kits(form) = &mut app.screen {
             form.addons[rtk] = false;
             form.addons[web] = true;
-            // The cursor on jdk25, which carries no marker: a row's place is not its kit's index.
-            let rows = form.rows(&catalog);
-            let jdk_row = crate::app::KitsRow::Addon(jdk);
-            form.focus = rows.iter().position(|r| *r == jdk_row).unwrap();
         }
         let buffer = buffer_at(&mut app, 110, 40);
-        let (_, cursor) = lines_with(&buffer, "› [x] jdk25")
-            .into_iter()
-            .chain(lines_with(&buffer, "›[x] jdk25"))
-            .next()
-            .expect("the cursor is on jdk25");
-        assert!(column_of(&buffer, cursor, "needs a rebuild").is_none());
-        let marked: Vec<(u16, u16)> = lines_with(&buffer, "needs a rebuild")
-            .into_iter()
-            .filter(|(_, y)| column_of(&buffer, *y, "] ").is_some())
-            .collect();
-        let create_time = app.catalog.addons.iter().filter(|a| !a.kit.deprecated());
-        let create_time = create_time.filter(|a| a.create_time_only()).count();
-        assert_eq!(marked.len(), create_time, "one per create-time kit");
-        for (x, y) in &marked {
-            assert_eq!(*x, marked[0].0, "line {y}: one column");
-            assert_eq!(buffer[(*x, *y)].fg, theme::MUTED, "line {y}: muted");
-        }
-        let (add, _) = lines_with(&buffer, "+ add")[0];
-        let (remove, _) = lines_with(&buffer, "− remove")[0];
-        assert_eq!(add, remove, "web is create-time only, rtk is not");
-        assert!(add > marked[0].0, "the change comes after the marker");
+        assert!(lines_with(&buffer, "needs a rebuild").is_empty());
+        assert_eq!(lines_with(&buffer, "+ add").len(), 1, "web");
+        assert_eq!(lines_with(&buffer, "− remove").len(), 1, "rtk");
+        let screen = super::tests_support::render_at(&mut app, 110, 40);
+        assert!(
+            screen.contains("Applying this rebuilds the sandbox"),
+            "{screen}"
+        );
     }
 
     #[test]

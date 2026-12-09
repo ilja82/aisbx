@@ -71,7 +71,8 @@ fn descriptor(token: &str) -> String {
          # can carry this kit — they all authenticate as that one account, and re-storing the token\n\
          # under the same placeholder rotates it for all of them at once, with nothing rebuilt.\n\
          #\n\
-         #   sbx secret set-custom --host {host} --placeholder {placeholder}\n\
+         #   sbx secret set-custom --host {host} --placeholder {placeholder} \\\n\
+         #     --header Authorization --header X-Api-Key\n\
          schemaVersion: \"3\"\n\
          kind: mixin\n\
          displayName: \"Setup token: {token}\"\n\

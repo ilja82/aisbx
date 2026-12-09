@@ -142,6 +142,8 @@ pub fn sample_secrets() -> crate::sbx::Secrets {
         env: env.into(),
         placeholder,
         masked: "sk-ant********".into(),
+        headers: Vec::new(),
+        header_binding: String::new(),
     };
     crate::sbx::Secrets {
         services: vec![
@@ -169,6 +171,8 @@ pub fn sample_secrets() -> crate::sbx::Secrets {
                 env: "SOME_API_KEY".into(),
                 placeholder: "someone-elses-secret".into(),
                 masked: "sk***".into(),
+                headers: Vec::new(),
+                header_binding: String::new(),
             },
         ],
     }
@@ -209,6 +213,22 @@ pub fn connection(name: &str, url: &str) -> crate::litellm::Connection {
 
 /// A boolean sbx setting as `sbx settings get --json` reports it, with sbx's default: `true` for
 /// `sandbox.fuse`, else `false`.
+/// A string setting as `sbx settings get --json` reports it, `none` its default.
+pub fn text_setting(key: &str, value: &str) -> crate::sbx::Setting {
+    crate::sbx::Setting {
+        key: key.into(),
+        value: serde_json::Value::String(value.into()),
+        default: serde_json::Value::String("none".into()),
+        source: match value == "none" {
+            true => "default".into(),
+            false => "override".into(),
+        },
+        requires_restart: false,
+        env_var: String::new(),
+        description: String::new(),
+    }
+}
+
 pub fn bool_setting(key: &str, value: bool) -> crate::sbx::Setting {
     let default = key == crate::sbx::SANDBOX_FUSE;
     crate::sbx::Setting {
@@ -253,6 +273,8 @@ pub fn litellm_key(name: &str, host: &str) -> crate::sbx::CustomSecret {
         env: String::new(),
         placeholder: crate::litellm::placeholder(name),
         masked: "sk-l********".into(),
+        headers: Vec::new(),
+        header_binding: String::new(),
     }
 }
 

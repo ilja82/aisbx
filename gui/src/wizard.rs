@@ -1161,7 +1161,6 @@ fn kits_step(ui: &mut egui::Ui, at: &mut Draw<'_, '_>) {
     let order = form.kit_step_addons(catalog);
     let host = |i: usize| form.kits.host.get(i).is_some_and(Option::is_some);
     let (hosts, others): (Vec<usize>, Vec<usize>) = order.into_iter().partition(|i| host(*i));
-    let add_later = sentence(create::ADD_LATER);
     for (title, gloss, kits) in [
         (HOST_CACHES, "Read-only, from this computer.", hosts),
         (ADDITIONAL_KITS, "", others),
@@ -1182,14 +1181,7 @@ fn kits_step(ui: &mut egui::Ui, at: &mut Draw<'_, '_>) {
                     let row = WizardRow::Field(CreateRow::Addon(i));
                     let found = form.kits.host.get(i).and_then(Option::as_ref);
                     let detail = addon.detail(found);
-                    let mut badges = Vec::new();
-                    // Mark the exceptions: the step's gloss says that most kits go in only now.
-                    if addon.create_time_reason().is_none() {
-                        badges.push(Badge {
-                            text: &add_later,
-                            color: theme::running(dark),
-                        });
-                    }
+                    let badges = Vec::new();
                     let item = Item {
                         mark: Mark::Check,
                         title: &addon.kit.display_name,

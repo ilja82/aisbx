@@ -1,3 +1,4 @@
+sbx itself now marks the sandbox for tools that check IS_SANDBOX, so the kit no longer sets it.
 npm 10 replaces Ubuntu's npm 9.2.0, which broke off large installs such as mermaid-cli with ECONNRESET.
 The shared skills you switched off stay out of the agent, also at a plain sbx run start.
 Claude Code no longer asks at start whether to make auto mode the default permission mode.

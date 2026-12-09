@@ -30,10 +30,10 @@ Select a sandbox, then press the key. In `aisbx-ui`, click the button of the sam
 | Create a sandbox | `n` | the [create wizard](#the-create-wizard), then `sbx create` |
 | Start the agent | `↵`, then *Run sandbox* in [Start options](#start-options) (`shift-↵` or `!` starts at once) | `sbx run` |
 | Open a shell | `x` | `sbx exec` |
-| Add or remove kits | `e` | `sbx kit add`, or a rebuild |
+| Add or remove kits | `e` | a rebuild: `sbx rm --force` and `sbx create` |
 | Rebuild | `R` | `sbx rm --force` and `sbx create` |
 | Answer network requests | `y` | `sbx policy approval respond` |
-| Stop / delete | `s` / `d` | `sbx stop` / `sbx rm --force` |
+| Stop / delete | `s` / `d` | `sbx stop` / `sbx rm --force`, and `sbx volume rm -f` if you tick it |
 
 [Keys](#keys) lists every key. Press `?` in the dashboard for the same list.
 
@@ -101,7 +101,7 @@ This text version shows more row states: a setup token, a LiteLLM connection, an
 foreign kit.
 
 ```text
- aisbx  ~/my-project   ● 2 of 4 running                    ⚑ 1 approval waiting    sbx v0.55.2
+ aisbx  ~/my-project   ● 2 of 4 running                    ⚑ 1 approval waiting    sbx v0.56.0
  Sandboxes ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   This folder  ~/my-project   2 sandboxes ───────────────────────────────────────────────────
   ▌● My private Claude Code              Claude Code · token private  running · 1 session
@@ -189,7 +189,7 @@ Each sandbox is one row of three columns. The columns line up down the list.
 | `t` | *MCP servers*: the [MCP servers](sandboxes.md#mcp-servers) registered on this computer, each with whether this sandbox has it loaded; `space` loads or unloads one |
 | `f` | [the folders this sandbox mounts](sandboxes.md#a-sandboxs-own-folders-f) beside its workspace: add one, switch its access (`←→`) or drop it (`d`), switch a host folder for this sandbox (`Space`), then *Apply* to rebuild |
 | `F` | [the host folders sandboxes mount](sandboxes.md#host-folders-f-and-companionjson): add, edit (`↵`) or delete (`d`) one, or [switch it on or off](sandboxes.md#switching-host-folders-on-and-off) for all sandboxes (`Space`); [sync](sandboxes.md#syncing-a-git-folder) a git folder (`s`); [approve or decline](sandboxes.md#approving-the-companionjson-folders) each folder of this folder's `companion.json` (`Space`) |
-| `T` | sbx's settings for this host: [telemetry](network.md#sbxs-own-telemetry-t), [clipboard copy and image paste](sandboxes.md#the-host-clipboard-t), [FUSE](sandboxes.md#fuse-filesystems-t), [Claude in Chrome and Remote Control](sandboxes.md#claude-in-chrome-and-remote-control-t), [post-quantum TLS](sandboxes.md#post-quantum-tls-t) and the [clone origin](sandboxes.md#fetching-your-commits-into-a-clone-t), each turned on or off with `↵`, and the [skills default](skills.md#share-modes): `↵`, `←` and `→` switch it between off and read-only, and `w` asks before it makes it read-write |
+| `T` | sbx's settings for this host: [telemetry](network.md#sbxs-own-telemetry-t), [clipboard copy and image paste](sandboxes.md#the-host-clipboard-t), [FUSE](sandboxes.md#fuse-filesystems-t), [Claude in Chrome and Remote Control](sandboxes.md#claude-in-chrome-and-remote-control-t), [post-quantum TLS](sandboxes.md#post-quantum-tls-t), the [clone origin](sandboxes.md#fetching-your-commits-into-a-clone-t) and [local keys](local.md#the-key-and-the-network), each turned on or off with `↵`, and the [skills default](skills.md#share-modes): `↵`, `←` and `→` switch it between off and read-only, and `w` asks before it makes it read-write |
 | `p` / `u` | [publish / unpublish a port](sandboxes.md#ports-p--u) |
 | `L` | LiteLLM sandboxes: fetch the connection's [model list](litellm.md#the-gateways-model-list) now |
 | `b` | [keep the sandbox running](sandboxes.md#keeping-a-sandbox-running-b) after its sessions end, or rebuild it back |
@@ -277,7 +277,7 @@ Leave `repair.json` in the backup; it describes the backup, not application stat
 
 ### Long-running work
 
-Long-running work (`sbx create`, `sbx kit add`, `sbx rm`, …) runs in the background.
+Long-running work (`sbx create`, `sbx rm`, `sbx volume rm`, …) runs in the background.
 
 - A panel streams sbx's output. A line too long for the panel goes on under itself instead of being cut.
 - The panel's bottom edge shows a spinner, the running step, the number of steps and how long the job has run.
@@ -359,8 +359,7 @@ like a setup assistant. In both, click a step to go there.
    - You cannot tick a host cache that this host has nothing for.
    - The step shows only the addons that work with the harness you picked: headroom for Claude Code, RTK and
      Ponytail for Claude Code and OpenCode. The status line is under *More options* on the next step.
-   - Most kits can be added only now: adding one later means a rebuild. The terminal marks those *only now*. The
-     window marks the few that can be added later, *Can add later*.
+   - Adding a kit later rebuilds the sandbox, so tick what the project needs now.
 6. **Workspace and options**: the label, where the agent starts, more folders to mount, clone mode,
    *`.git` read-only* and *Skills*. *Skills* is a fold. It holds the agent's *access* to the shared skills store
    ([Share modes](skills.md#share-modes)) and a switch per skill of the store, for this sandbox alone
@@ -492,7 +491,7 @@ sandbox starts with, each option with its switch. *Run sandbox* has the focus, s
 
 | Section | A switch does | Same as |
 | --- | --- | --- |
-| Kits | adds the kit (`sbx kit add`), or rebuilds the sandbox without it, after the rebuild's confirmation | `e`, *Apply* |
+| Kits | rebuilds the sandbox with or without the kit, after the rebuild's confirmation | `e`, *Apply* |
 | Skills | switches the store skill for this sandbox; it applies at the next start | `i` |
 | MCP servers | loads or unloads the server (`sbx mcp load` / `unload`) | `t` |
 | Host folders | the folders this sandbox alone mounts, each on: switching one off drops it from the sandbox's list (`f` adds it again); then each folder of the host list, switched for this sandbox only. Either asks before the rebuild that mounts the folders | `f`, *Apply* |
@@ -546,6 +545,6 @@ The details pane shows the selected sandbox in seven tabs. Press `tab` or `1`…
 - It measures a running sandbox only while the tab is on screen, because each probe is a session that keeps the
   sandbox alive. CPU load needs two readings.
 - **Created** and **last used** are sbx's own `created_at` and `last_used_at`. Created is the time of the
-  *container's* creation, so a `sbx kit add`, which swaps the container, moves it.
+  *container's* creation, so a rebuild moves it, and so does a `sbx kit add`, which swaps the container.
 - Last used is the one timestamp a stopped sandbox has. Check it before you
   [prune the stopped sandboxes](sandboxes.md#prune-stopped-sandboxes-p) with `P`.

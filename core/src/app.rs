@@ -2073,12 +2073,14 @@ pub enum ConnPlan {
     Confirm(Box<Confirm>),
 }
 
-/// One sbx setting the settings screen offers: a boolean, with what each value means.
+/// One sbx setting the settings screen offers: two values, with what each means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SettingSpec {
     pub key: &'static str,
     /// The row's label.
     pub label: &'static str,
+    /// The value sbx stores for `true`, then for `false`: [`BOOLEAN`] for a boolean setting.
+    pub stored: [&'static str; 2],
     /// The state word for `true`, then for `false`.
     pub words: [&'static str; 2],
     /// What `true` means, then `false`.
@@ -2090,7 +2092,26 @@ pub struct SettingSpec {
     pub cautious: Option<bool>,
 }
 
+/// [`SettingSpec::stored`] of a boolean setting.
+pub const BOOLEAN: [&str; 2] = ["true", "false"];
+
 impl SettingSpec {
+    /// The screen's `true` or `false` for what sbx reports; `None` for a value it does not offer.
+    pub fn decode(&self, value: &serde_json::Value) -> Option<bool> {
+        match value {
+            serde_json::Value::Bool(b) if self.stored == BOOLEAN => Some(*b),
+            serde_json::Value::String(text) => {
+                (self.stored.iter()).position(|s| s == text).map(|i| i == 0)
+            }
+            _ => None,
+        }
+    }
+
+    /// What `sbx settings set` stores for `value`.
+    pub fn stored(&self, value: bool) -> &'static str {
+        self.stored[usize::from(!value)]
+    }
+
     /// The state word for `value`.
     pub fn word(&self, value: bool) -> &'static str {
         self.words[usize::from(!value)]
@@ -2122,10 +2143,11 @@ pub enum SettingTone {
 }
 
 /// The settings the screen offers, in its order.
-pub const SETTINGS: [SettingSpec; 8] = [
+pub const SETTINGS: [SettingSpec; 9] = [
     SettingSpec {
         key: sbx::TELEMETRY_DISABLED,
         label: "telemetry",
+        stored: BOOLEAN,
         words: ["off", "on"],
         meanings: [
             "sbx sends no usage data to Docker",
@@ -2138,6 +2160,7 @@ pub const SETTINGS: [SettingSpec; 8] = [
     SettingSpec {
         key: sbx::CLIPBOARD_TEXT_COPY,
         label: "clipboard copy",
+        stored: BOOLEAN,
         words: ["on", "off"],
         meanings: [
             "a sandbox can copy text to your clipboard",
@@ -2151,6 +2174,7 @@ pub const SETTINGS: [SettingSpec; 8] = [
     SettingSpec {
         key: sbx::CLIPBOARD_IMAGE_PASTE,
         label: "image paste",
+        stored: BOOLEAN,
         words: ["on", "off"],
         meanings: [
             "Ctrl+V pastes images from your clipboard into the agent",
@@ -2164,6 +2188,7 @@ pub const SETTINGS: [SettingSpec; 8] = [
     SettingSpec {
         key: sbx::SANDBOX_FUSE,
         label: "FUSE",
+        stored: BOOLEAN,
         words: ["on", "off"],
         meanings: [
             "new sandboxes can mount FUSE file systems; sbx's default",
@@ -2178,6 +2203,7 @@ pub const SETTINGS: [SettingSpec; 8] = [
     SettingSpec {
         key: sbx::CLAUDE_CHROME,
         label: "Claude in Chrome",
+        stored: BOOLEAN,
         words: ["on", "off"],
         meanings: [
             "Claude Code signed in with /login can use your Chrome tabs",
@@ -2193,6 +2219,7 @@ pub const SETTINGS: [SettingSpec; 8] = [
     SettingSpec {
         key: sbx::CLAUDE_REMOTE_CONTROL,
         label: "Remote Control",
+        stored: BOOLEAN,
         words: ["on", "off"],
         meanings: [
             "Claude Code's /remote-control can sign in from a sandbox",
@@ -2207,6 +2234,7 @@ pub const SETTINGS: [SettingSpec; 8] = [
     SettingSpec {
         key: sbx::TLS_POST_QUANTUM,
         label: "post-quantum TLS",
+        stored: BOOLEAN,
         words: ["on", "off"],
         meanings: [
             "sbx's own HTTPS connections offer post-quantum key exchange; sbx's default",
@@ -2221,6 +2249,7 @@ pub const SETTINGS: [SettingSpec; 8] = [
     SettingSpec {
         key: sbx::CLONE_ORIGIN_FROM_SOURCE,
         label: "clone origin",
+        stored: BOOLEAN,
         words: ["on", "off"],
         meanings: [
             "in clone mode, git fetch origin gets your commits from this computer",
@@ -2231,6 +2260,24 @@ pub const SETTINGS: [SettingSpec; 8] = [
                Otherwise, origin is the origin URL of your repository. A change takes effect when \
                a sandbox starts.",
         cautious: None,
+    },
+    SettingSpec {
+        key: sbx::SECRET_ALLOW_PLAINTEXT_HTTP,
+        label: "local keys",
+        stored: ["localhost", "none"],
+        words: ["on", "off"],
+        meanings: [
+            "stored keys also go into plain HTTP requests to this computer: a local engine gets \
+             its key",
+            "stored keys go only into HTTPS requests: a local engine that needs a key refuses \
+             sandboxes; sbx's default",
+        ],
+        note: "When on, the sbx proxy also puts a stored key into a plain HTTP request to \
+               localhost or host.docker.internal, so a sandbox on a local engine sends the \
+               engine's key. Anything that listens on that port of this computer then reads the \
+               key. Otherwise, sbx puts keys only into HTTPS requests. This sets \
+               secret.allowPlaintextHTTP to localhost or none.",
+        cautious: Some(false),
     },
 ];
 
@@ -2349,14 +2396,36 @@ impl SettingsForm {
         (crate::create::skills_mode_name(mode), meaning.into(), tone)
     }
 
-    /// Setting `i`'s value; `None` while unknown.
+    /// Setting `i`'s value; `None` while unknown or when sbx holds a value the screen does not
+    /// offer ([`SettingsForm::other`]).
     pub fn value(&self, i: usize) -> Option<bool> {
-        self.values.get(i)?.as_ref()?.flag()
+        SETTINGS[i].decode(&self.values.get(i)?.as_ref()?.value)
+    }
+
+    /// Setting `i`'s value as sbx reports it, when it is none of the two the screen offers.
+    pub fn other(&self, i: usize) -> Option<String> {
+        let setting = self.values.get(i)?.as_ref()?;
+        match SETTINGS[i].decode(&setting.value) {
+            Some(_) => None,
+            None => Some(match &setting.value {
+                serde_json::Value::String(text) => text.clone(),
+                other => other.to_string(),
+            }),
+        }
     }
 
     /// Setting `i`'s state word and what it means, for both frontends.
     pub fn view(&self, i: usize) -> (&'static str, String) {
         let spec = &SETTINGS[i];
+        if let Some(other) = self.other(i) {
+            return (
+                "other",
+                format!(
+                    "{other}, set outside aisbx; ↵ sets it to {}",
+                    spec.stored(false)
+                ),
+            );
+        }
         match (self.value(i), &self.error) {
             (Some(value), _) => match self.env_var(i) {
                 Some(var) => (
@@ -2591,10 +2660,9 @@ impl KitsForm {
                 let Some(addon) = catalog.addons.get(i) else {
                     return Help::new("", "");
                 };
-                let cost = match (self.original.get(i), addon.create_time_reason()) {
-                    (Some(true), _) => "On this sandbox now. Removing it rebuilds the sandbox.",
-                    (_, Some(_)) => crate::create::ONLY_NOW_NOTE,
-                    (_, None) => "It is added without a rebuild.",
+                let cost = match self.original.get(i) {
+                    Some(true) => "On this sandbox now. Removing it rebuilds the sandbox.",
+                    _ => "Adding it rebuilds the sandbox.",
                 };
                 let note = addon.kit.user_note().unwrap_or_default();
                 let text = format!("{cost} {note} {}", addon.kit.first_sentence());
@@ -2623,9 +2691,9 @@ impl KitsForm {
 /// Why applying the kits editor rebuilds the sandbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RebuildCause {
-    /// Only a pin the sandbox already carries changes: sbx bakes a kit's variables in at build.
+    /// Only the model pins change: sbx bakes a kit's variables in at build.
     Models,
-    /// A kit is removed, or one that needs read-only mounts is added.
+    /// A kit is added or removed.
     Kits,
     /// The sandbox's kits come from another checkout; a live add would leave it straddling two.
     OtherCheckout,
@@ -2636,11 +2704,6 @@ pub enum RebuildCause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KitsEffect {
     NoChanges,
-    /// `sbx kit add` of every added kit (and a first pin), in place.
-    KitAdd,
-    /// `sbx kit add` is tried, but sbx refuses a kit declaring this field — expect the rebuild
-    /// fallback.
-    KitAddRefused(&'static str),
     Rebuild(RebuildCause),
 }
 
@@ -2694,22 +2757,6 @@ impl KitsEffect {
             KitsEffect::Rebuild(RebuildCause::OtherCheckout) => rebuild(&[
                 "Applying this rebuilds the sandbox: its kits come from another checkout.",
             ]),
-            KitsEffect::KitAddRefused(_) => vec![
-                "Applying this tries to add the kits without a rebuild. That will likely fail and"
-                    .into(),
-                "offer a rebuild instead.".into(),
-                history.after_rebuild().into(),
-            ],
-            KitsEffect::KitAdd => match history {
-                History::Ram => vec![
-                    "Applying this adds the kits without a rebuild. Your files and what you".into(),
-                    "installed stay; the agent's earlier sessions are lost.".into(),
-                ],
-                _ => vec![
-                    "Applying this adds the kits without a rebuild. Your files, the agent's".into(),
-                    "sessions and what you installed stay.".into(),
-                ],
-            },
             KitsEffect::NoChanges => vec!["No changes.".into()],
         }
     }
@@ -2737,20 +2784,18 @@ impl KitsForm {
                 .filter(|&(i, _)| self.addons[i] && !self.original[i])
                 .map(|(_, a)| a)
         };
-        let adding_mounts = added().any(|a| a.needs_mounts());
-        let models_rebuild = self.models_changed() && self.had_models();
-        if self.removing() || adding_mounts {
+        if self.removing() {
             return KitsEffect::Rebuild(RebuildCause::Kits);
         }
-        if models_rebuild {
+        if self.models_changed() && self.had_models() {
             return KitsEffect::Rebuild(RebuildCause::Models);
         }
         if other_checkout {
             return KitsEffect::Rebuild(RebuildCause::OtherCheckout);
         }
-        match added().find_map(|a| a.create_time_reason()) {
-            Some(field) => KitsEffect::KitAddRefused(field),
-            None => KitsEffect::KitAdd,
+        match added().next() {
+            Some(_) => KitsEffect::Rebuild(RebuildCause::Kits),
+            None => KitsEffect::Rebuild(RebuildCause::Models),
         }
     }
 }
@@ -3194,6 +3239,23 @@ pub const TELEMETRY_TURNED_OFF: &str =
 pub const TELEMETRY_TURNED_OFF_HEADLESS: &str =
     "sbx's telemetry is now off (telemetry.disabled true); `sbx settings set telemetry.disabled false` turns it on";
 
+/// What aisbx says after it bound the request headers of its keys that an sbx older than 0.55.0
+/// stored ([`sbx::bind_legacy_secret_headers`]).
+pub fn secret_headers_bound(placeholders: &[String]) -> Option<String> {
+    let headers = sbx::SECRET_HEADERS.join(" and ");
+    match placeholders {
+        [] => None,
+        [one] => Some(format!(
+            "bound the stored key {one} to the headers {headers}"
+        )),
+        many => Some(format!(
+            "bound {} stored keys to the headers {headers}: {}",
+            many.len(),
+            many.join(", ")
+        )),
+    }
+}
+
 /// What a freshly created sandbox is, beyond what `sbx inspect` will say about it.
 #[derive(Debug, Clone)]
 pub struct Registered {
@@ -3355,7 +3417,38 @@ pub struct Confirm {
     pub danger: bool,
     pub confirm_label: String,
     pub yes: bool,
+    /// A box under the text that adds steps to the job when ticked ([`CONFIRM_OPTION_KEY`]).
+    pub option: Option<ConfirmOption>,
     pub job: PendingJob,
+}
+
+/// [`Confirm::option`]: its label, whether it is ticked, and the steps it adds after the job's.
+#[derive(Debug, Clone)]
+pub struct ConfirmOption {
+    pub label: String,
+    pub on: bool,
+    pub steps: Vec<Step>,
+}
+
+/// The key that ticks and unticks a confirmation's [`ConfirmOption`].
+pub const CONFIRM_OPTION_KEY: char = 'o';
+
+impl Confirm {
+    /// Tick or untick its option, if it has one.
+    pub fn toggle_option(&mut self) {
+        if let Some(option) = &mut self.option {
+            option.on = !option.on;
+        }
+    }
+
+    /// The job that answering yes runs: [`Confirm::job`], then the ticked option's steps.
+    pub fn answered_job(&self) -> PendingJob {
+        let mut job = self.job.clone();
+        if let Some(option) = self.option.as_ref().filter(|o| o.on) {
+            job.steps.extend(option.steps.iter().cloned());
+        }
+        job
+    }
 }
 
 /// What applying the auth editor amounts to — see [`App::auth_plan`].
@@ -3518,6 +3611,12 @@ pub struct App {
     /// The host's `mounts.allowSensitiveState`, re-read every refresh: on, sbx creates a sandbox
     /// on the home folder too. Off until the first refresh answers, and where the read fails.
     pub sensitive_mounts: bool,
+    /// The host's `secret.allowPlaintextHTTP` sends stored keys over plain HTTP to this computer
+    /// ([`sbx::local_keys_sent`]), re-read every refresh. Off until the first refresh answers.
+    pub local_keys_sent: bool,
+    /// The kit volumes sbx keeps for sandbox names (`sbx volume ls --json`); `None` until the
+    /// first read answers. A failed read keeps the previous answer.
+    pub volumes: Option<Vec<sbx::Volume>>,
     /// Which store skills each sandbox gets, where each came from and when the store's Git skills
     /// were last updated (`store-skills.json`): read with each snapshot and after each change.
     /// Under `cargo test` they live here only.
@@ -3644,6 +3743,8 @@ impl App {
             skills: None,
             skills_default: sbx::SkillsMode::default(),
             sensitive_mounts: false,
+            local_keys_sent: false,
+            volumes: None,
             switches: Switches::default(),
             switches_error: None,
             host_skill_folders: Vec::new(),
@@ -4038,6 +4139,10 @@ impl App {
                     };
                     self.skills_default = snapshot.skills_default;
                     self.sensitive_mounts = snapshot.sensitive_mounts;
+                    self.local_keys_sent = snapshot.local_keys_sent;
+                    if let Some(volumes) = snapshot.volumes.take() {
+                        self.volumes = Some(volumes);
+                    }
                     if snapshot.policy_needs_init.is_some() {
                         self.policy_needs_init = snapshot.policy_needs_init;
                     }
@@ -4862,6 +4967,19 @@ impl App {
         }
     }
 
+    /// Bind the request headers of aisbx's keys that an sbx older than 0.55.0 stored
+    /// ([`sbx::bind_legacy_secret_headers`]), and say so. Called once as a dashboard starts.
+    pub fn bind_legacy_secret_headers(&mut self) {
+        match sbx::bind_legacy_secret_headers() {
+            Ok(bound) => {
+                if let Some(text) = secret_headers_bound(&bound) {
+                    self.set_info(text);
+                }
+            }
+            Err(e) => self.set_error(format!("could not bind the headers of a stored key: {e:#}")),
+        }
+    }
+
     fn clipboard_notice_holds_status(&self) -> bool {
         self.registry_notice.is_some()
             || self.clipboard_notice.is_some()
@@ -5611,7 +5729,8 @@ impl App {
                     (false, n) => format!("{place} · {n} model{}", if n == 1 { "" } else { "s" }),
                 };
                 let local_key = read.as_ref().is_some_and(|c| c.is_local())
-                    && key.is_some_and(|k| k.targets_host(host));
+                    && key.is_some_and(|k| k.targets_host(host))
+                    && !self.local_keys_sent;
                 let note = match local_key {
                     true => format!("{note} · {}", crate::local::KEY_NOT_SENT_SHORT),
                     false => note,
@@ -6118,6 +6237,7 @@ impl App {
             danger: true,
             confirm_label: "Delete".into(),
             yes: false,
+            option: None,
             job: PendingJob {
                 title: step.label.clone(),
                 steps: (!keyless)
@@ -6418,6 +6538,7 @@ impl App {
             danger: true,
             confirm_label: ALLOW_READWRITE.into(),
             yes: false,
+            option: None,
             job: PendingJob {
                 title: "Read-write skills".into(),
                 steps: Vec::new(),
@@ -6832,6 +6953,7 @@ impl App {
                 KeyCode::Esc | KeyCode::Char('n') => self.confirm_answer(false),
                 KeyCode::Left | KeyCode::Right | KeyCode::Tab => confirm.yes = !confirm.yes,
                 KeyCode::Char('y') => self.confirm_answer(true),
+                KeyCode::Char(CONFIRM_OPTION_KEY) => confirm.toggle_option(),
                 KeyCode::Enter => {
                     let yes = confirm.yes;
                     self.confirm_answer(yes);
@@ -6897,7 +7019,7 @@ impl App {
             self.modal = None;
             return;
         }
-        let job = confirm.job.clone();
+        let job = confirm.answered_job();
         match job.steps.is_empty() {
             true => {
                 self.modal = None;
@@ -8148,6 +8270,7 @@ impl App {
             danger: false,
             confirm_label: "Import".into(),
             yes: false,
+            option: None,
             job: PendingJob {
                 title: "Importing agent skills".into(),
                 steps: vec![Step::new(
@@ -8606,6 +8729,7 @@ impl App {
             danger: !skills.is_empty(),
             confirm_label: "Remove".into(),
             yes: false,
+            option: None,
             job: PendingJob {
                 title: format!("Removing the skills of {repo}"),
                 steps,
@@ -9418,6 +9542,7 @@ impl App {
             danger: false,
             confirm_label: "Update".into(),
             yes: false,
+            option: None,
             job: PendingJob {
                 title: "Updating agent skills".into(),
                 steps,
@@ -9444,6 +9569,7 @@ impl App {
             danger: true,
             confirm_label: "Remove".into(),
             yes: false,
+            option: None,
             job: PendingJob {
                 title: format!("Removing the skill {name}"),
                 // --force: removal asks, and the job runner has no terminal to answer on.
@@ -9640,6 +9766,7 @@ impl App {
             danger: true,
             confirm_label: ALLOW_READWRITE.into(),
             yes: false,
+            option: None,
             job,
         }));
     }
@@ -9678,7 +9805,12 @@ impl App {
             return;
         };
         let spec = SETTINGS[i];
-        let Some(value) = form.value(i) else {
+        let value = match (form.value(i), form.other(i)) {
+            (Some(value), _) => Some(value),
+            (None, Some(_)) => Some(true),
+            (None, None) => None,
+        };
+        let Some(value) = value else {
             self.set_error(format!(
                 "sbx's {} setting could not be read — F5 reads it again",
                 spec.label
@@ -9693,11 +9825,12 @@ impl App {
             return;
         }
         let new = !value;
+        let stored = spec.stored(new);
         self.start_job(PendingJob {
             title: format!("Turning {} {}", spec.label, spec.word(new)),
             steps: vec![Step::new(
-                format!("sbx settings set {} {new}", spec.key),
-                sbx::setting_set_argv(spec.key, &new.to_string()),
+                format!("sbx settings set {} {stored}", spec.key),
+                sbx::setting_set_argv(spec.key, stored),
             )],
             post: PostJob {
                 reread_settings: true,
@@ -9840,6 +9973,7 @@ impl App {
             danger: false,
             confirm_label: "Keep running".into(),
             yes: false,
+            option: None,
             job: PendingJob {
                 title: format!("Keeping {name} running"),
                 steps: vec![Step::new("sbx run --detach", sbx::keep_running_argv(&name))],
@@ -10064,12 +10198,14 @@ impl App {
             });
         }
 
+        let option = self.history_option(&name);
         self.modal = Some(Modal::Confirm(Confirm {
             title: "Delete sandbox".into(),
             body,
             danger: true,
             confirm_label: "Delete".into(),
             yes: false,
+            option,
             job: PendingJob {
                 title: format!("Deleting {name}"),
                 steps,
@@ -10082,6 +10218,58 @@ impl App {
                 fallback_hint: None,
             },
         }));
+    }
+
+    /// The delete confirmation's box that also deletes the kit volumes sbx keeps for `name`
+    /// (`sbx volume rm`, after `sbx rm`). `None` where sbx lists none for it, as for a sandbox an
+    /// sbx older than 0.56.0 created.
+    fn history_option(&self, name: &str) -> Option<ConfirmOption> {
+        let own = sbx::volumes_of(self.volumes.as_deref()?, name);
+        if own.is_empty() {
+            return None;
+        }
+        let names: Vec<&str> = own.iter().map(|v| v.name.as_str()).collect();
+        Some(ConfirmOption {
+            label: format!(
+                "Also delete the agent's earlier sessions: the {} kit volume{} sbx keeps",
+                names.len(),
+                if names.len() == 1 { "" } else { "s" }
+            ),
+            on: false,
+            steps: vec![Step::new("sbx volume rm -f", sbx::volume_rm_argv(&names))],
+        })
+    }
+
+    /// The prune confirmation's box that also deletes the kit volumes sbx keeps from removed
+    /// sandboxes. `disk` sizes them where `sbx df` measured them.
+    fn kept_volumes_option(&self, disk: Option<&sbx::DiskUsage>) -> Option<ConfirmOption> {
+        let live: Vec<&str> = self.sandboxes.iter().map(|sb| sb.name.as_str()).collect();
+        let kept = sbx::kept_volumes(self.volumes.as_deref()?, &live);
+        if kept.is_empty() {
+            return None;
+        }
+        let names: Vec<&str> = kept.iter().map(|v| v.name.as_str()).collect();
+        let mut owners: Vec<String> = kept.iter().map(|v| v.sandbox_name.clone()).collect();
+        owners.sort();
+        owners.dedup();
+        let sizes: Vec<u64> = (names.iter())
+            .filter_map(|n| disk.and_then(|d| d.volume_size(n)))
+            .collect();
+        let size = match (sizes.is_empty(), sizes.len() < names.len()) {
+            (true, _) => String::new(),
+            (false, false) => format!(", {}", crate::stats::disk_size(sizes.iter().sum())),
+            (false, true) => format!(", at least {}", crate::stats::disk_size(sizes.iter().sum())),
+        };
+        Some(ConfirmOption {
+            label: format!(
+                "Also delete the {} kit volume{} sbx keeps from removed sandboxes ({}){size}",
+                names.len(),
+                if names.len() == 1 { "" } else { "s" },
+                join_names(&owners)
+            ),
+            on: false,
+            steps: vec![Step::new("sbx volume rm -f", sbx::volume_rm_argv(&names))],
+        })
     }
 
     /// Is there anything for `sbx prune` to remove: any stopped sandbox on this host, in every
@@ -10154,12 +10342,14 @@ impl App {
         );
         body.push(String::new());
         body.push("Setup tokens, the /login and the shared skills stay.".into());
+        let option = self.kept_volumes_option(disk.as_ref());
         self.modal = Some(Modal::Confirm(Confirm {
             title: "Prune stopped sandboxes".into(),
             body,
             danger: true,
             confirm_label: "Prune".into(),
             yes: false,
+            option,
             job: PendingJob {
                 title: "Pruning stopped sandboxes".into(),
                 // --force: the job runner has no terminal for sbx's prompt; the dashboard asked.
@@ -10345,6 +10535,7 @@ impl App {
                     danger: false,
                     confirm_label: "Rotate".into(),
                     yes: true,
+                    option: None,
                     job,
                 }));
             }
@@ -10424,6 +10615,7 @@ impl App {
             danger: true,
             confirm_label: "Rebuild".into(),
             yes: false,
+            option: None,
             job,
         }))
     }
@@ -10487,6 +10679,7 @@ impl App {
             danger: true,
             confirm_label: "Rebuild".into(),
             yes: false,
+            option: None,
             job,
         }))
     }
@@ -11348,6 +11541,7 @@ impl App {
             danger: moves,
             confirm_label: "Save".into(),
             yes: !moves,
+            option: None,
             job,
         }))
     }
@@ -12056,110 +12250,42 @@ impl App {
             .collect();
         let models = form.models.clone();
         let models_changed = form.models_changed();
-        let models_rebuild = models_changed && form.had_models();
-        let models_added = models_changed && !form.had_models();
 
         self.screen = Screen::List;
-
-        if let KitsEffect::Rebuild(_) = effect {
-            let mut body = Vec::new();
-            if let Some(dir) = &other_checkout {
-                body.push(format!(
-                    "Its kits come from {} — rebuilding re-points them at this checkout.",
-                    model::tilde(dir)
-                ));
-            }
-            if !removed.is_empty() {
-                body.push(format!(
-                    "Removing {} — sbx cannot detach a kit, so the sandbox is rebuilt without it.",
-                    join_labels(&removed)
-                ));
-            }
-            if !added.is_empty() {
-                body.push(format!("Adding {}.", join_labels(&added)));
-            }
-            if models_rebuild {
-                body.push(format!(
-                    "Pinning Claude Code's models to {} — sbx bakes a kit's environment variables \
-                     into the container when it builds one, so changing them rebuilds it.",
-                    match models.is_empty() {
-                        true => "Claude Code's own defaults".to_string(),
-                        false => models.summary(),
-                    }
-                ));
-            }
-            match self.recreate_confirm(&name, &wanted, Some(&models), "Apply kit changes", body) {
-                Some(c) => self.modal = Some(Modal::Confirm(c)),
-                None => self.set_error(self.rebuild_refusal_text(&name)),
-            }
-            return;
-        }
-
-        // Tried even where sbx refuses today, so it works once sbx lifts the limit.
-        let added_dirs: Vec<PathBuf> = added
-            .iter()
-            .filter_map(|a| catalog.addon(a))
-            .map(|a| a.kit.dir.clone())
-            .collect();
-        self.approve_credentials(&added_dirs);
-        let mut steps: Vec<Step> = added
-            .iter()
-            .filter_map(|a| catalog.addon(a))
-            .map(|a| {
-                Step::new(
-                    format!("sbx kit add {name} {}", a.kit.name),
-                    sbx::kit_add_argv(&name, &a.kit.dir),
-                )
-            })
-            .collect();
-        if models_added {
-            // The editor opened on this sandbox's connection's models (`action_edit_kits`).
-            let Some(dir) = self.models_kit(&name, &models, &catalog.models) else {
-                return;
-            };
-            steps.push(Step::new(
-                format!("sbx kit add {name} (Claude models)"),
-                sbx::kit_add_argv(&name, &dir),
+        let mut body = Vec::new();
+        if let Some(dir) = &other_checkout {
+            body.push(format!(
+                "Its kits come from {} — rebuilding re-points them at this checkout.",
+                model::tilde(dir)
             ));
         }
-
-        let fallback = self
-            .recreate_job(&name, &wanted, Some(&models))
-            .map(|mut j| {
-                j.title = format!("Rebuilding {name} with the new kits");
-                Box::new(j)
-            });
-
-        let what = match (added.is_empty(), models_added) {
-            (true, _) => "the model pins".to_string(),
-            (false, true) => format!("{} and the model pins", join_labels(&added)),
-            (false, false) => join_labels(&added),
-        };
-        let relabel = self
-            .sandboxes
-            .iter()
-            .find(|s| s.name == name)
-            .and_then(|sb| {
-                let backend = sb.backend.as_deref()?;
-                self.relabel(
-                    sb,
-                    backend,
-                    &wanted,
-                    sb.token.as_deref(),
-                    sb.litellm.as_deref(),
-                )
-            });
-        self.start_job(PendingJob {
-            title: format!("Adding {what} to {name}"),
-            steps,
-            post: PostJob {
-                rebaseline: Some(name.clone()),
-                relabel,
-                ..Default::default()
-            },
-            fallback_hint: Some("sbx refuses to add a kit that ships files.".into()),
-            fallback,
-        });
+        if !removed.is_empty() {
+            body.push(format!(
+                "Removing {} — sbx cannot detach a kit, so the sandbox is rebuilt without it.",
+                join_labels(&removed)
+            ));
+        }
+        if !added.is_empty() {
+            body.push(format!(
+                "Adding {} — sbx adds kits only when it creates a sandbox, so the sandbox is \
+                 rebuilt with it.",
+                join_labels(&added)
+            ));
+        }
+        if models_changed {
+            body.push(format!(
+                "Pinning Claude Code's models to {} — sbx bakes a kit's environment variables \
+                 into the container when it builds one, so changing them rebuilds it.",
+                match models.is_empty() {
+                    true => "Claude Code's own defaults".to_string(),
+                    false => models.summary(),
+                }
+            ));
+        }
+        match self.recreate_confirm(&name, &wanted, Some(&models), "Apply kit changes", body) {
+            Some(c) => self.modal = Some(Modal::Confirm(c)),
+            None => self.set_error(self.rebuild_refusal_text(&name)),
+        }
     }
 
     /// Every `--kit` a sandbox is built from, backend first: its backend, the addons it was given,
@@ -12294,20 +12420,9 @@ impl App {
         }
     }
 
-    /// `sbx rm` + `sbx create` for an existing sandbox with a (possibly new) addon set. `models`:
-    /// `None` keeps the pins the sandbox has today.
-    fn recreate_job(
-        &self,
-        name: &str,
-        addons: &[String],
-        models: Option<&Overrides>,
-    ) -> Option<PendingJob> {
-        self.recreate_plan(name, addons, models, None, None)
-            .map(|p| p.job)
-    }
-
-    /// [`App::recreate_job`], with the sandbox's backend and token kept, and — where the caller
-    /// says so — its detached mode or its skills mode changed. `None` keeps whatever it has.
+    /// `sbx rm` + `sbx create` for an existing sandbox with a (possibly new) addon set, with the
+    /// sandbox's backend and token kept, and — where the caller says so — its models, detached
+    /// mode or skills mode changed. `None` keeps whatever it has.
     fn recreate_plan(
         &self,
         name: &str,
@@ -12943,6 +13058,7 @@ impl App {
             danger: true,
             confirm_label: "Rebuild".into(),
             yes: false,
+            option: None,
             job,
         })
     }
@@ -13119,6 +13235,8 @@ impl App {
             skills: None,
             skills_default: sbx::SkillsMode::default(),
             sensitive_mounts: false,
+            local_keys_sent: false,
+            volumes: None,
             switches: Switches::default(),
             switches_error: None,
             host_skill_folders: Vec::new(),
@@ -13441,6 +13559,19 @@ fn join_labels(kits: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl App {
+        /// [`App::recreate_plan`]'s job, with the detached mode and the skills mode kept.
+        pub(super) fn recreate_job(
+            &self,
+            name: &str,
+            addons: &[String],
+            models: Option<&Overrides>,
+        ) -> Option<PendingJob> {
+            self.recreate_plan(name, addons, models, None, None)
+                .map(|p| p.job)
+        }
+    }
     use crate::kits::{Catalog, HOST_SKILLS};
 
     const CLAUDE_SKILLS: &str = "/home/agent/.claude/skills";
@@ -13652,6 +13783,8 @@ mod tests {
             env: String::new(),
             placeholder: sbx::named_token_placeholder(token),
             masked: "sk-ant***".into(),
+            headers: Vec::new(),
+            header_binding: String::new(),
         }
     }
 
@@ -13810,6 +13943,21 @@ mod tests {
             "and the confirmation says so: {:?}",
             confirm.body
         );
+    }
+
+    #[test]
+    fn binding_the_headers_of_old_keys_is_said_only_when_one_was_bound() {
+        assert_eq!(secret_headers_bound(&[]), None);
+        assert_eq!(
+            secret_headers_bound(&["sbx-cs-aisbx-llm-a".into()]).as_deref(),
+            Some("bound the stored key sbx-cs-aisbx-llm-a to the headers Authorization and X-Api-Key")
+        );
+        let two = secret_headers_bound(&["p1".into(), "p2".into()]).unwrap();
+        assert!(
+            two.starts_with("bound 2 stored keys to the headers "),
+            "{two}"
+        );
+        assert!(two.ends_with(": p1, p2"), "{two}");
     }
 
     #[test]
@@ -15301,6 +15449,13 @@ mod tests {
             Some(crate::local::KEY_NOT_SENT),
             "a typed key"
         );
+        app.local_keys_sent = true;
+        let Screen::Create(form) = &app.screen else {
+            panic!("the form")
+        };
+        let help = form.help(&app, WizardRow::Field(CreateRow::LitellmConn));
+        assert_eq!(help.warn, None, "secret.allowPlaintextHTTP sends the key");
+        app.local_keys_sent = false;
         let mut keyless = app_on(&[crate::testkit::acme()], Vec::new());
         keyless.open_create();
         wizard_for(&mut keyless, "pi-local", CreateStep::Connection);
@@ -15325,6 +15480,10 @@ mod tests {
         });
         let note = app.secret_view(&SecretRow::Connection("k2".into())).note;
         assert!(note.ends_with(crate::local::KEY_NOT_SENT_SHORT), "{note}");
+        app.local_keys_sent = true;
+        let sent = app.secret_view(&SecretRow::Connection("k2".into())).note;
+        assert!(!sent.contains(crate::local::KEY_NOT_SENT_SHORT), "{sent}");
+        app.local_keys_sent = false;
         let gateway = app.secret_view(&SecretRow::Connection("acme".into())).note;
         assert!(!gateway.contains("HTTP"), "{gateway}");
 
@@ -17333,7 +17492,7 @@ mod tests {
     }
 
     #[test]
-    fn a_first_pin_is_added_live_and_changing_one_rebuilds() {
+    fn a_first_pin_and_a_changed_one_both_rebuild() {
         let apply = |models: Overrides, original: Overrides| -> App {
             let mut app = gateway_app(GATEWAY_EDIT);
             app.open_kits(GATEWAY_EDIT);
@@ -17353,20 +17512,21 @@ mod tests {
         let mut second = Overrides::default();
         second.set(Slot::Opus, Some(catalog.last().unwrap().clone()));
 
-        // Nothing pinned before → `sbx kit add`, which recreates the container in place.
+        // Nothing pinned before → a rebuild too: sbx 0.56.0 deprecates `sbx kit add`.
         let app = apply(first.clone(), Overrides::default());
-        let Some(Modal::Running(_, pending)) = &app.modal else {
-            panic!("a first pin applies without asking: {:?}", app.modal)
+        let Some(Modal::Confirm(confirm)) = &app.modal else {
+            panic!("a first pin asks first: {:?}", app.modal)
         };
-        let steps: Vec<String> = pending.steps.iter().map(|s| s.argv.join(" ")).collect();
-        assert_eq!(steps.len(), 1, "{steps:?}");
-        assert!(steps[0].starts_with("sbx kit add"), "{steps:?}");
+        let steps: Vec<String> = confirm.job.steps.iter().map(|s| s.argv.join(" ")).collect();
+        assert!(steps[0].starts_with("sbx rm"), "{steps:?}");
         assert!(
-            steps[0].contains(&format!("{}", models::kit_dir(GATEWAY_EDIT).display())),
+            !steps.iter().any(|s| s.starts_with("sbx kit add")),
             "{steps:?}"
         );
-        // The rebuild is still offered as the fallback, since `kit add` can refuse.
-        assert!(pending.fallback.is_some());
+        assert!(
+            steps[1].contains(&format!("{}", models::kit_dir(GATEWAY_EDIT).display())),
+            "{steps:?}"
+        );
 
         // Already pinned → a rebuild, confirmed first because it destroys the container.
         let app = apply(second, first.clone());
@@ -17674,7 +17834,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kit_added_live_renames_a_sandbox_with_the_generated_label() {
+    fn a_kit_added_by_a_rebuild_renames_a_sandbox_with_the_generated_label() {
         let catalog = Catalog::load().unwrap();
         let rtk = catalog
             .addons
@@ -17693,12 +17853,22 @@ mod tests {
             form.addons[rtk] = true;
         }
         app.submit_kits();
-        let Some(Modal::Running(_, pending)) = &app.modal else {
-            panic!("rtk is added live: {:?}", app.modal)
+        let Some(Modal::Confirm(confirm)) = &app.modal else {
+            panic!("adding rtk rebuilds: {:?}", app.modal)
         };
-        assert!(pending.steps[0].argv.join(" ").starts_with("sbx kit add"));
+        let argvs: Vec<String> = (confirm.job.steps.iter())
+            .map(|s| s.argv.join(" "))
+            .collect();
+        assert!(
+            !argvs.iter().any(|a| a.starts_with("sbx kit add")),
+            "sbx deprecates kit add: {argvs:?}"
+        );
+        assert!(
+            argvs.iter().any(|a| a.starts_with("sbx create")),
+            "{argvs:?}"
+        );
         assert_eq!(
-            pending.post.relabel,
+            confirm.job.post.relabel,
             Some((name.clone(), generated(&["rtk".to_string()])))
         );
     }
@@ -17741,6 +17911,8 @@ mod tests {
             skills: None,
             skills_default: sbx::SkillsMode::default(),
             sensitive_mounts: false,
+            local_keys_sent: false,
+            volumes: None,
             approvals: None,
             policy_needs_init: None,
             fetchers: Vec::new(),
@@ -22550,6 +22722,7 @@ mod action_tests {
                 SettingsRow::Setting(5),
                 SettingsRow::Setting(6),
                 SettingsRow::Setting(7),
+                SettingsRow::Setting(8),
                 SettingsRow::SkillsDefault,
                 SettingsRow::Repair,
                 SettingsRow::Backups,
@@ -22592,6 +22765,28 @@ mod action_tests {
             };
             assert_eq!(pending.steps[0].argv, sbx::setting_set_argv(key, set));
             assert!(pending.post.reread_settings, "and reads the values back");
+        }
+        let plain = sbx::SECRET_ALLOW_PLAINTEXT_HTTP;
+        for (value, set) in [
+            ("none", "localhost"),
+            ("localhost", "none"),
+            ("all", "none"),
+        ] {
+            app.modal = None;
+            let Screen::Settings(form) = &mut app.screen else {
+                panic!("still on the settings")
+            };
+            form.values[8] = Some(crate::testkit::text_setting(plain, value));
+            form.focus = 8;
+            app.on_key(KeyEvent::from(KeyCode::Char(' ')));
+            let Some(Modal::Running(_, pending)) = &app.modal else {
+                panic!("a change runs a job: {:?}", said(&app))
+            };
+            assert_eq!(
+                pending.steps[0].argv,
+                sbx::setting_set_argv(plain, set),
+                "{value}"
+            );
         }
 
         // A click on a setting only moves the cursor; one on Close closes.
@@ -22741,6 +22936,7 @@ mod action_tests {
         let remote = |value| crate::testkit::bool_setting(sbx::CLAUDE_REMOTE_CONTROL, value);
         let tls = |value| crate::testkit::bool_setting(sbx::TLS_POST_QUANTUM, value);
         let origin = |value| crate::testkit::bool_setting(sbx::CLONE_ORIGIN_FROM_SOURCE, value);
+        let keys = |value| crate::testkit::text_setting(sbx::SECRET_ALLOW_PLAINTEXT_HTTP, value);
         form.values = vec![
             Some(telemetry(true)),
             Some(copy(true)),
@@ -22750,6 +22946,7 @@ mod action_tests {
             Some(remote(true)),
             Some(tls(true)),
             Some(origin(true)),
+            Some(keys("localhost")),
         ];
         assert_eq!(form.view(0), ("off", SETTINGS[0].meanings[0].to_string()));
         for (i, spec) in SETTINGS.iter().enumerate().skip(1) {
@@ -22768,10 +22965,11 @@ mod action_tests {
                 SettingTone::Warn,
                 SettingTone::Warn,
                 SettingTone::Calm,
-                SettingTone::Plain
+                SettingTone::Plain,
+                SettingTone::Warn
             ],
-            "telemetry off and post-quantum TLS on are calm; an opened clipboard, browser or \
-             remote control a warning; FUSE and the clone origin neither"
+            "telemetry off and post-quantum TLS on are calm; an opened clipboard, browser, \
+             remote control or keys over HTTP a warning; FUSE and the clone origin neither"
         );
         assert_eq!(SETTINGS[0].tone(None), SettingTone::Unknown);
         form.values = vec![
@@ -22783,6 +22981,7 @@ mod action_tests {
             Some(remote(false)),
             Some(tls(false)),
             Some(origin(false)),
+            Some(keys("none")),
         ];
         assert_eq!(
             form.view(0).0,
@@ -22815,6 +23014,16 @@ mod action_tests {
             SETTINGS[6].note.contains("sbx daemon restart"),
             "what the TLS switch needs"
         );
+        assert_eq!(SETTINGS[8].tone(Some(false)), SettingTone::Calm);
+        form.values[8] = Some(keys("all"));
+        assert_eq!(form.value(8), None);
+        assert_eq!(form.other(8).as_deref(), Some("all"));
+        let (word, meaning) = form.view(8);
+        assert_eq!(word, "other");
+        assert!(meaning.starts_with("all, set outside aisbx"), "{meaning}");
+        assert!(meaning.ends_with("sets it to none"), "{meaning}");
+        form.values[8] = Some(keys("localhost"));
+        assert_eq!((form.value(8), form.other(8)), (Some(true), None));
         assert_eq!(SETTINGS[7].tone(Some(false)), SettingTone::Plain);
         assert!(
             SETTINGS[7].note.contains("git fetch origin")
@@ -22988,6 +23197,145 @@ mod action_tests {
                 VOLUMES_STAY.to_string(),
                 "Your files in /proj stay.".to_string(),
             ]
+        );
+    }
+
+    fn volume(name: &str, sandbox: &str, in_use: bool) -> sbx::Volume {
+        sbx::Volume {
+            name: name.into(),
+            sandbox_name: sandbox.into(),
+            path: "/home/agent/.claude/projects".into(),
+            size: "2g".into(),
+            in_use,
+        }
+    }
+
+    #[test]
+    fn deleting_offers_to_delete_the_volumes_sbx_keeps_and_runs_it_only_when_ticked() {
+        let mut a = app();
+        on(&mut a, "box");
+        a.perform(Action::Delete);
+        let Some(Modal::Confirm(c)) = &a.modal else {
+            panic!("no confirm")
+        };
+        assert!(c.option.is_none(), "no volume list read yet: no box");
+
+        a.modal = None;
+        a.volumes = Some(vec![
+            volume("v-box-1", "box", true),
+            volume("v-other", "other", true),
+            volume("v-box-2", "box", true),
+        ]);
+        a.perform(Action::Delete);
+        let Some(Modal::Confirm(c)) = &a.modal else {
+            panic!("no confirm")
+        };
+        let option = c.option.as_ref().expect("a box for the kept volumes");
+        assert!(!option.on, "off until ticked");
+        assert!(
+            option.label.contains("the 2 kit volumes sbx keeps"),
+            "{}",
+            option.label
+        );
+        let plain = c.answered_job();
+        assert!(
+            !plain.steps.iter().any(|s| s.argv[..2] == ["sbx", "volume"]),
+            "unticked: the volumes stay"
+        );
+        a.on_key(KeyEvent::from(KeyCode::Char(CONFIRM_OPTION_KEY)));
+        let Some(Modal::Confirm(c)) = &a.modal else {
+            panic!("o keeps the confirmation open")
+        };
+        assert!(c.option.as_ref().unwrap().on);
+        let job = c.answered_job();
+        let argvs: Vec<&[String]> = job.steps.iter().map(|s| s.argv.as_slice()).collect();
+        assert_eq!(argvs.len(), 2, "{argvs:?}");
+        assert_eq!(
+            argvs[0],
+            sbx::rm_argv("box").as_slice(),
+            "the sandbox first"
+        );
+        assert_eq!(
+            argvs[1],
+            sbx::volume_rm_argv(&["v-box-1", "v-box-2"]).as_slice()
+        );
+        a.on_key(KeyEvent::from(KeyCode::Char('y')));
+        let Some(Modal::Running(_, pending)) = &a.modal else {
+            panic!("y runs the job: {:?}", said(&a))
+        };
+        assert_eq!(pending.steps.len(), 2, "the ticked steps run");
+    }
+
+    #[test]
+    fn pruning_offers_to_delete_the_volumes_of_removed_sandboxes() {
+        let mut a = app();
+        a.sandboxes[0].running = false;
+        a.volumes = Some(vec![
+            volume("v-gone", "gone", false),
+            volume("v-box", "box", false),
+            volume("v-gone-2", "gone", false),
+        ]);
+        a.perform(Action::Prune);
+        let Some(Modal::Confirm(c)) = &a.modal else {
+            panic!("no confirm: {:?}", said(&a))
+        };
+        let option = c.option.as_ref().expect("a box for the kept volumes");
+        assert!(
+            option
+                .label
+                .contains("the 2 kit volumes sbx keeps from removed sandboxes (“gone”)"),
+            "{}",
+            option.label
+        );
+        assert_eq!(
+            option.steps[0].argv,
+            sbx::volume_rm_argv(&["v-gone", "v-gone-2"]),
+            "never the volumes of a sandbox that exists"
+        );
+        a.modal = None;
+        a.volumes = Some(vec![volume("v-box", "box", false)]);
+        a.perform(Action::Prune);
+        let Some(Modal::Confirm(c)) = &a.modal else {
+            panic!("no confirm")
+        };
+        assert!(c.option.is_none(), "nothing kept from a removed sandbox");
+    }
+
+    #[test]
+    fn kept_volumes_are_sized_from_sbx_df_where_it_measured_them() {
+        let mut a = app();
+        a.volumes = Some(vec![
+            volume("v1", "gone", false),
+            volume("v2", "gone", false),
+        ]);
+        let disk = sbx::DiskUsage {
+            volumes: vec![
+                sbx::DiskVolume {
+                    name: "v1".into(),
+                    size: Some(2_000_000),
+                },
+                sbx::DiskVolume {
+                    name: "v2".into(),
+                    size: Some(1_000_000),
+                },
+            ],
+            ..Default::default()
+        };
+        let label = a.kept_volumes_option(Some(&disk)).unwrap().label;
+        assert!(
+            label.ends_with(&format!(", {}", crate::stats::disk_size(3_000_000))),
+            "{label}"
+        );
+        let half = sbx::DiskUsage {
+            volumes: disk.volumes[..1].to_vec(),
+            ..Default::default()
+        };
+        let label = a.kept_volumes_option(Some(&half)).unwrap().label;
+        assert!(label.contains(", at least "), "{label}");
+        let label = a.kept_volumes_option(None).unwrap().label;
+        assert!(
+            label.ends_with("(“gone”)"),
+            "no size without sbx df: {label}"
         );
     }
 
@@ -23430,10 +23778,7 @@ mod form_decision_tests {
                 "none"
             }
             Some(Modal::Running(_, pending))
-                if pending
-                    .steps
-                    .iter()
-                    .all(|s| s.argv[..3] == ["sbx", "kit", "add"]) =>
+                if pending.steps.iter().any(|s| s.argv[..2] == ["sbx", "kit"]) =>
             {
                 "kit add"
             }
@@ -23448,24 +23793,30 @@ mod form_decision_tests {
         let cases: Vec<(App, KitsEffect, &str)> = vec![
             (editor(&[], false, |_, _| {}), KitsEffect::NoChanges, "none"),
             (editor(&[], true, |_, _| {}), KitsEffect::NoChanges, "none"),
+            // sbx 0.56.0 deprecates `sbx kit add`: every added kit rebuilds.
             (
                 editor(&[], false, |app, f| f.addons[addon(app, "jdk25")] = true),
-                KitsEffect::KitAdd,
-                "kit add",
+                KitsEffect::Rebuild(RebuildCause::Kits),
+                "rebuild",
             ),
-            // A v3 kit of image content and an install hook: `sbx kit add` applies it.
             (
                 editor(&[], false, |app, f| {
                     f.addons[addon(app, "statusline")] = true
                 }),
-                KitsEffect::KitAdd,
-                "kit add",
+                KitsEffect::Rebuild(RebuildCause::Kits),
+                "rebuild",
             ),
-            // A network grant needs sbx's terminal prompt: tried, expected to fail.
             (
                 editor(&[], false, |app, f| f.addons[addon(app, "web")] = true),
-                KitsEffect::KitAddRefused("network rules"),
-                "kit add",
+                KitsEffect::Rebuild(RebuildCause::Kits),
+                "rebuild",
+            ),
+            (
+                editor(&[], false, |_, f| {
+                    f.models.set(Slot::Opus, Some("m-1".into()))
+                }),
+                KitsEffect::Rebuild(RebuildCause::Models),
+                "rebuild",
             ),
             (
                 editor(&["jdk25"], false, |app, f| {
@@ -23514,11 +23865,6 @@ mod form_decision_tests {
             "Applying this rebuilds the sandbox: its kits come from another checkout. The \
              agent's earlier sessions stay."
         );
-        let refused = KitsEffect::KitAddRefused("network rules").note(History::Volumes);
-        assert!(
-            refused[0].starts_with("Applying this tries to add the kits without a rebuild."),
-            "{refused:?}"
-        );
         for cause in [
             RebuildCause::Models,
             RebuildCause::Kits,
@@ -23539,8 +23885,6 @@ mod form_decision_tests {
             KitsEffect::Rebuild(RebuildCause::Models),
             KitsEffect::Rebuild(RebuildCause::Kits),
             KitsEffect::Rebuild(RebuildCause::OtherCheckout),
-            KitsEffect::KitAddRefused("volumes"),
-            KitsEffect::KitAdd,
         ];
         for effect in effects {
             let ram = effect.note(History::Ram).join(" ");
@@ -23556,8 +23900,6 @@ mod form_decision_tests {
             assert!(!disk.contains("sessions are lost"), "{effect:?}: {disk}");
             assert_ne!(ram, disk, "{effect:?}");
         }
-        let kit_add = KitsEffect::KitAdd.note(History::Ram).join(" ");
-        assert!(kit_add.contains("what you installed stay"), "{kit_add}");
         assert_eq!(KitsEffect::NoChanges.note(History::Ram), ["No changes."]);
     }
 
@@ -23617,13 +23959,6 @@ mod form_decision_tests {
         assert!(
             kits.ends_with("The agent's earlier sessions are lost."),
             "{kits}"
-        );
-        let refused = KitsEffect::KitAddRefused("volumes")
-            .note(History::Container)
-            .join(" ");
-        assert!(
-            refused.ends_with("The agent's earlier sessions are lost."),
-            "{refused}"
         );
     }
 
@@ -24232,6 +24567,8 @@ mod history_tests {
             skills: None,
             skills_default: sbx::SkillsMode::default(),
             sensitive_mounts: false,
+            local_keys_sent: false,
+            volumes: None,
             approvals: None,
             policy_needs_init: None,
             fetchers: Vec::new(),
@@ -24260,6 +24597,8 @@ mod history_tests {
             skills: None,
             skills_default: sbx::SkillsMode::default(),
             sensitive_mounts: false,
+            local_keys_sent: false,
+            volumes: None,
             approvals: None,
             policy_needs_init: None,
             fetchers: Vec::new(),
@@ -24309,6 +24648,8 @@ mod refresh_tests {
             skills: None,
             skills_default: sbx::SkillsMode::default(),
             sensitive_mounts: false,
+            local_keys_sent: false,
+            volumes: None,
             approvals: None,
             policy_needs_init: None,
             fetchers: Vec::new(),
@@ -24327,6 +24668,8 @@ mod refresh_tests {
                     env: String::new(),
                     placeholder: placeholder.clone(),
                     masked: "sk-ant***".into(),
+                    headers: Vec::new(),
+                    header_binding: String::new(),
                 })
                 .collect(),
         }

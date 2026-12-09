@@ -35,6 +35,12 @@ pub struct Snapshot {
     /// The host's `mounts.allowSensitiveState`: sbx then creates a sandbox on the home folder
     /// too. Re-read every refresh; `false` where the read fails.
     pub sensitive_mounts: bool,
+    /// The host's `secret.allowPlaintextHTTP` sends stored keys over plain HTTP to this computer
+    /// ([`sbx::local_keys_sent`]). Re-read every refresh; `false` where the read fails.
+    pub local_keys_sent: bool,
+    /// The kit volumes sbx keeps for sandbox names (`sbx volume ls --json`), or `None` when the
+    /// read failed: the app then keeps the previous answer.
+    pub volumes: Option<Vec<sbx::Volume>>,
     /// Requests that sandboxes hold for approval, or `None` when the read failed: the app then
     /// keeps the previous answer.
     pub approvals: Option<Vec<sbx::Approval>>,
@@ -1096,6 +1102,9 @@ pub fn gather(catalog: &Catalog) -> anyhow::Result<Snapshot> {
         let skills = s.spawn(|| sbx::skills_ls().ok());
         let skills_default = s.spawn(sbx::skills_default_mode);
         let sensitive_mounts = s.spawn(sbx::sensitive_mounts_allowed);
+        let local_keys_sent = s.spawn(sbx::local_keys_sent);
+        // A failed read keeps the last answer.
+        let volumes = s.spawn(|| sbx::volumes().ok());
         // A failed read keeps the last answer.
         let approvals = s.spawn(|| sbx::approvals().ok());
         let policy_needs_init = s.spawn(sbx::network_policy_needs_init);
@@ -1122,6 +1131,8 @@ pub fn gather(catalog: &Catalog) -> anyhow::Result<Snapshot> {
             skills: joined(skills),
             skills_default: joined(skills_default),
             sensitive_mounts: joined(sensitive_mounts),
+            local_keys_sent: joined(local_keys_sent),
+            volumes: joined(volumes),
             approvals: joined(approvals),
             policy_needs_init: joined(policy_needs_init),
             fetchers,
@@ -2446,6 +2457,8 @@ mod tests {
             skills: None,
             skills_default: sbx::SkillsMode::default(),
             sensitive_mounts: false,
+            local_keys_sent: false,
+            volumes: None,
             approvals: None,
             policy_needs_init: None,
             fetchers: Vec::new(),
@@ -3778,6 +3791,8 @@ mod checkout_tests {
             skills: None,
             skills_default: sbx::SkillsMode::default(),
             sensitive_mounts: false,
+            local_keys_sent: false,
+            volumes: None,
             approvals: None,
             policy_needs_init: None,
             fetchers: Vec::new(),
@@ -4111,6 +4126,8 @@ mod checkout_tests {
             env: sbx::TOKEN_ENV.into(),
             placeholder: format!("sbx-cs-aisbx-{scope}"),
             masked: "sk-ant***".into(),
+            headers: Vec::new(),
+            header_binding: String::new(),
         }
     }
 
@@ -4138,6 +4155,8 @@ mod checkout_tests {
             env: String::new(),
             placeholder: sbx::named_token_placeholder(token),
             masked: "sk-ant***".into(),
+            headers: Vec::new(),
+            header_binding: String::new(),
         }
     }
 

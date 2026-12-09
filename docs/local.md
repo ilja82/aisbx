@@ -12,16 +12,15 @@ only on the engine's port.
 
 ## Adding an engine
 
-1. Start the engine on this computer without a key, for example `llama-server -m model.gguf --port 8080`. A sandbox
-   cannot send an engine a key ([The key and the network](#the-key-and-the-network)).
+1. Start the engine on this computer, for example `llama-server -m model.gguf --port 8080`. An engine with a key
+   needs *local keys* on in Settings (`T`) ([The key and the network](#the-key-and-the-network)).
 2. Press `n` in `aisbx`, or click **New sandbox** in `aisbx-ui`, and pick the provider **Local engine**.
 3. The Engine step offers the engines you added, then those it found, marked *(found)*. Pick one, or pick
    *new engine…* and type the engine's port.
 4. Press Next. aisbx stores the engine's key, if it has one, and reads its model list.
 
 An engine needs no key. If the Engine step says *it wants a key* and the key field is empty, type the key: aisbx
-then reads the model list with it. The step warns that the sandbox's requests get no key, so start the engine
-without one.
+then reads the model list with it. While *local keys* is off, the step warns that the sandbox's requests get no key.
 
 ### What aisbx finds
 
@@ -117,13 +116,17 @@ the agent, which sbx writes into a CLAUDE.md, do not reach it either.
 
 ## The key and the network
 
-- **A sandbox sends the engine no key.** sbx puts a stored key only into HTTPS requests, and the sandbox reaches the
-  engine over HTTP. An engine started with a key, such as `llama-server --api-key-file`, refuses the sandbox's
-  requests. Start it without a key, listening on this computer only.
+- **By default, a sandbox sends the engine no key.** sbx puts a stored key only into HTTPS requests, and the sandbox
+  reaches the engine over HTTP. An engine started with a key, such as `llama-server --api-key-file`, then refuses the
+  sandbox's requests. Do one of these:
+  - Turn on *local keys* in Settings (`T`), or run `sbx settings set secret.allowPlaintextHTTP localhost`. sbx then
+    also puts stored keys into plain HTTP requests to `localhost` and `host.docker.internal`. A program that listens
+    on such a port of this computer can then read the key. The setting applies to every sandbox on this computer.
+  - Start the engine without a key, listening on this computer only.
 - If the engine has a key, aisbx still stores it as an sbx secret for `localhost`:
   `sbx secret set-custom --host localhost --placeholder sbx-cs-aisbx-llm-<name>`. aisbx reads the engine's model
-  list with it on this computer. The Engine step, `S`, `aisbx local add`, `aisbx local ls` and `aisbx up --local` warn
-  about such a key.
+  list with it on this computer. While *local keys* is off, the Engine step, `S`, `aisbx local add`,
+  `aisbx local ls` and `aisbx up --local` warn about such a key.
 - The sandbox reaches the engine as `host.docker.internal:<port>`. sbx checks that request against
   `localhost:<port>`, which the engine's kit allows while the sandbox runs. No other port of this computer is open
   to it.

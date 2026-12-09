@@ -269,8 +269,8 @@ from the code and docs for sbx 0.55.0, not measured live, unless a paragraph nam
   current stall is measured.
 - **What stays after removal.** Give each unattended run a fresh name (`--name "ci-$BUILD_ID"`) and add
   [`--tmpfs-volumes`](headless.md#up---tmpfs-volumes) so new kit volumes stay in RAM. Older disk volumes stay, and so
-  do workspace files and logs. A reused name can show the old policy log, and sbx kept volumes for a name made
-  again (measured on sbx 0.50.0; removal is not measured on 0.55.0).
+  do workspace files and logs. A reused name can show the old policy log, and sbx gives the kept volumes to a
+  sandbox of the same name (measured on sbx 0.56.0). `aisbx rm --volumes NAME` deletes them.
 - **The token that publishes the result.** A tool that publishes what the agent wrote needs its own fine-grained
   token, limited to the intended repositories and without workflow write. Keep it out of the sandbox and out of
   sbx's bindings. aisbx cannot check what that token may do.
