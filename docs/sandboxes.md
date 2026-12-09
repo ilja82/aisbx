@@ -400,6 +400,27 @@ mounted as before.
 - Headless, `aisbx folders on DIR` and `aisbx folders off DIR` switch a folder for all sandboxes, and
   `aisbx up --folder-on DIR` or `--folder-off DIR` for the new sandbox alone ([Extra folders](headless.md#extra-folders)).
 
+### Syncing a git folder
+
+A folder of the host's list can be a git checkout that aisbx cloned for it (experimental). The `F` screen marks it
+`git` (*· git* in the GUI) and offers **Sync** for it: `s` on its row, or the *Sync* button. A local folder has no
+Sync.
+
+- Sync fetches the folder's repo, the same way and with the same safeguards as the first clone (no git hooks, no
+  password prompt, a token only in git's environment), and then moves the checkout's branch forward. It only
+  fast-forwards: no merge, rebase or reset.
+- When it ends, the status line says *updated to* the new short commit id, or *already up to date*. Sync runs in the
+  background; the dashboard stays usable, and a second Sync of the same folder is refused until the first one ends.
+- The checkout stays as it is, with an error that names the folder and the reason, when the fetch fails, the folder
+  is missing or is no git checkout, it is on no branch (detached `HEAD`), its branch has commits of its own, or
+  uncommitted changes are in the way. Commit, move or drop them yourself, then sync again.
+- aisbx clones a git folder without its history. The first Sync fetches that history once, which takes longer and
+  uses more disk for a big repo.
+- Sync runs only when you start it: not when the screen opens, not on a timer, not at create or rebuild.
+- A sandbox mounts the checkout folder itself, so a running sandbox sees the update at once, also an agent in the
+  middle of a task. A folder that leads out of the checkout after a sync is left out with a note at the next create
+  or rebuild.
+
 ### A sandbox's own folders (`f`)
 
 Press `f` on a sandbox to see the folders it mounts beside its workspace: the ones picked with *Mount a folder…* when

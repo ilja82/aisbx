@@ -215,6 +215,8 @@ centred column under the page's title, with its buttons along the window's foot.
 - *Host folders* (`F`) lists the folders of the folder's `companion.json` under *companion.json*, each with a switch:
   on approves it, off declines it ([Approving the `companion.json` folders](sandboxes.md#approving-the-companionjson-folders)).
   The wizard's Workspace step ticks each one the same way and shows *undecided* until you decide.
+- A git folder on *Host folders* shows *· git* after its access and has a *Sync* button
+  ([Syncing a git folder](sandboxes.md#syncing-a-git-folder)).
 - A click on an item selects it and shows what core says about it under it. The keys work as in `aisbx`.
 - Tokens and keys show as dots.
 

@@ -385,14 +385,22 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect, caps: theme::Caps) ->
             ("↵", "next / pick", KeyCode::Enter),
             ("esc", "back", KeyCode::Esc),
         ],
-        Screen::Folders(_) => vec![
-            ("↑↓/tab", "move", KeyCode::Down),
-            ("space", "on / off", KeyCode::Char(' ')),
-            ("↵", "edit / next", KeyCode::Enter),
-            ("n", "new", KeyCode::Char('n')),
-            ("d", "delete", KeyCode::Char('d')),
-            ("esc", "back", KeyCode::Esc),
-        ],
+        Screen::Folders(ref form) => {
+            let mut keys = vec![
+                ("↑↓/tab", "move", KeyCode::Down),
+                ("space", "on / off", KeyCode::Char(' ')),
+                ("↵", "edit / next", KeyCode::Enter),
+                ("n", "new", KeyCode::Char('n')),
+                ("d", "delete", KeyCode::Char('d')),
+                ("esc", "back", KeyCode::Esc),
+            ];
+            if let crate::app::FoldersRow::Folder(i) = form.focused() {
+                if form.folders.get(i).is_some_and(|f| !f.source.is_local()) {
+                    keys.insert(2, ("s", "sync", KeyCode::Char('s')));
+                }
+            }
+            keys
+        }
         Screen::SandboxFolders(_) => vec![
             ("↑↓/tab", "move", KeyCode::Down),
             ("←→", "access", KeyCode::Right),
@@ -1592,6 +1600,50 @@ mod tests {
         assert_eq!(colour("/srv/out", "read-write"), theme::WARN);
         // The access row's pick says it too, while read-write is picked.
         assert_eq!(colour("◉ read-write", "◉ read-write"), theme::WARN);
+    }
+
+    #[test]
+    fn a_git_folder_is_marked_and_offers_sync_and_a_local_one_does_not() {
+        use crate::folders::{Access, Entry, Source};
+        let mut app = app_with(populated());
+        let form = crate::app::FoldersForm {
+            folders: vec![
+                Entry {
+                    path: "/srv/lib".into(),
+                    access: Access::Read,
+                    purpose: "the library".into(),
+                    enabled: true,
+                    source: Source::git("https://github.com/team/lib", None),
+                },
+                Entry {
+                    path: "/srv/kb".into(),
+                    access: Access::Read,
+                    purpose: "notes".into(),
+                    enabled: true,
+                    source: Source::Local,
+                },
+            ],
+            focus: 0,
+            ..Default::default()
+        };
+        app.screen = Screen::Folders(form);
+        let buffer = buffer_at(&mut app, 110, 34);
+        let git_mark = |path: &str| {
+            let (_, y) = lines_with(&buffer, path)[0];
+            column_of(&buffer, y, " git ").is_some()
+        };
+        assert!(git_mark("/srv/lib"));
+        assert!(!git_mark("/srv/kb"));
+        let screen = super::tests_support::render_at(&mut app, 110, 34);
+        assert!(screen.contains("  s sync  "), "the key strip: {screen}");
+        assert!(screen.contains("s syncs it"), "{screen}");
+        if let Screen::Folders(form) = &mut app.screen {
+            form.focus = 1;
+        }
+        let screen = super::tests_support::render_at(&mut app, 110, 34);
+        assert!(!screen.contains("s sync"), "{screen}");
+        assert!(!screen.contains("syncs"), "{screen}");
+        render_all_sizes(&mut app);
     }
 
     #[test]

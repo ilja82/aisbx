@@ -40,6 +40,9 @@ use crate::tokens;
 #[path = "app_companion_tests.rs"]
 #[cfg(test)]
 mod companion_tests;
+#[path = "app_folder_sync_tests.rs"]
+#[cfg(test)]
+mod folder_sync_tests;
 #[path = "startview.rs"]
 pub mod startview;
 
@@ -1713,11 +1716,17 @@ impl FoldersForm {
                     f.path.display().to_string(),
                     format!(
                         "{} {} Space switches it for all sandboxes; a sandbox can differ \
-                         (its create form, or f).",
+                         (its create form, or f).{}",
                         said(f.access),
                         match f.enabled {
                             true => "On: every new or rebuilt sandbox mounts it.",
                             false => "Off: only a sandbox switched on for it mounts it.",
+                        },
+                        match f.source.is_local() {
+                            true => "",
+                            false =>
+                                " A git folder: s syncs it (fetch, then fast-forward \
+                                       only), and running sandboxes see the update at once.",
                         }
                     ),
                 ),
@@ -1743,6 +1752,9 @@ impl FoldersForm {
         }
     }
 }
+
+/// The outcome of one git folder's sync, sent from its thread.
+type FolderSync = Result<crate::git_folders::Synced, String>;
 
 /// What the host folders screen says under its title.
 pub const FOLDERS_NOTE: &str = "Every sandbox mounts the folders switched on here, from its next \
@@ -3435,6 +3447,8 @@ pub struct App {
     /// A job that copies a host file, waiting for the mounts [`App::start_job`] reads off the UI
     /// thread; [`App::tick`] starts it.
     staging: Option<(PendingJob, Receiver<Mounts>)>,
+    /// The git folders being synced off the UI thread, by path; [`App::tick`] reports each.
+    folder_syncs: Vec<(PathBuf, Receiver<FolderSync>)>,
     /// The header's refresh mark: a refresh someone waits for, or a poll slower than
     /// [`SLOW_REFRESH`].
     pub loading: bool,
@@ -3591,6 +3605,7 @@ impl App {
             clipboard_notice: None,
             clipboard_shown: None,
             staging: None,
+            folder_syncs: Vec::new(),
             loading: true,
             quit: false,
             handoff: None,
@@ -3984,6 +3999,7 @@ impl App {
             }
         }
         self.poll_staging();
+        self.poll_folder_syncs();
         while let Ok(result) = self.rx.try_recv() {
             self.refreshing = false;
             let stale = self.refresh_pending;
@@ -10614,6 +10630,11 @@ impl App {
                     self.switch_folder(i);
                 }
             }
+            KeyCode::Char('s') => {
+                if let FoldersRow::Folder(i) = row {
+                    self.sync_folder(i);
+                }
+            }
             KeyCode::Char('n') => {
                 form.editing = None;
                 form.path = TextInput::default();
@@ -10792,6 +10813,70 @@ impl App {
                 path.display()
             ),
         });
+    }
+
+    /// Start a sync of the git folder at `i` on the host folders screen, off the UI thread.
+    pub fn sync_folder(&mut self, i: usize) {
+        let Screen::Folders(form) = &self.screen else {
+            return;
+        };
+        let Some(entry) = form.folders.get(i).cloned() else {
+            return;
+        };
+        let shown = model::tilde(&entry.path);
+        if entry.source.is_local() {
+            return self.set_info(format!(
+                "{shown} is a local folder; only a git folder syncs"
+            ));
+        }
+        if self.folder_syncs.iter().any(|(p, _)| *p == entry.path) {
+            return self.set_error(format!("{shown} is syncing already; wait until it ends"));
+        }
+        let (tx, rx) = channel();
+        let env = crate::skill_repos::Env::from_host();
+        let job = entry.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::git_folders::sync(&job, &env));
+        });
+        self.folder_syncs.push((entry.path, rx));
+        self.set_info(format!("syncing {shown}…"));
+    }
+
+    /// Whether a sync of the folder at `path` is running.
+    pub fn folder_syncing(&self, path: &Path) -> bool {
+        self.folder_syncs.iter().any(|(p, _)| p == path)
+    }
+
+    fn poll_folder_syncs(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let mut done = Vec::new();
+        self.folder_syncs.retain(|(path, rx)| match rx.try_recv() {
+            Ok(result) => {
+                done.push((path.clone(), result));
+                false
+            }
+            Err(TryRecvError::Disconnected) => {
+                done.push((path.clone(), Err("the sync stopped".into())));
+                false
+            }
+            Err(TryRecvError::Empty) => true,
+        });
+        for (path, result) in done {
+            let shown = model::tilde(&path);
+            match result {
+                Ok(crate::git_folders::Synced::Updated { to, .. }) => self.set_info(format!(
+                    "{shown} updated to {}",
+                    crate::git_folders::short(&to)
+                )),
+                Ok(crate::git_folders::Synced::UpToDate(at)) => self.set_info(format!(
+                    "{shown} is already up to date ({})",
+                    crate::git_folders::short(&at)
+                )),
+                Err(e) => self.set_error(format!(
+                    "{shown} did not sync: {e}; the checkout is left as it is"
+                )),
+            }
+        }
     }
 
     fn delete_folder(&mut self, i: usize) {
@@ -13045,6 +13130,7 @@ impl App {
             clipboard_notice: None,
             clipboard_shown: None,
             staging: None,
+            folder_syncs: Vec::new(),
             loading: false,
             quit: false,
             handoff: None,
