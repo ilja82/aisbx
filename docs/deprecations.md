@@ -53,6 +53,18 @@ on stderr. One old rule stays: a protocol 1 step refused because as many steps a
 `3`, not `5`. `report.json` repeats the value as `protocol`, as before. Any other value exits 2. `aisbx step --protocol`
 prints `2` on stdout, with one warning on stderr. `aisbx doctor --json` keeps `step_protocol: 2`.
 
+### `kit-add-reuse`
+
+| | |
+| --- | --- |
+| Old way | `aisbx up --kit KIT` on an existing sandbox that lacks `KIT`: `up` adds it with `sbx kit add`, which sbx 0.56.0 deprecates. |
+| Replacement | Remove the sandbox and create it again with every kit: `aisbx rm NAME`, then `aisbx up --kit …`. The dashboard's kits editor (`e`) rebuilds. |
+| Your step | Where a script passes a new `--kit` to a sandbox it reuses, run `aisbx rm NAME` first. sbx keeps the kit volumes for the new sandbox of the same name, so the session history stays. |
+| Deprecated in | 0.56.0.0 |
+
+`up` still adds the missing kits and prints one warning on stderr; stdout and the exit codes do not change. The
+dashboard's kits editor no longer runs `sbx kit add`: every kit change there is a rebuild, after a confirmation.
+
 ### `mcp-default`
 
 | | |
@@ -99,13 +111,14 @@ refuses an older sbx, and a row names that sbx release.
 
 | Break | sbx version | Your step |
 | --- | --- | --- |
+| aisbx 0.56.0.0 needs sbx 0.56.0 or later and refuses an older sbx. | 0.56.0 | Upgrade sbx to 0.56.0 or later, then check it with `sbx version`. |
 | aisbx 0.55.2.0 needs sbx 0.55.2 or later and refuses an older sbx. | 0.55.2 | Upgrade sbx to 0.55.2 or later, then check it with `sbx version`. |
 | aisbx 0.55.2.1 creates or rebuilds no sandbox while a folder of its workspace's `companion.json` is neither approved nor declined. `aisbx up` then exits 2, prints nothing on stdout and names each folder and the command that decides it on stderr. Folders that a sandbox of the workspace mounts already count as approved ([`companion-preapproval`](#companion-preapproval)). This is a decision of aisbx, not of sbx. | none (aisbx) | Run `aisbx folders companion approve\|decline --workspace DIR FOLDER` once per folder, or pass `--companion-approve DIR`, `--companion-decline DIR`, `--companion-approve-all` or `--companion-decline-all` to `aisbx up`. `--no-host-folders` needs no decision. |
 | aisbx 0.55.2.0 adds a folder **off** with `aisbx folders add DIR` and the dashboard's `F`: a new or rebuilt sandbox mounts it only where it is switched on ([Switching host folders on and off](sandboxes.md#switching-host-folders-on-and-off)). Folders listed before stay on. `aisbx folders ls` prints a tab and `on` or `off` after the path, then the purpose. This is a decision of aisbx, not of sbx. | none (aisbx) | Run `aisbx folders on DIR` after `aisbx folders add DIR` for a folder every sandbox mounts, or pass `aisbx up --folder-on DIR` for one sandbox. A script that reads `folders ls` reads `folders ls --json` instead. |
 | aisbx 0.55.2.0 creates a sandbox with `aisbx up` that cannot reach the account, connector and bridge hosts of the deny set `accounts` (`claude.ai`, `mcp-proxy.anthropic.com`, `chatgpt.com`, …) unless its backend needs them ([`accounts-default`](#accounts-default)). A `/login` inside such a sandbox fails. This is a decision of aisbx, not of sbx. | none (aisbx) | Add `--no-deny-set accounts` to each `aisbx up` that needs `/login` or the claude.ai connectors. |
 | aisbx 0.55.0.0 changes the agent step of the [step protocol](step-protocol.md); its versions are deprecated ([`step-protocol`](#step-protocol)). An agent step is an ACP session that the caller drives: `work.agent` takes only `stop_grace_seconds`, so `prompt_file`, `model`, `effort`, `max_turns`, `args` and `usage_stop` exit 2. Exit 75, `stream.ndjson` and the `agent` and `usage` events are gone. This is a decision of aisbx, not of sbx. | none (aisbx) | For an agent step, add an ACP kit (`claude-acp`, `opencode-acp`) to `kits`, speak ACP on the step's stdin and stdout, and send the prompt, the model and the turn limit in the session ([The pipe](step-protocol.md#the-pipe)). Read `acp.ndjson` instead of `stream.ndjson`, and stop the session yourself at a usage threshold. |
 | aisbx 0.55.0.0 needs sbx 0.55.0 or later and refuses an older sbx. | 0.55.0 | Upgrade sbx to 0.55.0 or later, then check it with `sbx version`. |
-| sbx puts a stored key only into HTTPS requests. The `*-local` backends reach their engine over HTTP, so an engine that needs a key refuses the sandbox's requests. An engine without a key works as before. aisbx warns where it stores or finds an engine key ([The key and the network](local.md#the-key-and-the-network)). | 0.55.0 | Start the engine without a key, listening on 127.0.0.1 only, for example `llama-server --host 127.0.0.1` without `--api-key-file`. |
+| sbx puts a stored key only into HTTPS requests. The `*-local` backends reach their engine over HTTP, so an engine that needs a key refuses the sandbox's requests. An engine without a key works as before. aisbx warns where it stores or finds an engine key ([The key and the network](local.md#the-key-and-the-network)). | 0.55.0 | Start the engine without a key, listening on 127.0.0.1 only, for example `llama-server --host 127.0.0.1` without `--api-key-file`. Or let sbx send the key over HTTP to this computer: turn on *local keys* in Settings (`T`), or run `sbx settings set secret.allowPlaintextHTTP localhost` (sbx 0.56.0). |
 | sbx refuses a key or setup token shorter than 8 characters, and a shorter one stored before reaches no request. | 0.55.0 | Store a key of 8 characters or more: `S`, then the connection or token, then type the new key. |
 | sbx no longer creates a sandbox on the home folder or a folder that holds it. The dashboard refuses such a create, and a rebuild of an older such sandbox, which would delete it first. The sandbox itself keeps running. | 0.55.0 | Create a sandbox for a project folder instead. To keep the home folder, let sbx mount it first: `sbx settings set mounts.allowSensitiveState true`. The agent can then read the credentials under your home folder. |
 | aisbx 0.54.1.0 creates a sandbox without MCP servers unless you ask for them: `aisbx up` passes `--static-mcp none`, and the wizard opens with *No MCP servers* ticked ([`mcp-default`](#mcp-default)). This is a decision of aisbx, not of sbx. | none (aisbx) | Add `--mcp` to each `aisbx up` that needs the host's MCP servers. In the wizard, untick *No MCP servers* once. |

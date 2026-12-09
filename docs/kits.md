@@ -11,8 +11,8 @@ Every kit is an sbx **kit-spec v3** kit. A backend is a *workload*: the image th
 
 ## The kits in this repository
 
-Pick the kits in the create wizard (`n`, or **New sandbox**). You can add an *add-able* kit to an existing sandbox
-([Names, kits and rebuilds](sandboxes.md#names-kits-and-rebuilds)).
+Pick the kits in the create wizard (`n`, or **New sandbox**). To add a kit to an existing sandbox, press `e`: that
+rebuilds the sandbox ([Adding and removing kits](sandboxes.md#adding-and-removing-kits-e)).
 
 | Kit | Kind | What it is |
 | --- | --- | --- |
@@ -27,10 +27,10 @@ Pick the kits in the create wizard (`n`, or **New sandbox**). You can add an *ad
 | `claude-bare-local` | workload on `claude-code-docker` | Claude Code in bare mode (`claude --bare`) → an inference engine on this computer |
 | `opencode-local` | workload on `shell-docker-image` | OpenCode 2.x → an inference engine on this computer |
 | `claude-local` | workload on `claude-code-docker` | Claude Code → an inference engine on this computer |
-| `jdk25` | stackable mixin, add-able | Temurin JDK 25 |
+| `jdk25` | stackable mixin | Temurin JDK 25 |
 | `rust` | stackable mixin | Rust 1.100.1: rustc, cargo, clippy, rustfmt ([Rust projects](addons.md#rust-projects)) |
-| `swiftlint` | stackable mixin, add-able | SwiftLint 0.65.1 for Linux ([SwiftLint](addons.md#swiftlint-swift-projects)) |
-| `rtk` | stackable mixin, add-able | the RTK token reducer |
+| `swiftlint` | stackable mixin | SwiftLint 0.65.1 for Linux ([SwiftLint](addons.md#swiftlint-swift-projects)) |
+| `rtk` | stackable mixin | the RTK token reducer |
 | `headroom` | stackable mixin | **unmeasured**: the headroom context-compression proxy for Claude Code's model requests ([Headroom](addons.md#headroom-context-compression-proxy-unmeasured)) |
 | `ponytail` | stackable mixin | the Ponytail "lazy senior dev" prompt and commands for Claude Code and OpenCode |
 | `host-gradle` | stackable mixin | the host's Gradle caches and wrapper dists, read-only |
@@ -44,7 +44,7 @@ Pick the kits in the create wizard (`n`, or **New sandbox**). You can add an *ad
 | `opencode-acp` | stackable mixin, headless only | the launcher of `opencode acp`, OpenCode's own ACP server, for `aisbx step` on the OpenCode backends |
 | `web` | stackable mixin | full web egress for the agents' fetch and search tools |
 | `remote-dev` | stackable mixin | lets VS Code / Cursor / JetBrains install their server inside |
-| `statusline` | stackable mixin, add-able | a Claude Code status line with the sandbox, its kits, session usage and subagents |
+| `statusline` | stackable mixin | a Claude Code status line with the sandbox, its kits, session usage and subagents |
 
 ### npm in the workloads
 
@@ -72,7 +72,7 @@ not have. Ask the agent to install them with `sudo apt-get install`; the `web` k
   path segment, `**` across them). Blank lines and `#` lines are skipped; a line that does not parse is skipped and
   named in `aisbx kits`. A host without a port matches every port. `aisbx step` reports a blocked host it names under
   `network.expected`, and the dashboard's Activity tab marks the row *expected*. A path entry marks only a log row
-  that carries a path, and sbx 0.55.2 logs none. `codex-openai` names GitHub and its plugin catalog, `agy` Google's
+  that carries a path, and sbx 0.56.0 logs none. `codex-openai` names GitHub and its plugin catalog, `agy` Google's
   log sink; the Claude Code backends name none. Your own kits may have one too.
 - None of `changes.txt`, `harnesses.txt`, `acp.txt` and `expected-blocked.txt` is part of the kit's hash: changing
   one does not mark its sandboxes as changed.

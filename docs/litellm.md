@@ -117,6 +117,6 @@ serve. Pin each alias to one of the [connection's models](#the-gateways-model-li
 2. Press `↵` on an alias and pick a model. All pins are optional.
 3. Pick *default* to remove a pin.
 
-The wizard opens on the pins you used last on that connection. The first pin is added in place. **A change or a
-removal rebuilds the sandbox**; the session history stays. Without the dashboard, add the generated kit
+The wizard opens on the pins you used last on that connection. **Each change rebuilds the sandbox** in the kits
+editor; the session history stays. Without the dashboard, add the generated kit
 `~/.local/state/aisbx/models/models-<sandbox>` with one more `--kit`.

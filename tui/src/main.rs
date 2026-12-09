@@ -118,6 +118,7 @@ fn run() -> Result<()> {
 
     let mut app = App::new(catalog, show_other, version, mouse, auto_update)?;
     app.disable_telemetry_by_default();
+    app.bind_legacy_secret_headers();
     app.enable_clipboard_by_default();
     let mut terminal = quiet::init();
     let reports = ratatui::crossterm::terminal::supports_keyboard_enhancement();

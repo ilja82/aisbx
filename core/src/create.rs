@@ -1058,14 +1058,6 @@ pub fn missing_key_note(conn: &crate::litellm::Connection) -> String {
     )
 }
 
-/// The note under a focused kit that `sbx kit add` cannot add later
-/// ([`crate::kits::Addon::create_time_reason`]).
-pub const ONLY_NOW_NOTE: &str = "Adding it later rebuilds the sandbox.";
-
-/// The marker a kit row carries when ticking it now is the only chance to have it without a
-/// rebuild. Quiet on purpose: most kits carry it.
-pub const ONLY_NOW: &str = "only now";
-
 /// The tick for `--static-mcp none`, and the Review's and the details' word for it.
 pub const NO_MCP: &str = "no MCP servers";
 
@@ -1109,13 +1101,8 @@ pub fn mcp_line(gateway: Option<&crate::sbx::McpGateway>, recorded: &[String]) -
     }
 }
 
-/// The GUI's marker on a kit that `sbx kit add` can add to the sandbox later: the GUI marks the
-/// few exceptions, the TUI marks the rule ([`ONLY_NOW`]).
-pub const ADD_LATER: &str = "can add later";
-
-/// What the GUI's Kits step says under its heading, for its [`ADD_LATER`] markers.
-pub const ADD_LATER_GLOSS: &str =
-    "optional; adding a kit later rebuilds the sandbox, unless it is marked Can add later";
+/// What the GUI's Kits step says under its heading.
+pub const ADD_LATER_GLOSS: &str = "optional; adding a kit later rebuilds the sandbox";
 
 /// What the Harness step calls an account radio.
 pub fn connection_label(choice: ConnChoice) -> &'static str {
@@ -1621,7 +1608,7 @@ impl CreateForm {
             },
             CreateStep::Kits => (
                 "Add kits".into(),
-                "optional · only now: adding it later rebuilds the sandbox",
+                "optional · adding a kit later rebuilds the sandbox",
             ),
             CreateStep::Workspace => ("Name and options".into(), ""),
             CreateStep::Review => match self.wizard.prefilled {
@@ -2585,7 +2572,7 @@ impl CreateForm {
                 },
             }
             .warn(
-                self.engine_key(app)
+                (self.engine_key(app) && !app.local_keys_sent)
                     .then(|| crate::local::KEY_NOT_SENT.to_string()),
             ),
             CreateRow::LitellmConn => match self.litellm_choice() {
@@ -2720,10 +2707,6 @@ impl CreateForm {
                             found.reason(&addon.kit.name)
                         ),
                     });
-                }
-                let only_now = addon.create_time_reason().is_some() && !self.addon_unavailable(i);
-                if only_now {
-                    text.push(ONLY_NOW_NOTE.to_string());
                 }
                 text.extend(addon.kit.user_note());
                 text.push(addon.kit.first_sentence().to_string());
@@ -3105,8 +3088,8 @@ mod tests {
         assert_eq!(heading, "Choose the coding agent");
         let (_, gloss) = f.step_heading(CreateStep::Kits, &catalog);
         assert!(
-            gloss.contains(ONLY_NOW),
-            "the Kits step says what its marker means"
+            gloss.contains("later rebuilds the sandbox"),
+            "the Kits step says what a kit added later costs: {gloss}"
         );
         let (fresh, _) = f.step_heading(CreateStep::Review, &catalog);
         f.wizard.prefilled = true;
@@ -3221,7 +3204,6 @@ mod tests {
             note.contains("Secrets (S)") && note.contains("acme"),
             "{note}"
         );
-        assert!(ONLY_NOW_NOTE.contains("rebuild"), "{ONLY_NOW_NOTE}");
     }
 
     /// The Connection step's heading is about the connection alone: the model list and the
@@ -4141,7 +4123,10 @@ mod tests {
             .position(|a| a.kit.name == "web")
             .expect("web is an addon");
         let help = f.help(&view, WizardRow::Field(CreateRow::Addon(web)));
-        assert!(help.text.contains(ONLY_NOW_NOTE), "{help:?}");
+        assert!(
+            !help.text.contains("rebuild"),
+            "the step's gloss says it: {help:?}"
+        );
         for step in CreateStep::ALL {
             f.wizard_set_step(&catalog, step);
             for row in f.wizard_rows(&catalog) {

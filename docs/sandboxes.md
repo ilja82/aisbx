@@ -23,16 +23,12 @@ Each sandbox has a name, a set of kits, and a container that sbx builds from tho
 
 ### Adding and removing kits (`e`)
 
-Press `e` to add or remove kits.
+Press `e` to add or remove kits. *Apply* asks first, then [rebuilds](#rebuilding-r) the sandbox with the new kits.
+sbx adds a kit only when it creates a sandbox: it deprecates `sbx kit add`, and has no "kit remove". The rebuild keeps
+the workspace files and the session history; what you installed in the sandbox is lost.
 
-| Kit | What an add does |
-| --- | --- |
-| `jdk25`, `rtk`, `statusline`, `swiftlint` | adds the kit live, in about a minute; the workspace, session history and installed tools stay |
-| `web`, `remote-dev`, `rust`, `headroom`, `ponytail` | fails, because the kit widens the network rules; the dashboard offers a rebuild |
-| `host-npm`, `host-pip`, `host-gradle`, `host-gradle-properties`, `host-maven`, `host-skills` | fails, because the kit needs mounts fixed at creation; the dashboard offers a rebuild |
-| `pkg-cache`, `claude-acp`, `opencode-acp` | not offered: headless only; the ACP kits are for [`aisbx step`](step-protocol.md#acp-kits) alone |
-
-To remove a kit, rebuild: sbx has no "kit remove".
+`pkg-cache`, `claude-acp` and `opencode-acp` are not offered: they are headless only, and the ACP kits are for
+[`aisbx step`](step-protocol.md#acp-kits) alone.
 
 ### Rebuilding (`R`)
 
@@ -40,7 +36,8 @@ Press `R` to delete the sandbox and create it again with the same name, workspac
 change, to remove a kit, or to leave detached mode.
 
 A rebuild deletes the container and everything you installed in it. It keeps the workspace files, the `/login`, a
-named setup token, and the agent's session history. It carries over
+named setup token, and the agent's session history: sbx keeps a sandbox's kit volumes under its name, and the new
+sandbox of the same name gets them back. It carries over
 published ports (a stopped sandbox's too), clone mode, the skills mode, the MCP servers the sandbox has loaded, the CPU
 and memory limits, the [page size](#memory-page-size), the sandbox's own folders
 ([`f`](#a-sandboxs-own-folders-f)), `sbx mount` folders, the sandbox's own network rules and detached mode. The
@@ -133,13 +130,17 @@ images, containers and volumes on the host, and the size of the kit registry cac
 | sandbox-scoped secrets | named tokens, the `/login`, the skills store, kit volumes (the session history) |
 | [kit images no sandbox runs](#unused-kit-images), and older base images without a tag | the base images in use, and every tagged one, such as `docker/sandbox-templates` |
 
+The confirmation also offers to delete the kit volumes that sbx keeps from sandboxes you removed before, with their
+size. Tick *Also delete the … kit volumes* with `o` or a click. The volumes of the sandboxes that this prune deletes
+stay until the next prune, or until [`aisbx prune-volumes`](headless.md#aisbx-ls-status-stop-rm-prune-images-and-prune-volumes).
+
 ## Unused kit images
 
 sbx builds one image for each set of kits a sandbox uses. `sbx rm` and `sbx prune` keep that image, so each deleted
 sandbox and each rebuild with other kits leaves one behind. Most are small, but one can hold several GB.
 
 The dashboard removes these images in the background after a delete (`d`), a prune (`P`) and a rebuild (`R`). In
-scripts, run `aisbx prune-images` ([Headless](headless.md#aisbx-ls-status-stop-rm-and-prune-images)).
+scripts, run `aisbx prune-images` ([Headless](headless.md#aisbx-ls-status-stop-rm-prune-images-and-prune-volumes)).
 
 An image is removed only if all of these are true:
 
@@ -285,6 +286,19 @@ the WebSocket bridge of Claude in Chrome ([Egress](network.md#egress)). Without 
 ```console
 $ sbx settings set claude.chrome true          # false blocks new browser connections
 $ sbx settings set claude.remoteControl true
+```
+
+## Deleting a sandbox (`d`)
+
+Press `d` to delete the selected sandbox. Your workspace files stay. sbx keeps the sandbox's kit volumes, which hold
+the agent's session history, so a new sandbox of the same name and kit gets them back. To delete them too, tick
+*Also delete the agent's earlier sessions* with `o` or a click before you confirm. The box shows only where sbx lists
+volumes for the sandbox: sbx lists none for a sandbox that an sbx older than 0.56.0 created.
+
+```console
+$ sbx volume ls --sandbox <name>              # the volumes sbx keeps for it
+$ sbx rm --force <name>
+$ sbx volume rm -f $(sbx volume ls -q --sandbox <name>)
 ```
 
 ## Post-quantum TLS (`T`)
@@ -557,8 +571,9 @@ rebuild keeps it.
 
 | Task | Command |
 | --- | --- |
-| Add a kit (absolute path, no trailing slash) | `sbx kit add <sandbox> "$PWD/kits/jdk25"` |
+| Add or remove a kit | rebuild with the new kits; sbx deprecates `sbx kit add` |
 | Rebuild | `sbx rm --force`, then `sbx create` with the same name, workspace and kits |
+| Kit volumes kept after `sbx rm` | `sbx volume ls --sandbox <name>`; `sbx volume rm -f <volume>` once the sandbox is gone |
 | Publish a port | `sbx port publish <name> 8080:3000` |
 | List or remove ports | `sbx port ls <name>`, `sbx port unpublish <name> 8080:3000` |
 | Keep running | `sbx run --detach --name <sandbox>` |
@@ -579,4 +594,3 @@ rebuild keeps it.
 | Clone mode | `sbx run --clone ./kits/claude-anthropic` |
 | CPU and memory | `sbx create --cpus 4 -m 4g ./kits/claude-anthropic .` |
 
-On your own terminal, `sbx kit add` asks you to confirm a kit that widens the network rules.

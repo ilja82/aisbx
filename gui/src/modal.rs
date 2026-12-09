@@ -32,6 +32,7 @@ pub fn confirm_key(app: &mut App, key: Key, modifiers: Modifiers) -> bool {
             app.confirm_answer(yes);
         }
         Key::Y => app.confirm_answer(true),
+        Key::O if confirm.option.is_some() => confirm.toggle_option(),
         Key::N | Key::Escape => app.confirm_answer(false),
         _ => return false,
     }
@@ -79,6 +80,10 @@ pub fn show(ctx: &egui::Context, app: &mut App, keys: bool, covered: bool) {
                             ui.add(egui::Label::new(theme::with_code(ui, line, |t| t)).wrap());
                         }
                     }
+                }
+                if let Some(option) = &mut confirm.option {
+                    ui.add_space(10.0);
+                    ui.checkbox(&mut option.on, option.label.as_str());
                 }
                 ui.add_space(14.0);
                 let mut answer = None;

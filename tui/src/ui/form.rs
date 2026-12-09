@@ -573,9 +573,7 @@ fn kits_rows(
         }
         let addon = &catalog.addons[i];
         let row_focused = focused == Some(CreateRow::Addon(i));
-        let marker = addon
-            .create_time_only()
-            .then_some(Marker::Quiet(crate::create::ONLY_NOW));
+        let marker = None;
         let detail = form.kits.host.get(i).and_then(Option::as_ref);
         let width = out.width as usize;
         let checked = form.kits.addons[i];
@@ -2143,32 +2141,22 @@ pub(super) fn render_kits(frame: &mut Frame, app: &App, area: Rect) -> Hits {
             _ => None,
         };
         let name = addon.kit.name.as_str();
-        let create_time = format!(
-            "{:<width$}",
-            match addon.create_time_only() {
-                true => CREATE_TIME,
-                false => "",
-            },
-            width = CREATE_TIME.chars().count()
-        );
-        let marker = Marker::Quiet(&create_time);
-        let (marker, change) = match model::HOST_FILE_KITS.contains(&name) {
+        let change = match model::HOST_FILE_KITS.contains(&name) {
             true => {
                 let own = 5 + 14 + name_extra(name) + addon.kit.display_name.chars().count();
                 let fits = |more: usize| own + more <= out.width as usize;
                 let change_width = change.map_or(0, |(label, _)| label.chars().count() + 2);
-                let change = change.map(|(label, color)| match fits(change_width) {
+                change.map(|(label, color)| match fits(change_width) {
                     true => (label, color),
                     false => (
                         &label[..label.chars().next().map_or(0, char::len_utf8)],
                         color,
                     ),
-                });
-                let kept = fits(marker.width() + change_width).then_some(marker);
-                (kept, change)
+                })
             }
-            false => (Some(marker), change),
+            false => change,
         };
+        let marker = None;
         out.row(
             addon_spans(
                 name,
@@ -2682,9 +2670,6 @@ fn host_cache_spans(
     ]
 }
 
-/// The kits editor's marker for a kit `sbx kit add` cannot add, and the gloss on its heading that
-/// says what the marker costs.
-const CREATE_TIME: &str = "needs a rebuild";
 /// Beside the kits editor's `agent` line: the one thing about a sandbox the editor cannot change.
 const AGENT_FIXED: &str = "a new sandbox can run another agent";
 /// The kits editor's *Host caches* gloss: the wizard's, less the greying the editor does not do.

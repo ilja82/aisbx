@@ -125,12 +125,17 @@ HEADLESS USE — the same kits and names as the dashboard, for scripts:
                                    skipped, with why (AISBX_KITS_PATH, else ~/.config/aisbx/kits)
     aisbx status NAME [--json]     state, agent, kits, held requests (exit 1 if unknown)
     aisbx stop NAME                stop it
-    aisbx rm NAME                  remove it (the workspace is never touched)
+    aisbx rm NAME [--volumes]      remove it (the workspace is never touched); sbx keeps its
+                                   kit volumes for a new sandbox of that name, --volumes
+                                   deletes them too
     aisbx prune-images [--dry-run] remove the kit images no sandbox runs, which sbx rm and
                                    sbx prune leave behind, then the unused untagged base
                                    images (sbx template prune), and print each: size (or
                                    unknown), then tag or reference. Images made in the last
                                    hour stay. --dry-run only prints
+    aisbx prune-volumes [--dry-run] delete the kit volumes sbx keeps from removed sandboxes
+                                   (the agents' earlier sessions), and print each: size (or
+                                   unknown), volume, sandbox name. --dry-run only prints
 
     aisbx litellm ls [--json]      the LiteLLM connections: name, URL, models, key stored
     aisbx litellm add FILE.json [--key-stdin] [--replace]
@@ -269,6 +274,7 @@ pub fn is_subcommand(arg: &str) -> bool {
             | "skill-repo"
             | "skill"
             | "prune-images"
+            | "prune-volumes"
     )
 }
 
@@ -312,6 +318,7 @@ pub fn main(args: &[String]) -> u8 {
     let (cmd, rest) = args.split_first().expect("dispatched on a subcommand");
     if runs_sandboxes(cmd) {
         telemetry_off_by_default();
+        legacy_secret_headers();
     }
     if let Some(line) = skill_repos_note(cmd, rest) {
         eprintln!("{line}");
@@ -335,6 +342,7 @@ pub fn main(args: &[String]) -> u8 {
         "skill-repo" => skill_repo(rest),
         "skill" => skill(rest),
         "prune-images" => prune_images(rest),
+        "prune-volumes" => prune_volumes(rest),
         other => Err(Fail::usage(format!("unknown subcommand: {other}"))),
     };
     match result {
@@ -373,6 +381,26 @@ fn telemetry_off_by_default() {
         Ok(true) => eprintln!("aisbx: {}", crate::app::TELEMETRY_TURNED_OFF_HEADLESS),
         Ok(false) => {}
         Err(e) => eprintln!("aisbx: warning: could not turn sbx's telemetry off ({e:#})"),
+    }
+}
+
+/// [`crate::local::KEY_NOT_SENT`] on stderr, unless sbx sends stored keys to this computer over
+/// HTTP ([`sbx::local_keys_sent`]).
+fn key_not_sent_warning() {
+    if !sbx::local_keys_sent() {
+        eprintln!("aisbx: warning: {}", crate::local::KEY_NOT_SENT);
+    }
+}
+
+/// [`sbx::bind_legacy_secret_headers`], said on stderr; a failure only warns.
+fn legacy_secret_headers() {
+    match sbx::bind_legacy_secret_headers() {
+        Ok(bound) => {
+            if let Some(text) = crate::app::secret_headers_bound(&bound) {
+                eprintln!("aisbx: {text}");
+            }
+        }
+        Err(e) => eprintln!("aisbx: warning: could not bind the headers of a stored key ({e:#})"),
     }
 }
 
@@ -746,7 +774,7 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
                 litellm::place(&conn.url)
             );
             if conn.is_local() && engine_key_stored(&conn) {
-                eprintln!("aisbx: warning: {}", crate::local::KEY_NOT_SENT);
+                key_not_sent_warning();
             }
             Some((conn, agent))
         }
@@ -1462,7 +1490,7 @@ fn warn_about_host(
                     eprintln!(
                         "aisbx: warning: no setup token named {token:?} is stored — add it in the \
                          dashboard (S), or: sbx secret set-custom --host api.anthropic.com \
-                         --placeholder {}",
+                         --placeholder {} --header Authorization --header X-Api-Key",
                         sbx::named_token_placeholder(token)
                     );
                 }
@@ -1714,6 +1742,8 @@ fn add_addons(
     if addons.is_empty() {
         return Ok(());
     }
+    let names: Vec<&str> = addons.iter().map(|a| a.kit.name.as_str()).collect();
+    eprintln!("{}", crate::compat::kit_add_reuse_warning(name, &names));
     let dirs: Vec<&Path> = addons.iter().map(|a| a.kit.dir.as_path()).collect();
     approve_credentials(&dirs);
     let emptied = match in_ram {
@@ -2582,9 +2612,102 @@ fn stop(raw: &[String]) -> Outcome {
 }
 
 fn rm(raw: &[String]) -> Outcome {
-    let args = Args::parse(raw, &[], &[])?;
-    rm_inner(&args.name()?)?;
+    let args = Args::parse(raw, &["volumes"], &[])?;
+    let name = args.name()?;
+    rm_inner(&name)?;
+    if args.has("volumes") {
+        let all = sbx::volumes().map_err(|e| Fail::sandbox(format!("{e:#}")))?;
+        let mut remove = |argv: &[String]| step(argv, false).is_ok_and(|s| s.success());
+        rm_volumes(&name, &all, &mut remove)?;
+    }
     Ok(0)
+}
+
+/// `rm --volumes` after the sandbox went: delete the kit volumes sbx keeps for `name`.
+fn rm_volumes(
+    name: &str,
+    all: &[sbx::Volume],
+    remove: &mut dyn FnMut(&[String]) -> bool,
+) -> Result<(), Fail> {
+    let names: Vec<&str> = (sbx::volumes_of(all, name).iter())
+        .map(|v| v.name.as_str())
+        .collect();
+    if names.is_empty() {
+        eprintln!("aisbx: sbx keeps no kit volume for {name}");
+        return Ok(());
+    }
+    if !remove(&sbx::volume_rm_argv(&names)) {
+        return Err(Fail::failed(format!(
+            "{name} is removed, but sbx volume rm failed: its kit volumes stay"
+        )));
+    }
+    eprintln!("aisbx: deleted the {} kit volume(s) of {name}", names.len());
+    Ok(())
+}
+
+/// `aisbx prune-volumes [--dry-run]`: [`sbx::kept_volumes`], removed one at a time.
+fn prune_volumes(raw: &[String]) -> Outcome {
+    let args = Args::parse(raw, &["dry-run"], &[])?;
+    if let Some(extra) = args.positional.first().or(args.trailing.first()) {
+        return Err(Fail::usage(format!(
+            "prune-volumes takes no argument: {extra}"
+        )));
+    }
+    let names: Vec<String> = (sbx::list().map_err(|e| Fail::sandbox(format!("{e:#}")))?)
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    let all = sbx::volumes().map_err(|e| Fail::sandbox(format!("{e:#}")))?;
+    let disk = sbx::disk_usage().ok();
+    let mut remove = |argv: &[String]| step(argv, false).is_ok_and(|s| s.success());
+    prune_volumes_in(
+        &all,
+        &names,
+        disk.as_ref(),
+        args.has("dry-run"),
+        &mut remove,
+        &mut std::io::stdout(),
+    )
+}
+
+/// [`prune_volumes`] on what sbx reported: one stdout line per volume, `<size>\t<volume>\t<sandbox>`,
+/// the size `unknown` where `sbx df` did not measure it.
+pub(crate) fn prune_volumes_in(
+    all: &[sbx::Volume],
+    sandboxes: &[String],
+    disk: Option<&sbx::DiskUsage>,
+    dry_run: bool,
+    remove: &mut dyn FnMut(&[String]) -> bool,
+    out: &mut dyn Write,
+) -> Outcome {
+    let live: Vec<&str> = sandboxes.iter().map(String::as_str).collect();
+    let (mut freed, mut unknown, mut failed) = (0, 0, 0);
+    for volume in sbx::kept_volumes(all, &live) {
+        if !dry_run && !remove(&sbx::volume_rm_argv(&[volume.name.as_str()])) {
+            failed += 1;
+            continue;
+        }
+        let size = disk.and_then(|d| d.volume_size(&volume.name));
+        match size {
+            Some(bytes) => freed += bytes,
+            None => unknown += 1,
+        }
+        let shown = size.map_or_else(|| "unknown".to_string(), crate::stats::disk_size);
+        let _ = writeln!(out, "{shown}\t{}\t{}", volume.name, volume.sandbox_name);
+    }
+    let verb = if dry_run { "would free" } else { "freed" };
+    let unmeasured = match unknown {
+        0 => String::new(),
+        n => format!(", and {n} volume(s) sbx could not measure"),
+    };
+    eprintln!(
+        "aisbx: {verb} {}{unmeasured}",
+        crate::stats::disk_size(freed)
+    );
+    match failed {
+        0 => Ok(0),
+        n => Err(Fail::failed(format!("{n} volume(s) not removed"))),
+    }
 }
 
 /// `rm` for one name: the sandbox, then what aisbx remembers about it. `aisbx step` removes its
@@ -3497,7 +3620,7 @@ fn local_discover(raw: &[String]) -> Outcome {
     let all = litellm::load_all();
     print!("{}", discover_output(&found, &all, args.has("json")));
     if found.iter().any(|f| f.key_source.is_some() || f.needs_key) {
-        eprintln!("aisbx: warning: {}", crate::local::KEY_NOT_SENT);
+        key_not_sent_warning();
     }
     if found.is_empty() && !args.has("json") {
         eprintln!(
@@ -3580,7 +3703,7 @@ fn local_ls(raw: &[String]) -> Outcome {
         .iter()
         .any(|c| key_stored(secrets.as_ref(), c) == Some(true))
     {
-        eprintln!("aisbx: warning: {}", crate::local::KEY_NOT_SENT);
+        key_not_sent_warning();
     }
     if all.is_empty() && !args.has("json") {
         eprintln!("aisbx: no local engine — add one: aisbx local add");
@@ -3710,7 +3833,7 @@ fn local_add(raw: &[String]) -> Outcome {
             eprintln!("aisbx: the key comes from {source}");
         }
         store_key(&conn, key)?;
-        eprintln!("aisbx: warning: {}", crate::local::KEY_NOT_SENT);
+        key_not_sent_warning();
     }
     litellm::save(&conn).map_err(|e| Fail::failed(format!("{e:#}")))?;
     eprintln!(
@@ -8834,6 +8957,116 @@ mod tests {
 
     const BASE_IMAGES: &str = r#"{"id": "sha256:base", "name": "docker.io/sbx/shell@sha256:aa"},
         {"id": "sha256:gone", "name": "docker.io/sbx/claude@sha256:bb"}"#;
+
+    fn kept(name: &str, sandbox: &str, in_use: bool) -> sbx::Volume {
+        sbx::Volume {
+            name: name.into(),
+            sandbox_name: sandbox.into(),
+            in_use,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn prune_volumes_deletes_each_volume_of_a_removed_sandbox_and_prints_it() {
+        let all = [
+            kept("v-gone", "gone", false),
+            kept("v-box", "box", false),
+            kept("v-used", "used", true),
+            kept("v-gone-2", "gone", false),
+        ];
+        let disk = sbx::DiskUsage {
+            volumes: vec![sbx::DiskVolume {
+                name: "v-gone".into(),
+                size: Some(1_000),
+            }],
+            ..Default::default()
+        };
+        let mut ran: Vec<Vec<String>> = Vec::new();
+        let mut out = Vec::new();
+        let code = prune_volumes_in(
+            &all,
+            &["box".into()],
+            Some(&disk),
+            false,
+            &mut |argv| {
+                ran.push(argv.to_vec());
+                true
+            },
+            &mut out,
+        );
+        assert_eq!(code.unwrap(), 0);
+        assert_eq!(
+            ran,
+            [
+                sbx::volume_rm_argv(&["v-gone"]),
+                sbx::volume_rm_argv(&["v-gone-2"])
+            ],
+            "never one of a sandbox that exists, nor one sbx counts in use"
+        );
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "1.0 kB\tv-gone\tgone\nunknown\tv-gone-2\tgone\n"
+        );
+
+        let mut ran = 0;
+        let mut out = Vec::new();
+        let dry = prune_volumes_in(
+            &all,
+            &[],
+            None,
+            true,
+            &mut |_| {
+                ran += 1;
+                true
+            },
+            &mut out,
+        );
+        assert_eq!((dry.unwrap(), ran), (0, 0), "--dry-run only prints");
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 3);
+
+        let failed = prune_volumes_in(&all, &[], None, false, &mut |_| false, &mut Vec::new());
+        assert_eq!(failed.unwrap_err().code, 1);
+        assert!(matches!(
+            prune_volumes(&["extra".into()]),
+            Err(Fail { code: 2, .. })
+        ));
+    }
+
+    #[test]
+    fn rm_with_volumes_deletes_what_sbx_keeps_for_the_name() {
+        let all = [
+            kept("v1", "box", false),
+            kept("v2", "other", false),
+            kept("v3", "box", false),
+        ];
+        let mut ran: Vec<Vec<String>> = Vec::new();
+        rm_volumes("box", &all, &mut |argv| {
+            ran.push(argv.to_vec());
+            true
+        })
+        .unwrap();
+        assert_eq!(ran, [sbx::volume_rm_argv(&["v1", "v3"])]);
+        let mut ran = 0;
+        rm_volumes("none", &all, &mut |_| {
+            ran += 1;
+            true
+        })
+        .unwrap();
+        assert_eq!(ran, 0, "nothing kept: no sbx call");
+        let failed = rm_volumes("box", &all, &mut |_| false).unwrap_err();
+        assert_eq!(failed.code, 1);
+        assert!(
+            failed.message.contains("its kit volumes stay"),
+            "{}",
+            failed.message
+        );
+        assert!(is_subcommand("prune-volumes"));
+        assert!(matches!(
+            rm(&["box".into(), "--volume".into()]),
+            Err(Fail { code: 2, .. })
+        ));
+    }
 
     #[test]
     fn prune_images_removes_each_unused_kit_image_by_id_then_the_base_images_and_prints_them() {

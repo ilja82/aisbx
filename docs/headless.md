@@ -36,7 +36,8 @@ They use the same kits, sandbox names, LiteLLM connections and setup tokens, and
 | `aisbx kits` | nothing: it reads the kit folders on this computer |
 | `aisbx skills` | `sbx skills ls --json`; `on` and `off` for one sandbox also `sbx ls --json`. The switches are a file in the aisbx state folder |
 | `aisbx status` | `sbx ls --json`, `sbx inspect --json` and `sbx policy approval ls --json` |
-| `aisbx stop` / `rm` | `sbx stop` / `sbx rm --force` |
+| `aisbx stop` / `rm` | `sbx stop` / `sbx rm --force`; `rm --volumes` then `sbx volume ls --json` and `sbx volume rm -f` |
+| `aisbx prune-volumes` | `sbx ls --json`, `sbx volume ls --json`, `sbx df --json`, then `sbx volume rm -f` for each kept volume |
 | `aisbx step` | `up` with `--deny-network` and `--read-only-host`, `sbx policy ls`, `sbx policy check network` (in parallel), `sbx policy log`, the ACP adapter (`sbx exec -i`) or the checks and the commands before and after them through `sbx exec`, `sbx inspect`, then `rm` and `sbx ls` to prove the removal ([The step protocol](step-protocol.md)) |
 | `aisbx kit build` | `sbx kit validate` for each kit folder a step would create from |
 | `aisbx doctor` | `sbx version --json`, `sbx ls --json`, `sbx policy ls --json`, `sbx diagnose --format json`; when a check fails, `sbx daemon logs --tail 20`; the kit folders on this computer; with `--kit`, `sbx template ls --json` |
@@ -132,8 +133,11 @@ bridge hosts below, minus those the backend needs. It prints one note on stderr 
 
 #### `up --kit` on an existing sandbox
 
-When the sandbox exists, `up` compares the `--kit` addons with the kits `sbx inspect` lists for it:
+When the sandbox exists, `up` compares the `--kit` addons with the kits `sbx inspect` lists for it. Adding a missing
+addon to it is deprecated ([`kit-add-reuse`](deprecations.md#kit-add-reuse)), because sbx deprecates `sbx kit add`:
+run `aisbx rm NAME`, then `aisbx up` with every `--kit`. Until then:
 
+- `up` prints one warning on stderr that names the replacement.
 - `up` adds each missing addon with `sbx kit add`, in the order you gave them, and says so on stderr
   (*adding jdk25 to NAME*, *added jdk25 to NAME*). Each add recreates the container: it takes about a minute, and
   volumes in RAM ([`--tmpfs-volumes`](#up---tmpfs-volumes)) come back empty. The workspace, the kit volumes on disk
@@ -258,8 +262,9 @@ With the flag:
   it. Otherwise `up` exits 2.
 - The dashboard's overview shows a *volumes* row (*in RAM (tmpfs)*), and `R` rebuilds the sandbox from the copies
   again.
-- The kits editor and the account form warn that a change loses the session history. `sbx kit add` loses it too,
-  because it recreates the container: the volumes come back empty, the container's own files stay.
+- The kits editor and the account form warn that a change loses the session history. The deprecated
+  [`up --kit` on an existing sandbox](#up---kit-on-an-existing-sandbox) loses it too, because `sbx kit add` recreates
+  the container: the volumes come back empty, the container's own files stay.
 
 ### `aisbx run`
 
@@ -357,7 +362,7 @@ When a check fails, or sbx gave no answer, `doctor` also reads the last 20 lines
 (`sbx daemon logs --tail 20`). `daemon_log` in the JSON holds them as sbx wrote them (`lines`), or why it could not
 read them (`error`), and is `null` otherwise. The text form prints each line short: its time, level and message.
 
-### `aisbx ls`, `status`, `stop`, `rm` and `prune-images`
+### `aisbx ls`, `status`, `stop`, `rm`, `prune-images` and `prune-volumes`
 
 - `ls [--json]` lists every local sandbox in sbx's order and changes nothing. A line has five tab-separated fields:
   name, status, agent, the primary workspace (empty if none) and the label. The label is the one `aisbx up --label`
@@ -369,8 +374,10 @@ read them (`error`), and is `null` otherwise. The text form prints each line sho
   (`detached`), the agent, workspaces, kits, and the requests it holds for approval. It exits 1 for an unknown
   sandbox.
 - `stop NAME` stops the sandbox.
-- `rm NAME` removes it. It never touches the workspace. sbx keeps the sandbox's
-  [kit image](sandboxes.md#unused-kit-images).
+- `rm NAME [--volumes]` removes it. It never touches the workspace. sbx keeps the sandbox's
+  [kit image](sandboxes.md#unused-kit-images), and its kit volumes for a new sandbox of the same name and kit.
+  `--volumes` then deletes those volumes (`sbx volume rm`) and says how many on stderr. It exits 125 if sbx cannot
+  list them, and 1 if sbx does not delete them; the sandbox is gone in both cases.
 - `prune-images [--dry-run]` removes the kit images that no sandbox runs, then the unused base images without a tag
   that `sbx template prune` selects ([Unused kit images](sandboxes.md#unused-kit-images)). It prints one line per
   image: the size, a tab and the image's first tag or reference. The size is `unknown` where sbx cannot measure it. A
@@ -378,6 +385,11 @@ read them (`error`), and is `null` otherwise. The text form prints each line sho
   `sbx df` lists no container for a sandbox. It exits 1 if a removal failed. sbx refuses `template prune` while it
   builds an image; then a warning goes to stderr, and the base images stay until the next run. Run it when no other
   script creates sandboxes: it keeps images younger than one hour, but a create can reuse an older one.
+- `prune-volumes [--dry-run]` deletes the kit volumes that sbx keeps from removed sandboxes: the agents' earlier
+  sessions. It prints one line per volume: the size, a tab, the volume, a tab and the sandbox name it belongs to. The
+  size is `unknown` where `sbx df` does not measure it. A summary goes to stderr. `--dry-run` only prints. It exits
+  125 and deletes nothing if sbx cannot be read, and 1 if a removal failed. sbx lists no volume of a sandbox that an
+  sbx older than 0.56.0 created.
 
 ### `aisbx skills`
 

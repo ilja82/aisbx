@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::state::Registry;
 
 /// The oldest sbx release the dashboard accepts. docs/development.md, *sbx version*, says why.
-pub const REQUIRED_VERSION: &str = "0.55.2";
+pub const REQUIRED_VERSION: &str = "0.56.0";
 
 /// How a sandbox mounts the host's shared agent-skills store (`--skills`). sbx reports the mode
 /// nowhere, so a rebuild repeats it from the registry; see [`crate::state::Entry`].
@@ -776,7 +776,7 @@ struct VersionClient {
     version: String,
 }
 
-/// The CLI's own version, `v0.55.2`, from `sbx version --json`.
+/// The CLI's own version, `v0.56.0`, from `sbx version --json`.
 pub fn version() -> Result<String> {
     let out = crate::proc::command("sbx")
         .args(["version", "--json"])
@@ -1047,6 +1047,62 @@ pub fn approvals() -> Result<Vec<Approval>> {
     parse_json(&out.stdout).context("parsing `sbx policy approval ls --json`")
 }
 
+/// One kit volume that sbx keeps under a sandbox's name (`sbx volume ls --json`, 0.56.0). It
+/// outlives `sbx rm`, and a new sandbox of the same name and kit gets it back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Volume {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub sandbox_name: String,
+    /// Where the kit mounts it in the sandbox.
+    #[serde(default)]
+    pub path: String,
+    /// The size the kit declares (`2g`), not what it holds.
+    #[serde(default)]
+    pub size: String,
+    /// A sandbox of that name exists: sbx refuses to remove it.
+    #[serde(default)]
+    pub in_use: bool,
+}
+
+/// The kit volumes sbx keeps for sandbox names (`sbx volume ls --json`). A sandbox created by an
+/// sbx older than 0.56.0 has none listed.
+pub fn volumes() -> Result<Vec<Volume>> {
+    let out = crate::proc::command("sbx")
+        .args(["volume", "ls", "--json"])
+        .output()
+        .context("running `sbx volume ls --json`")?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "sbx volume ls failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    parse_json(&out.stdout).context("parsing `sbx volume ls --json`")
+}
+
+/// The volumes sbx keeps for the sandbox `name`.
+pub fn volumes_of<'a>(all: &'a [Volume], name: &str) -> Vec<&'a Volume> {
+    all.iter().filter(|v| v.sandbox_name == name).collect()
+}
+
+/// The volumes of removed sandboxes: no sandbox in `live` has their name, and sbx counts them
+/// unused.
+pub fn kept_volumes<'a>(all: &'a [Volume], live: &[&str]) -> Vec<&'a Volume> {
+    (all.iter())
+        .filter(|v| !v.in_use && !live.contains(&v.sandbox_name.as_str()))
+        .collect()
+}
+
+/// Delete kept volumes. `-f`: no terminal to confirm on. sbx refuses a volume whose sandbox
+/// still exists, and a name it does not know (exit 1).
+pub fn volume_rm_argv(names: &[&str]) -> Vec<String> {
+    let mut argv: Vec<String> = vec!["sbx".into(), "volume".into(), "rm".into(), "-f".into()];
+    argv.extend(names.iter().map(|n| (*n).to_string()));
+    argv
+}
+
 /// Answer one pending request. `option` is one the request offers — `allow` records a rule for
 /// that destination, scoped to the sandbox that asked; `dismiss` leaves it blocked.
 pub fn approval_respond_argv(id: &str, option: &str) -> Vec<String> {
@@ -1124,6 +1180,13 @@ pub struct CustomSecret {
     /// sbx's masked rendering of the value. Never the value itself.
     #[serde(default, rename = "secret")]
     pub masked: String,
+    /// The request headers the proxy swaps the placeholder into; empty where sbx uses
+    /// `secret.custom.defaultHeaders`.
+    #[serde(default)]
+    pub headers: Vec<String>,
+    /// How sbx picks those headers: `named`, `default`, or [`LEGACY_HEADER_BINDING`].
+    #[serde(default)]
+    pub header_binding: String,
 }
 
 impl CustomSecret {
@@ -2072,6 +2135,18 @@ pub struct DiskUsage {
     pub containers: Vec<DiskContainer>,
     #[serde(default)]
     pub images: Vec<DiskImage>,
+    #[serde(default)]
+    pub volumes: Vec<DiskVolume>,
+}
+
+/// One volume in [`DiskUsage::volumes`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct DiskVolume {
+    #[serde(default)]
+    pub name: String,
+    /// Bytes on disk; `None` where sbx could not measure them.
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
 /// One kind of resource in [`DiskUsage::summaries`]. Sizes are bytes. Every number is `None`
@@ -2172,6 +2247,11 @@ impl DiskUsage {
         };
         (self.containers.iter().find(|c| c.name == name))
             .or_else(|| self.containers.iter().find(swapped))
+    }
+
+    /// The bytes on disk of the volume `name`; `None` where sbx lists or measures none.
+    pub fn volume_size(&self, name: &str) -> Option<u64> {
+        self.volumes.iter().find(|v| v.name == name)?.size
     }
 
     /// The summary of one kind, such as [`DISK_IMAGES`].
@@ -2809,6 +2889,26 @@ pub const CLONE_ORIGIN_FROM_SOURCE: &str = "clone.originFromSource";
 /// The setting that lets a sandbox mount folders that overlap sbx's configuration, state or
 /// credential folders, the home folder among them (0.55.0). Off by default.
 pub const MOUNTS_ALLOW_SENSITIVE_STATE: &str = "mounts.allowSensitiveState";
+
+/// The plaintext HTTP requests the proxy puts stored keys into (0.56.0): `none` (sbx's default,
+/// HTTPS only), `localhost` (also `http://localhost` and `http://host.docker.internal`) or `all`.
+pub const SECRET_ALLOW_PLAINTEXT_HTTP: &str = "secret.allowPlaintextHTTP";
+
+/// Does the proxy put a stored key into a plain HTTP request to this computer? Then a `*-local`
+/// sandbox sends its engine the key. `false` where the read fails.
+pub fn local_keys_sent() -> bool {
+    if cfg!(any(test, feature = "test-support")) {
+        return false;
+    }
+    setting(SECRET_ALLOW_PLAINTEXT_HTTP)
+        .ok()
+        .is_some_and(|s| sends_local_keys(&s.value))
+}
+
+/// [`local_keys_sent`] for one value of [`SECRET_ALLOW_PLAINTEXT_HTTP`].
+pub fn sends_local_keys(value: &serde_json::Value) -> bool {
+    matches!(value.as_str(), Some("localhost" | "all"))
+}
 
 /// The skills mode a create without `--skills` gets: `off`, `readonly` or `readwrite`.
 pub const SKILLS_DEFAULT_MODE: &str = "skills.defaultMode";
@@ -3472,6 +3572,78 @@ pub fn mcp_secret(name: &str) -> Option<McpSecret<'_>> {
 /// Marks a placeholder as one of aisbx's *named* tokens, and carries the name.
 const TOKEN_PREFIX: &str = "sbx-cs-aisbx-tok-";
 
+/// Every placeholder aisbx stores starts with this: named tokens and connection keys.
+pub const AISBX_PLACEHOLDER_PREFIX: &str = "sbx-cs-aisbx-";
+
+/// The request headers each custom secret of aisbx is bound to: the agents send their keys in one
+/// of them.
+pub const SECRET_HEADERS: [&str; 2] = ["Authorization", "X-Api-Key"];
+
+/// `secret ls --json`'s `header_binding` of a custom secret stored before sbx 0.55.0, which names
+/// no header. sbx warns about each one at every daemon start and `secret ls`.
+pub const LEGACY_HEADER_BINDING: &str = "legacy_default";
+
+/// `--header` for each of [`SECRET_HEADERS`].
+fn header_args() -> Vec<String> {
+    SECRET_HEADERS
+        .iter()
+        .flat_map(|h| ["--header".to_string(), (*h).to_string()])
+        .collect()
+}
+
+/// Bind [`SECRET_HEADERS`] to a stored custom secret: its hosts, value and scope stay.
+pub fn secret_headers_argv(secret: &CustomSecret) -> Vec<String> {
+    let mut argv: Vec<String> = vec![
+        "sbx".into(),
+        "secret".into(),
+        "set-custom".into(),
+        "--placeholder".into(),
+        secret.placeholder.clone(),
+    ];
+    if secret.scope != GLOBAL_SCOPE {
+        argv.push("--sandbox".into());
+        argv.push(secret.scope.clone());
+    }
+    argv.extend(header_args());
+    argv
+}
+
+/// The custom secrets of aisbx that sbx stored before 0.55.0 with no header.
+pub fn legacy_header_secrets(secrets: &Secrets) -> Vec<&CustomSecret> {
+    secrets
+        .custom
+        .iter()
+        .filter(|c| c.header_binding == LEGACY_HEADER_BINDING)
+        .filter(|c| c.placeholder.starts_with(AISBX_PLACEHOLDER_PREFIX))
+        .collect()
+}
+
+/// Bind [`SECRET_HEADERS`] to each of [`legacy_header_secrets`], so that sbx stops warning about
+/// them. Returns the placeholders it bound. Never under the test guard.
+pub fn bind_legacy_secret_headers() -> Result<Vec<String>> {
+    if cfg!(any(test, feature = "test-support")) {
+        return Ok(Vec::new());
+    }
+    let secrets = secrets()?;
+    let mut bound = Vec::new();
+    for secret in legacy_header_secrets(&secrets) {
+        let argv = secret_headers_argv(secret);
+        let out = crate::proc::command(&argv[0])
+            .args(&argv[1..])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .with_context(|| format!("running `{}`", argv.join(" ")))?;
+        anyhow::ensure!(
+            out.status.success(),
+            "`{}` failed: {}",
+            argv.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        bound.push(secret.placeholder.clone());
+    }
+    Ok(bound)
+}
+
 /// The placeholder a named token is stored under, and that every sandbox using it carries in
 /// [`TOKEN_ENV`]. Deterministic: a container keeps the placeholder it was built with.
 pub fn named_token_placeholder(name: &str) -> String {
@@ -3503,7 +3675,7 @@ pub fn token_name_ok(name: &str) -> bool {
 ///
 /// **No `-g`**: global is the default scope, and `--global` is deprecated.
 pub fn secret_set_named_token_argv(placeholder: &str) -> Vec<String> {
-    vec![
+    let mut argv: Vec<String> = vec![
         "sbx".into(),
         "secret".into(),
         "set-custom".into(),
@@ -3512,7 +3684,9 @@ pub fn secret_set_named_token_argv(placeholder: &str) -> Vec<String> {
         "--placeholder".into(),
         placeholder.into(),
         "--value-stdin".into(),
-    ]
+    ];
+    argv.extend(header_args());
+    argv
 }
 
 /// Store a LiteLLM connection's key: one **global** custom secret with no `--env`, targeted at the
@@ -3522,7 +3696,7 @@ pub fn secret_set_named_token_argv(placeholder: &str) -> Vec<String> {
 /// under the same placeholder replaces the old target. Never a sandbox-scoped row - it would
 /// shadow this one and kill the swap (see [`crate::tokens`]).
 pub fn secret_set_litellm_key_argv(host: &str, placeholder: &str) -> Vec<String> {
-    vec![
+    let mut argv: Vec<String> = vec![
         "sbx".into(),
         "secret".into(),
         "set-custom".into(),
@@ -3531,7 +3705,9 @@ pub fn secret_set_litellm_key_argv(host: &str, placeholder: &str) -> Vec<String>
         "--placeholder".into(),
         placeholder.into(),
         "--value-stdin".into(),
-    ]
+    ];
+    argv.extend(header_args());
+    argv
 }
 
 /// Drop a LiteLLM connection's key. Every sandbox on the connection stops authenticating at once.
@@ -3757,11 +3933,35 @@ mod live {
         }
         for c in &secrets.custom {
             println!(
-                "  custom {} @{} env={:?} → {}",
-                c.placeholder, c.scope, c.env, c.masked
+                "  custom {} @{} env={:?} headers {:?} ({}) → {}",
+                c.placeholder, c.scope, c.env, c.headers, c.header_binding, c.masked
             );
             assert!(!c.placeholder.is_empty() && !c.targets.is_empty(), "{c:?}");
+            assert!(
+                ["legacy_default", "default", "named"].contains(&c.header_binding.as_str()),
+                "an unknown header binding: {c:?}"
+            );
         }
+        // `volume ls -q` shares no parser with the JSON read either.
+        let volumes = volumes().expect("sbx volume ls --json");
+        let mut names: Vec<String> = volumes.iter().map(|v| v.name.clone()).collect();
+        names.sort();
+        let mut quiet = quiet_names(&["volume", "ls", "-q"]);
+        quiet.sort();
+        assert_eq!(names, quiet, "`volume ls --json` and `-q` disagree");
+        for v in &volumes {
+            println!(
+                "  volume {} of {:?}, {} (in use: {})",
+                v.name, v.sandbox_name, v.size, v.in_use
+            );
+            assert!(!v.sandbox_name.is_empty() && !v.path.is_empty(), "{v:?}");
+        }
+        let plain = setting(SECRET_ALLOW_PLAINTEXT_HTTP).expect("secret.allowPlaintextHTTP");
+        println!("secret.allowPlaintextHTTP = {}", plain.value);
+        assert!(
+            ["none", "localhost", "all"].contains(&plain.value.as_str().unwrap_or("?")),
+            "{plain:?}"
+        );
         let servers = mcp_servers();
         println!("{} MCP server(s) registered", servers.len());
         for m in &servers {
@@ -3781,17 +3981,26 @@ mod live {
         // What an omitted `--skills` would mean, and so what the create form opens on. A setting
         // sbx renamed or dropped answers nothing and reads as `readonly`.
         println!("skills.defaultMode: {:?}", skills_default_mode().flag());
-        // The settings screen's rows: booleans, read as sbx prints them.
-        for key in crate::app::SETTINGS.map(|spec| spec.key) {
+        // The settings screen's rows: booleans, or strings of a pair, read as sbx prints them.
+        for spec in crate::app::SETTINGS {
+            let key = spec.key;
             let setting = setting(key).expect("sbx settings get --json");
             println!(
                 "{key}: {:?} ({}, restart {})",
-                setting.flag(),
+                spec.decode(&setting.value),
                 setting.source,
                 setting.requires_restart
             );
             assert_eq!(setting.key, key);
-            assert!(setting.flag().is_some(), "{key} is no longer a bool");
+            match spec.stored == crate::app::BOOLEAN {
+                true => assert!(setting.flag().is_some(), "{key} is no longer a bool"),
+                false => assert!(setting.value.is_string(), "{key} is no longer a string"),
+            }
+            assert!(
+                spec.decode(&setting.default).is_some(),
+                "{key}: sbx's default {:?} is not one the screen offers",
+                setting.default
+            );
         }
         let skills = setting(SKILLS_DEFAULT_MODE).expect("sbx settings get --json");
         println!(
@@ -4642,23 +4851,37 @@ mod tests {
 
     #[test]
     fn the_gate_names_the_version_it_refuses() {
-        assert_eq!(gate("v0.55.2".into()).unwrap(), "v0.55.2");
-        assert!(gate("v0.55.0".into()).is_err());
-        let err = gate("v0.55.0".into()).unwrap_err().to_string();
+        assert_eq!(gate("v0.56.0".into()).unwrap(), "v0.56.0");
+        assert!(gate("v0.55.2".into()).is_err());
+        let err = gate("v0.55.2".into()).unwrap_err().to_string();
         assert!(
-            err.starts_with("this sbx is v0.55.0, but this dashboard needs 0.55.2+ — "),
+            err.starts_with("this sbx is v0.55.2, but this dashboard needs 0.56.0+ — "),
             "{err}"
         );
     }
 
     #[test]
-    fn version_gate_accepts_0552_and_newer() {
-        assert!(meets_required_version("v0.55.2"));
-        assert!(meets_required_version("0.55.2"));
-        assert!(meets_required_version("v0.55.2-rc3"));
-        assert!(meets_required_version("v0.55.3"));
+    fn local_keys_go_out_over_http_only_for_localhost_or_all() {
+        let sends = |v: serde_json::Value| sends_local_keys(&v);
+        assert!(sends(serde_json::json!("localhost")));
+        assert!(sends(serde_json::json!("all")));
+        assert!(!sends(serde_json::json!("none")));
+        assert!(!sends(serde_json::json!(true)), "the setting is no bool");
+        assert!(!sends(serde_json::Value::Null), "unread: the warnings stay");
+    }
+
+    #[test]
+    fn version_gate_accepts_0560_and_newer() {
         assert!(meets_required_version("v0.56.0"));
+        assert!(meets_required_version("0.56.0"));
+        assert!(meets_required_version("v0.56.0-rc3"));
+        assert!(meets_required_version("v0.56.1"));
+        assert!(meets_required_version("v0.57.0"));
         assert!(meets_required_version("v1.0.0"));
+        assert!(!meets_required_version("v0.55.9"));
+        assert!(!meets_required_version("v0.55.2"));
+        assert!(!meets_required_version("0.55.2"));
+        assert!(!meets_required_version("v0.55.2-rc3"));
         assert!(!meets_required_version("v0.55.1-rc1"));
         assert!(!meets_required_version("v0.55.0"));
         assert!(!meets_required_version("0.55.0"));
@@ -5834,6 +6057,8 @@ mod tests {
         );
         assert_eq!(size("claude-anthropic"), None, "a prefix is not a name");
         assert_eq!(size("other"), None);
+        assert_eq!(disk.volume_size("probe-docker"), Some(7_077_888));
+        assert_eq!(disk.volume_size("sandbox-volume-gone"), None);
     }
 
     #[test]
@@ -5851,9 +6076,11 @@ mod tests {
      "type": "Images"},
     {"active": 0, "reclaimable": 0, "size": 5462421504, "total_count": 0,
      "type": "Kit Registry Cache"}
-  ]
+  ],
+  "volumes": [{"links": 0, "name": "sandbox-volume-unmeasured", "size": null}]
 }"#;
         let disk: DiskUsage = parse_json(raw).expect("a null is no parse error");
+        assert_eq!(disk.volume_size("sandbox-volume-unmeasured"), None);
         assert_eq!(disk.container_of("busy").unwrap().size, None);
         assert_eq!(disk.images[0].unique_size, None);
         assert_eq!(disk.images[0].containers, None);
@@ -6044,6 +6271,150 @@ mod tests {
         assert!(empty.services.is_empty() && empty.custom.is_empty());
     }
 
+    /// `sbx secret ls --json` on 0.56.0 (measured): one row per `header_binding`.
+    fn header_bindings_fixture() -> Secrets {
+        parse_json(
+            br#"{
+              "secrets": [],
+              "custom_secrets": [
+                {"scope": "global", "targets": ["gw.example.org"], "placeholder": "sbx-cs-aisbx-llm-old", "header_binding": "legacy_default", "secret": "sk***"},
+                {"scope": "global", "targets": ["localhost"], "placeholder": "sbx-cs-aisbx-llm-new", "header_binding": "default", "secret": "sk***"},
+                {"scope": "global", "targets": ["gw.example.org"], "headers": ["Authorization", "X-Api-Key"], "placeholder": "sbx-cs-aisbx-tok-work", "header_binding": "named", "secret": "sk***"},
+                {"scope": "global", "targets": ["api.example.com"], "placeholder": "someone-elses-secret", "header_binding": "legacy_default", "secret": "sk***"},
+                {"scope": "box", "targets": ["gw.example.org"], "placeholder": "sbx-cs-aisbx-llm-scoped", "header_binding": "legacy_default", "secret": "sk***"}
+              ],
+              "shadowed_services": [],
+              "env_only_count": 0
+            }"#,
+        )
+        .expect("the 0.56.0 payload decodes")
+    }
+
+    #[test]
+    fn reads_the_header_binding_of_each_custom_secret() {
+        let secrets = header_bindings_fixture();
+        let bindings: Vec<&str> = (secrets.custom.iter())
+            .map(|c| c.header_binding.as_str())
+            .collect();
+        assert_eq!(
+            bindings,
+            [
+                "legacy_default",
+                "default",
+                "named",
+                "legacy_default",
+                "legacy_default"
+            ]
+        );
+        assert_eq!(secrets.custom[2].headers, ["Authorization", "X-Api-Key"]);
+        assert!(secrets.custom[0].headers.is_empty());
+    }
+
+    #[test]
+    fn only_aisbx_secrets_stored_before_0550_get_their_headers_bound() {
+        let secrets = header_bindings_fixture();
+        let picked: Vec<&str> = legacy_header_secrets(&secrets)
+            .iter()
+            .map(|c| c.placeholder.as_str())
+            .collect();
+        assert_eq!(picked, ["sbx-cs-aisbx-llm-old", "sbx-cs-aisbx-llm-scoped"]);
+        assert_eq!(
+            secret_headers_argv(&secrets.custom[0]),
+            [
+                "sbx",
+                "secret",
+                "set-custom",
+                "--placeholder",
+                "sbx-cs-aisbx-llm-old",
+                "--header",
+                "Authorization",
+                "--header",
+                "X-Api-Key"
+            ]
+        );
+        assert_eq!(
+            secret_headers_argv(&secrets.custom[4]).join(" "),
+            "sbx secret set-custom --placeholder sbx-cs-aisbx-llm-scoped --sandbox box \
+             --header Authorization --header X-Api-Key"
+        );
+        let argv = secret_headers_argv(&secrets.custom[0]);
+        assert!(
+            !argv
+                .iter()
+                .any(|a| a == "--host" || a.starts_with("--value")),
+            "a rebind keeps the hosts and the value: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn every_stored_secret_of_aisbx_names_its_headers() {
+        for argv in [
+            secret_set_named_token_argv(&named_token_placeholder("work")),
+            secret_set_litellm_key_argv("gw.example.org", "sbx-cs-aisbx-llm-acme"),
+        ] {
+            assert!(
+                argv.join(" ")
+                    .ends_with("--header Authorization --header X-Api-Key"),
+                "{argv:?}"
+            );
+        }
+    }
+
+    /// `sbx volume ls --json` on 0.56.0 (measured): one sandbox removed, one alive.
+    fn volumes_fixture() -> Vec<Volume> {
+        parse_json(
+            br#"[
+  {
+    "in_use": false,
+    "mode": "",
+    "mounted": false,
+    "name": "sandbox-volume-954354e0",
+    "path": "/home/agent/.claude/projects",
+    "sandbox_name": "gone",
+    "size": "2g"
+  },
+  {
+    "in_use": true,
+    "mode": "",
+    "mounted": true,
+    "name": "sandbox-volume-9d04bd79",
+    "path": "/home/agent/.claude/sessions",
+    "sandbox_name": "box",
+    "size": "512m"
+  }
+]"#,
+        )
+        .expect("the 0.56.0 payload decodes")
+    }
+
+    #[test]
+    fn reads_the_kept_volumes_and_whose_they_are() {
+        let all = volumes_fixture();
+        assert_eq!(all[0].sandbox_name, "gone");
+        assert_eq!(all[0].path, "/home/agent/.claude/projects");
+        assert_eq!(all[0].size, "2g");
+        assert!(!all[0].in_use && all[1].in_use);
+        let of_box: Vec<&str> = volumes_of(&all, "box")
+            .iter()
+            .map(|v| v.name.as_str())
+            .collect();
+        assert_eq!(of_box, ["sandbox-volume-9d04bd79"]);
+        let kept: Vec<&str> = (kept_volumes(&all, &["box"]).iter())
+            .map(|v| v.name.as_str())
+            .collect();
+        assert_eq!(kept, ["sandbox-volume-954354e0"]);
+        assert!(
+            kept_volumes(&all, &["box", "gone"]).is_empty(),
+            "a sandbox of that name gets them back"
+        );
+        let empty: Vec<Volume> = parse_json(b"[]").unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(
+            volume_rm_argv(&["v1", "v2"]),
+            ["sbx", "volume", "rm", "-f", "v1", "v2"]
+        );
+    }
+
     #[test]
     fn the_token_secret_never_carries_its_value_in_argv() {
         // Global, spelled by saying nothing at all: global is the default and `--global` is
@@ -6052,7 +6423,7 @@ mod tests {
         assert!(!named.contains(&"-g".to_string()), "{named:?}");
         assert!(!named.contains(&"--sandbox".to_string()), "{named:?}");
         assert!(!named.iter().any(|a| a == "--value" || a == "-t"));
-        assert_eq!(named.last().map(String::as_str), Some("--value-stdin"));
+        assert!(named.contains(&"--value-stdin".to_string()), "{named:?}");
         assert!(
             !named.iter().any(|a| a == "--env"),
             "a global --env row lands in EVERY sandbox: {named:?}"
@@ -6097,7 +6468,11 @@ mod tests {
                 "litellm.example.com",
                 "--placeholder",
                 "sbx-cs-aisbx-llm-acme",
-                "--value-stdin"
+                "--value-stdin",
+                "--header",
+                "Authorization",
+                "--header",
+                "X-Api-Key"
             ]
         );
         assert!(!set
@@ -6120,6 +6495,8 @@ mod tests {
             env: String::new(),
             placeholder: placeholder.into(),
             masked: "sk-***".into(),
+            headers: Vec::new(),
+            header_binding: String::new(),
         };
         let secrets = Secrets {
             services: Vec::new(),
