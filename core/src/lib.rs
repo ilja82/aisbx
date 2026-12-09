@@ -14,6 +14,7 @@ pub mod expected;
 pub mod find;
 pub mod folders;
 pub mod geom;
+pub mod git_folders;
 pub mod headless;
 pub mod host_run;
 pub mod input;
