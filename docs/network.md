@@ -113,7 +113,7 @@ A deny set is a named list of hosts that [`aisbx up`](headless.md#aisbx-up) deni
 | Set | Hosts | Default |
 | --- | --- | --- |
 | `accounts` | `claude.ai`, `claude.com`, `console.anthropic.com`, `mcp-proxy.anthropic.com`, `mcp-proxy-staging.anthropic.com`, `bridge.claudeusercontent.com`, `openai.com`, `chatgpt.com`, `www.chatgpt.com`, `aiplatform.googleapis.com`, `vertexai.googleapis.com` | on |
-| `github` | `github.com`, `**.github.com`, `**.githubusercontent.com`, `**.githubcopilot.com`, `**.ghcr.io` | off |
+| `github` | `github.com`, `**.github.com`, `**.githubusercontent.com`, `**.githubcopilot.com`, `ghcr.io`, `**.ghcr.io` | off |
 
 `accounts` holds the account, connector and bridge hosts where sbx puts your sign-ins: the claude.ai connectors
 (through `mcp-proxy.anthropic.com`), the ChatGPT and OpenAI account pages, and Vertex AI. It leaves out the hosts the

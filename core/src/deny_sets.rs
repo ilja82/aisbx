@@ -41,6 +41,7 @@ pub const SETS: &[DenySet] = &[
             "**.github.com",
             "**.githubusercontent.com",
             "**.githubcopilot.com",
+            "ghcr.io",
             "**.ghcr.io",
         ],
         minus_needed: false,
@@ -215,9 +216,22 @@ mod tests {
                 "**.github.com",
                 "**.githubusercontent.com",
                 "**.githubcopilot.com",
+                "ghcr.io",
                 "**.ghcr.io"
             ]
         );
+        for host in [
+            "github.com",
+            "api.github.com",
+            "ghcr.io",
+            "pkg-containers.ghcr.io",
+        ] {
+            assert!(
+                (set("github").hosts.iter())
+                    .any(|h| crate::step::deny_pattern(h).unwrap().matches(host, 443)),
+                "{host}"
+            );
+        }
         for host in [
             "claude.ai",
             "claude.com",

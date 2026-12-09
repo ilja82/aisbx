@@ -219,7 +219,7 @@ follow the steps in order:
 | Connections | `litellm/`, including local engines and connection source kits | Connections needed for creates and rebuilds |
 | Tokens | Named token source kits in `tokens/` | Source kits needed by rebuilds; sbx secrets stay stored |
 | Model kits | Source kits in `models/` | Model pins needed by rebuilds |
-| Sandbox records | Per-sandbox entries in `registry.json` | Labels, start folders and rebuild facts, including skills modes and extra folders |
+| Sandbox records | Per-sandbox entries in `registry.json` | Labels, start folders and rebuild facts, including skills modes and extra folders; clone mode is read back from sbx |
 | Full reset | The whole aisbx state folder, except the staged `gradle.properties` copy that sandboxes mount | All saved choices, connections, source kits and rebuild facts, each sandbox's host-folder and store-skill switches, and the tracked skill repositories; until the restore, a start from aisbx links no store skill |
 
 An unreadable `registry.json` produces one startup message naming the file and problem. Repair marks Preferences

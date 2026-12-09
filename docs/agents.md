@@ -173,7 +173,8 @@ The kit uses Docker's community image `docker.io/sbx/antigravity-image` from
 
 **Sign in once, in any agy sandbox:**
 
-1. Start the sandbox: select it and press `↵`, or click **Start**.
+1. Start the sandbox: select it and press `↵`, or click **Start**, to open
+   [Start options](dashboard.md#start-options); press `↵` again, or click **Run sandbox**.
 2. Follow agy's sign-in. The URL opens in your host browser. If sbx's `browser.enabled` setting is off, open the URL
    that agy prints.
 

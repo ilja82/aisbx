@@ -142,8 +142,8 @@ static() {
   check "the stub hook parses (sh -n)" sh -n "$stub_hook"
   check "the stub hook has no set -e" not grep -Eq '^[[:space:]]*set -[a-z]*e' "$stub_hook"
   check "the stub hook ends in exit 0" same "$(tail -n 1 "$stub_hook")" "exit 0"
-  check "host-gradle ships changes.txt of one short line" sh -c \
-    '[ "$(wc -l < "$1")" -eq 1 ] && [ "$(wc -c < "$1")" -le 121 ]' sh "$root/kits/host-gradle/changes.txt"
+  check "host-gradle ships changes.txt of short lines" sh -c \
+    '[ -s "$1" ] && awk "length > 120 { exit 1 }" "$1"' sh "$root/kits/host-gradle/changes.txt"
   check "no public file names the helper's purpose (its own path is the one exception)" text_clean "$root"
   fixtures=$(mktemp -d) || { echo "BLOCKED: no scratch folder"; exit 127; }
   mkdir -p "$fixtures/core/src" "$fixtures/tests" "$fixtures/kits/host-gradle/files/host-gradle" "$fixtures/kits/x"

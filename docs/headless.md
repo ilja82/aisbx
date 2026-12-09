@@ -127,7 +127,7 @@ bridge hosts below, minus those the backend needs. It prints one note on stderr 
 | Set | Hosts | Left out for |
 | --- | --- | --- |
 | `accounts` (default) | `claude.ai`, `claude.com`, `console.anthropic.com`, `mcp-proxy.anthropic.com`, `mcp-proxy-staging.anthropic.com`, `bridge.claudeusercontent.com`, `openai.com`, `chatgpt.com`, `www.chatgpt.com`, `aiplatform.googleapis.com`, `vertexai.googleapis.com` | each host the backend needs: `claude-anthropic` needs only `api.anthropic.com` and `platform.claude.com`; every other backend needs what its kit allows at run time and its connection's host (`codex-openai` keeps `openai.com` and `chatgpt.com`) |
-| `github` | `github.com`, `**.github.com`, `**.githubusercontent.com`, `**.githubcopilot.com`, `**.ghcr.io` | nothing: a conflict exits 2. The OpenCode backends do not need GitHub; they lose only release-asset downloads |
+| `github` | `github.com`, `**.github.com`, `**.githubusercontent.com`, `**.githubcopilot.com`, `ghcr.io`, `**.ghcr.io` | nothing: a conflict exits 2. The OpenCode backends do not need GitHub; they lose only release-asset downloads |
 
 `aisbx step` passes `--no-deny-set accounts`: its `allow_hosts` and `deny_hosts` already decide its network.
 

@@ -1,1 +1,2 @@
+Builds with a pinned version of Docker's build tool; nothing in the sandbox changes, so a rebuild is optional.
 The status bar now draws each subagent's row through a Claude Code mod instead of the old setting.
