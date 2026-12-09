@@ -650,6 +650,26 @@ fn workspace_rows(
         );
     }
 
+    for (i, folder) in form.workspace.companion_listed.iter().enumerate() {
+        let decision = form.companion_decision(i);
+        let word = aisbx_core::companion_ui::word(decision);
+        let access = folder.access.label();
+        let room = (out.width as usize).saturating_sub(6 + access.chars().count() + word.len() + 2);
+        let path = super::clip_start(&model::tilde(&folder.path), room);
+        out.row(
+            addon_spans(
+                &path,
+                access,
+                decision == Some(aisbx_core::companion_approvals::Decision::Approved),
+                Some(Marker::Quiet(word)),
+                None,
+                0,
+                out.width as usize,
+            ),
+            focused == Some(CreateRow::CompanionFolder(i)),
+            row_index(CreateRow::CompanionFolder(i)),
+        );
+    }
     for (i, entry) in form.workspace.host_folders.iter().enumerate() {
         let own = form
             .host_folder_own(i)
@@ -2968,6 +2988,36 @@ pub(super) fn render_folders(frame: &mut Frame, app: &App, area: Rect) -> Hits {
                     access_style(f.access),
                 ),
                 Span::raw(format!("  {}", f.purpose)),
+            ],
+            focused == row,
+            row_index(row),
+        );
+        help(&mut out, row);
+    }
+    if !form.companion.is_empty() {
+        out.blank();
+        out.section(aisbx_core::folders::COMPANION_FILE);
+    }
+    for (i, f) in form.companion.iter().enumerate() {
+        let row = FoldersRow::Companion(i);
+        let decision = form.companion_kept.get(f);
+        let room = (out.width as usize).saturating_sub(5 + 12 + 2 + "undecided".len());
+        let path = super::clip_start(&model::tilde(&f.path), room);
+        out.row(
+            vec![
+                Span::styled(
+                    match decision {
+                        Some(aisbx_core::companion_approvals::Decision::Approved) => " [x] ",
+                        _ => " [ ] ",
+                    },
+                    Style::default().fg(theme::ACCENT),
+                ),
+                Span::raw(format!("{:<w$}", path, w = path_w.min(room))),
+                Span::styled(
+                    format!("  {:<10}", f.access.label()),
+                    access_style(f.access),
+                ),
+                Span::raw(format!("  {}", aisbx_core::companion_ui::word(decision))),
             ],
             focused == row,
             row_index(row),

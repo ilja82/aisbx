@@ -691,12 +691,108 @@ pub struct Plan {
     pub workspace: PathBuf,
     pub folders: Vec<Folder>,
     pub notes: Vec<String>,
+    /// The `companion.json` folders with no decision yet: no sandbox is made while one is left.
+    pub undecided: Vec<CompanionFolder>,
+    pub declined: Vec<CompanionFolder>,
 }
 
 impl Plan {
     pub fn sbx_specs(&self) -> Vec<String> {
         self.folders.iter().map(Folder::sbx_spec).collect()
     }
+
+    /// Why no sandbox may be made or rebuilt from this plan: a `companion.json` folder has no
+    /// decision yet.
+    pub fn blocked(&self) -> Option<String> {
+        let first = self.undecided.first()?;
+        let shown: Vec<String> = (self.undecided.iter())
+            .map(|f| f.path.display().to_string())
+            .collect();
+        Some(format!(
+            "{} names {} folder(s) not approved or declined yet: {}; decide each on the F screen \
+             or with `{}`",
+            first.companion.display(),
+            shown.len(),
+            shown.join(", "),
+            first.command("approve|decline"),
+        ))
+    }
+}
+
+/// One folder of a workspace's `companion.json`, as the user approves or declines it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompanionFolder {
+    /// The `companion.json` it is in, as an absolute path.
+    pub companion: PathBuf,
+    /// The path as `companion.json` writes it.
+    pub entry: String,
+    /// Where it is on the host: its real path, or the joined one while it does not exist.
+    pub path: PathBuf,
+    pub access: Access,
+    /// The `public` entry, else a `related` one.
+    pub public: bool,
+}
+
+impl CompanionFolder {
+    /// What a decision is kept under: a changed path or access asks again.
+    pub fn key(&self) -> String {
+        let role = if self.public { "public" } else { "related" };
+        format!("{role}:{}:{}", self.access.as_str(), self.entry)
+    }
+
+    /// The workspace the `companion.json` is in.
+    pub fn workspace(&self) -> &Path {
+        self.companion.parent().unwrap_or(Path::new(""))
+    }
+
+    /// The headless command that decides this folder: `verb` is `approve`, `decline` or both.
+    pub fn command(&self, verb: &str) -> String {
+        format!(
+            "aisbx folders companion {verb} --workspace {} {}",
+            shell_word(&self.workspace().display().to_string()),
+            shell_word(&self.path.display().to_string())
+        )
+    }
+}
+
+fn shell_word(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-~+:,@=".contains(c);
+    match !text.is_empty() && text.chars().all(plain) {
+        true => text.to_string(),
+        false => format!("'{}'", text.replace('\'', "'\\''")),
+    }
+}
+
+/// The folders `workspace`'s `companion.json` names, the public repo first; `Ok(None)` without
+/// one or for a mountless sandbox.
+pub fn companion_folders(workspace: &Path) -> Result<Option<Vec<CompanionFolder>>> {
+    if workspace.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let Some(c) = companion(workspace)? else {
+        return Ok(None);
+    };
+    let file = real_path(workspace)
+        .unwrap_or_else(|_| workspace.to_path_buf())
+        .join(COMPANION_FILE);
+    let folder = |entry: &str, access: Access, public: bool| {
+        let joined = workspace.join(entry);
+        CompanionFolder {
+            companion: file.clone(),
+            entry: entry.to_string(),
+            path: real_path(&joined).unwrap_or(joined),
+            access,
+            public,
+        }
+    };
+    let mut out = Vec::new();
+    if let Some(public) = c.public.filter(|p| !p.trim().is_empty()) {
+        out.push(folder(&public, Access::Write, true));
+    }
+    for r in c.related {
+        out.push(folder(&r.path, r.access, false));
+    }
+    Ok(Some(out))
 }
 
 /// The folders for a sandbox on `workspace`: those its `companion.json` names (the public repo
@@ -704,24 +800,47 @@ impl Plan {
 /// missing, is the workspace or inside it, or that [`crate::model::mount_refusal`] refuses is left
 /// out with a note; a folder listed twice is mounted once, read-write if either says so. A
 /// mountless sandbox (an empty `workspace`) reads no `companion.json`.
-pub fn plan(workspace: &Path, host: &[Entry], home: Option<&Path>) -> Plan {
+pub fn plan(
+    workspace: &Path,
+    host: &[Entry],
+    home: Option<&Path>,
+    approvals: &crate::companion_approvals::Approvals,
+) -> Plan {
+    use crate::companion_approvals::Decision;
     let mut wanted: Vec<(PathBuf, Access, String, Origin)> = Vec::new();
     let mut notes = Vec::new();
+    let (mut undecided, mut declined) = (Vec::new(), Vec::new());
     if !workspace.as_os_str().is_empty() {
         match companion(workspace) {
             Ok(Some(c)) => {
-                let at = |p: &str| workspace.join(p);
-                if let Some(public) = c.public.filter(|p| !p.trim().is_empty()) {
-                    let purpose = PUBLIC_PURPOSE.to_string();
-                    wanted.push((at(&public), Access::Write, purpose, Origin::Companion));
-                }
-                for r in c.related {
-                    wanted.push((
-                        at(&r.path),
-                        r.access,
-                        one_line(&r.purpose),
-                        Origin::Companion,
-                    ));
+                let purposes = (c.public.iter().filter(|p| !p.trim().is_empty()))
+                    .map(|_| PUBLIC_PURPOSE.to_string())
+                    .chain(c.related.iter().map(|r| one_line(&r.purpose)));
+                let listed = companion_folders(workspace)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                for (f, purpose) in listed.into_iter().zip(purposes) {
+                    match approvals.get(&f) {
+                        Some(Decision::Approved) => wanted.push((
+                            workspace.join(&f.entry),
+                            f.access,
+                            purpose,
+                            Origin::Companion,
+                        )),
+                        Some(Decision::Declined) => {
+                            notes.push(format!("{}: not mounted, declined", f.path.display()));
+                            declined.push(f);
+                        }
+                        None => {
+                            notes.push(format!(
+                                "{}: not approved or declined yet; run `{}`",
+                                f.path.display(),
+                                f.command("approve|decline")
+                            ));
+                            undecided.push(f);
+                        }
+                    }
                 }
             }
             Ok(None) => {}
@@ -787,6 +906,8 @@ pub fn plan(workspace: &Path, host: &[Entry], home: Option<&Path>) -> Plan {
         workspace: workspace.to_path_buf(),
         folders,
         notes,
+        undecided,
+        declined,
     }
 }
 
@@ -989,6 +1110,107 @@ fn descriptor(sandbox: &str, folders: &[Folder], git_guard: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::companion_approvals::{self as approvals, Approvals, Decision};
+
+    fn none() -> Approvals {
+        Approvals::default()
+    }
+
+    fn all(ws: &Path) -> Approvals {
+        let mut a = Approvals::default();
+        for f in companion_folders(ws).unwrap().unwrap_or_default() {
+            a.set(&f, Decision::Approved);
+        }
+        a
+    }
+
+    fn two_folder_project(name: &str) -> (PathBuf, PathBuf) {
+        let root = scratch(name);
+        let ws = root.join("proj-dev");
+        for d in ["proj-dev", "kb", "guide"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        fs::write(
+            ws.join(COMPANION_FILE),
+            r#"{"related": [{"path": "../kb", "access": "write"}, {"path": "../guide"}]}"#,
+        )
+        .unwrap();
+        (root, ws)
+    }
+
+    #[test]
+    fn undecided_companion_folders_block_the_plan_and_mount_nothing() {
+        let (root, ws) = two_folder_project("undecided");
+        let plan = plan(&ws, &[], None, &none());
+        assert!(plan.folders.is_empty());
+        let undecided: Vec<&str> = plan.undecided.iter().map(|f| f.entry.as_str()).collect();
+        assert_eq!(undecided, ["../kb", "../guide"]);
+        let why = plan.blocked().expect("refused for create");
+        assert!(why.contains(&real_path(&root.join("kb")).unwrap().display().to_string()));
+        assert!(
+            why.contains("aisbx folders companion approve|decline"),
+            "{why}"
+        );
+        assert!(super::plan(Path::new(""), &[], None, &none())
+            .blocked()
+            .is_none());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_declined_companion_folder_is_left_out_with_a_note() {
+        let (root, ws) = two_folder_project("declined");
+        let listed = companion_folders(&ws).unwrap().unwrap();
+        let mut a = none();
+        a.set(&listed[0], Decision::Approved);
+        a.set(&listed[1], Decision::Declined);
+        let plan = plan(&ws, &[], None, &a);
+        assert!(plan.blocked().is_none());
+        let got: Vec<&Path> = plan.folders.iter().map(|f| f.path.as_path()).collect();
+        assert_eq!(got, [real_path(&root.join("kb")).unwrap()]);
+        let guide = real_path(&root.join("guide"))
+            .unwrap()
+            .display()
+            .to_string();
+        assert!(
+            (plan.notes.iter()).any(|n| n.starts_with(&guide) && n.contains("declined")),
+            "{:?}",
+            plan.notes
+        );
+        assert_eq!(plan.declined, [listed[1].clone()]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn decisions_are_kept_per_companion_file_and_a_changed_entry_asks_again() {
+        let (root, ws) = two_folder_project("kept");
+        let state = root.join("state");
+        let file = approvals::path(&state);
+        let listed = companion_folders(&ws).unwrap().unwrap();
+        approvals::update(&file, |a| {
+            a.set(&listed[0], Decision::Approved);
+            a.set(&listed[1], Decision::Approved);
+        })
+        .unwrap();
+        let first = plan(&ws, &[], None, &approvals::load(&file).unwrap());
+        let second = plan(&ws, &[], None, &approvals::load(&file).unwrap());
+        assert!(first.blocked().is_none() && second.blocked().is_none());
+        assert_eq!(second.folders.len(), 2);
+        approvals::update(&file, |a| a.set(&listed[1], Decision::Declined)).unwrap();
+        let changed = plan(&ws, &[], None, &approvals::load(&file).unwrap());
+        assert_eq!(changed.folders.len(), 1);
+        fs::write(
+            ws.join(COMPANION_FILE),
+            r#"{"related": [{"path": "../kb", "access": "read"}, {"path": "../guide"}]}"#,
+        )
+        .unwrap();
+        let widened = plan(&ws, &[], None, &approvals::load(&file).unwrap());
+        let undecided: Vec<&str> = widened.undecided.iter().map(|f| f.entry.as_str()).collect();
+        assert_eq!(undecided, ["../kb"]);
+        assert_eq!(widened.declined.len(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     use super::*;
 
     fn extras(text: &str, plan: &Plan, home: Option<&Path>) -> (Vec<Folder>, Vec<String>) {
@@ -1016,7 +1238,7 @@ mod tests {
             enabled: true,
             source: Source::Local,
         }];
-        let planned = plan(Path::new(""), &host, None);
+        let planned = plan(Path::new(""), &host, None, &none());
         let folder = &planned.folders[0];
         assert!(
             !folder.sbx_spec().starts_with(r"\\?\"),
@@ -1128,7 +1350,7 @@ mod tests {
         config.folders[1].enabled = false;
         let planned = |own: &Own| -> Vec<PathBuf> {
             let host = config.mounted(own);
-            plan(&ws, &host, None)
+            plan(&ws, &host, None, &none())
                 .folders
                 .into_iter()
                 .map(|f| f.path)
@@ -1483,7 +1705,7 @@ mod tests {
             git_entry(&at("gone"), "file:///repo", Some("docs")),
             git_entry(&at("lib"), "file:///repo", Some("out")),
         ];
-        let plan = plan(&ws, &host, Some(Path::new("/nonexistent-home")));
+        let plan = plan(&ws, &host, Some(Path::new("/nonexistent-home")), &none());
         let real = |d: &str| real_path(&root.join(d)).unwrap();
         let got: Vec<&Path> = plan.folders.iter().map(|f| f.path.as_path()).collect();
         assert_eq!(got, [real("lib/docs/api"), real("whole")]);
@@ -1527,7 +1749,7 @@ mod tests {
             entry(&root.join("shared"), Access::Read, "shared notes"),
             entry(&root.join("guide"), Access::Write, "again"),
         ];
-        let plan = plan(&ws, &host, Some(Path::new("/nonexistent-home")));
+        let plan = plan(&ws, &host, Some(Path::new("/nonexistent-home")), &all(&ws));
         let got: Vec<(String, Access, &str, Origin)> = (plan.folders.iter())
             .map(|f| (f.sbx_spec(), f.access, f.purpose.as_str(), f.origin))
             .collect();
@@ -1561,12 +1783,15 @@ mod tests {
         assert!(plan.notes[1].contains("in the workspace"));
         // A home folder or a credential place is never mounted.
         let kb = [entry(&root.join("kb"), Access::Read, "")];
-        let refused = super::plan(&root.join("proj"), &kb, Some(&root.join("kb")));
+        let refused = super::plan(&root.join("proj"), &kb, Some(&root.join("kb")), &none());
         assert!(refused.folders.is_empty() && refused.notes[0].contains("home folder"));
         fs::write(ws.join(COMPANION_FILE), "{").unwrap();
-        let broken = super::plan(&ws, &[], None);
+        let broken = super::plan(&ws, &[], None, &none());
+        assert!(broken.blocked().is_none() && broken.undecided.is_empty());
         assert!(broken.folders.is_empty() && broken.notes[0].contains("does not parse"));
-        assert!(super::plan(Path::new(""), &[], None).folders.is_empty());
+        assert!(super::plan(Path::new(""), &[], None, &none())
+            .folders
+            .is_empty());
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1605,7 +1830,7 @@ mod tests {
         let plan = |folders: Vec<Folder>| Plan {
             workspace: ws.clone(),
             folders,
-            notes: Vec::new(),
+            ..Plan::default()
         };
         let (folders, problems) = extras(&text, &plan(Vec::new()), Some(&home));
         assert!(problems.is_empty(), "{problems:?}");

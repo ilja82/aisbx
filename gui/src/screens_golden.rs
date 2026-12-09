@@ -1676,3 +1676,54 @@ fn shift_enter_starts_without_the_options_page() {
     let opened = aisbx_core::terminal::opened().concat().join(" ");
     assert!(opened.contains(SB) || w.session.dialog_open(), "{opened}");
 }
+
+/// The `F` screen lists the folders of the dashboard folder's `companion.json` with a switch
+/// each: a click approves one, the next declines it, both kept at once.
+#[test]
+fn the_folders_screen_switches_a_companion_folder() {
+    use aisbx_core::companion_approvals::{self as approvals, Decision};
+    let base = aisbx_core::testkit::scratch("gui-companion-later");
+    for d in ["proj-dev", "kb", "state"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    let base = aisbx_core::sbx::plain_path(std::fs::canonicalize(&base).unwrap());
+    let ws = base.join("proj-dev");
+    std::fs::write(
+        ws.join(aisbx_core::folders::COMPANION_FILE),
+        r#"{"related": [{"path": "../kb"}]}"#,
+    )
+    .unwrap();
+    let state = base.join("state");
+    let mut app = on_login();
+    app.mounts_state = state.clone();
+    app.cwd = ws.clone();
+    let mut w = win(app);
+    w.type_text("F");
+    w.frame(Vec::new());
+    let drawn = w.drawn.join("\n");
+    for text in ["companion.json", "undecided"] {
+        assert!(drawn.contains(text), "{text}: {drawn}");
+    }
+    let kb = model::tilde(&base.join("kb"));
+    let (pill, on) = {
+        let lines = Lines(&w);
+        (lines.pill(&kb), lines.word(&kb).1)
+    };
+    assert!(!on);
+    let listed = aisbx_core::folders::companion_folders(&ws)
+        .unwrap()
+        .unwrap();
+    let kept = || {
+        approvals::load(&approvals::path(&state))
+            .unwrap()
+            .get(&listed[0])
+    };
+    click(&mut w, pill.center());
+    w.frame(Vec::new());
+    assert_eq!(kept(), Some(Decision::Approved));
+    assert!(Lines(&w).word(&kb).1);
+    click(&mut w, pill.center());
+    w.frame(Vec::new());
+    assert_eq!(kept(), Some(Decision::Declined));
+    std::fs::remove_dir_all(&base).unwrap();
+}

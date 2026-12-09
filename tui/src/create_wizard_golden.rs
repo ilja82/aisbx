@@ -1169,3 +1169,72 @@ fn the_backend_picked_per_provider_comes_back() {
         "OpenCode comes back"
     );
 }
+
+#[test]
+fn w7d_companion_folders_block_the_create_until_decided() {
+    use aisbx_core::companion_approvals::{self as approvals, Decision};
+    let base = aisbx_core::testkit::scratch("wizard-companion-folders");
+    for d in ["proj-dev", "proj", "kb", "state"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    let base = sbx::plain_path(std::fs::canonicalize(&base).unwrap());
+    let ws = base.join("proj-dev");
+    std::fs::write(
+        ws.join(aisbx_core::folders::COMPANION_FILE),
+        r#"{"public": "../proj", "related": [{"path": "../kb"}]}"#,
+    )
+    .unwrap();
+    let state = base.join("state");
+    let mut app = new_app();
+    app.cwd = ws.clone();
+    app.mounts_state = state.clone();
+    open(&mut app);
+    walk_to(&mut app, CreateStep::Workspace);
+    let screen = crate::ui::tests_support::render_at(&mut app, 110, 40);
+    let undecided = screen
+        .lines()
+        .filter(|l| l.contains("[ ]") && l.contains("undecided"));
+    assert_eq!(undecided.count(), 2, "{screen}");
+    assert_eq!(form(&app).workspace.folders.undecided.len(), 2);
+    walk_to(&mut app, CreateStep::Review);
+    enter(&mut app, WizardRow::CreateOnly);
+    assert!(app.modal.is_none(), "no job was started");
+    assert!(
+        error(&app).contains("not approved or declined"),
+        "{}",
+        error(&app)
+    );
+    press(&mut app, KeyCode::PageUp);
+    assert_eq!(step(&app), CreateStep::Workspace);
+
+    tick(&mut app, WizardRow::Field(CreateRow::CompanionFolder(0)));
+    tick(&mut app, WizardRow::Field(CreateRow::CompanionFolder(1)));
+    tick(&mut app, WizardRow::Field(CreateRow::CompanionFolder(1)));
+    let screen = crate::ui::tests_support::render_at(&mut app, 110, 40);
+    assert!(
+        screen.contains("approved") && screen.contains("declined"),
+        "{screen}"
+    );
+    assert!(
+        !screen
+            .lines()
+            .any(|l| l.contains("[ ]") && l.contains("undecided")),
+        "{screen}"
+    );
+    let job = create_only(&mut app);
+    let create = &job.steps[0].argv;
+    assert!(
+        create.contains(&base.join("proj").display().to_string()),
+        "{create:?}"
+    );
+    assert!(!create
+        .iter()
+        .any(|a| a.starts_with(&*base.join("kb").to_string_lossy())));
+    let kept = approvals::load(&approvals::path(&state)).unwrap();
+    let listed = aisbx_core::folders::companion_folders(&ws)
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.get(&listed[0]), Some(Decision::Approved));
+    assert_eq!(kept.get(&listed[1]), Some(Decision::Declined));
+    std::fs::remove_dir_all(&base).unwrap();
+}

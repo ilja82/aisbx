@@ -344,6 +344,15 @@ pub struct WorkspaceAnswers {
     pub host_folders: Vec<crate::folders::Entry>,
     /// Why the host's list did not load, put first in `folders`' notes.
     pub host_notes: Vec<String>,
+    /// The `companion.json` decisions when the form opened, changed on the Workspace step.
+    pub companion_approvals: crate::companion_approvals::Approvals,
+    /// The folders the workspace's `companion.json` names, read with `folders`.
+    pub companion_listed: Vec<crate::folders::CompanionFolder>,
+    /// The decisions changed on the form, kept at the create.
+    pub companion_picked: Vec<(
+        crate::folders::CompanionFolder,
+        crate::companion_approvals::Decision,
+    )>,
     /// This sandbox's own switches against those ([`crate::folders::Own`]). `App::submit_create`
     /// keeps them in `mounts.json`, so a rebuild mounts the same folders.
     pub folders_own: crate::folders::Own,
@@ -408,6 +417,7 @@ impl CreateRow {
             CreateRow::Name
             | CreateRow::StartDir
             | CreateRow::HostFolder(_)
+            | CreateRow::CompanionFolder(_)
             | CreateRow::Folder(_)
             | CreateRow::FolderAdd
             | CreateRow::Clone
@@ -1962,6 +1972,7 @@ impl CreateForm {
                     CreateRow::McpNone => self.toggle_no_mcp(),
                     CreateRow::StoreSkill(i) => self.toggle_store_skill(i),
                     CreateRow::HostFolder(i) => self.toggle_host_folder(i),
+                    CreateRow::CompanionFolder(i) => self.cycle_companion_folder(i),
                     CreateRow::Clone => self.workspace.clone = !self.workspace.clone,
                     CreateRow::GitGuard => self.workspace.git_guard = !self.workspace.git_guard,
                     CreateRow::Skills => self.workspace.skills = self.workspace.skills.toggled(),
@@ -2073,6 +2084,7 @@ impl CreateForm {
                 CreateRow::McpNone => self.toggle_no_mcp(),
                 CreateRow::StoreSkill(i) => self.toggle_store_skill(i),
                 CreateRow::HostFolder(i) => self.toggle_host_folder(i),
+                CreateRow::CompanionFolder(i) => self.cycle_companion_folder(i),
                 CreateRow::Name
                 | CreateRow::TokenName
                 | CreateRow::Token
@@ -2819,6 +2831,22 @@ impl CreateForm {
                         "When on, the sandbox mounts {path} {}, from the host folders (F). \
                          Otherwise, it does not.{own}",
                         entry.access.label()
+                    ),
+                )
+            }
+            CreateRow::CompanionFolder(i) => {
+                let Some(f) = ws.companion_listed.get(i) else {
+                    return Help::new("", "");
+                };
+                let path = crate::model::tilde(&f.path);
+                Help::new(
+                    path.clone(),
+                    format!(
+                        "{} names {path}, {}. Approved, the sandbox mounts it; declined, it is \
+                         left out. Space switches it; the decision is kept for every sandbox of \
+                         this project. No sandbox is made while a folder is undecided.",
+                        crate::folders::COMPANION_FILE,
+                        f.access.label()
                     ),
                 )
             }

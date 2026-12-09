@@ -5,6 +5,8 @@
 pub mod actions;
 pub mod app;
 pub mod bindings;
+pub mod companion_approvals;
+pub mod companion_ui;
 pub mod compat;
 pub mod create;
 #[cfg(test)]

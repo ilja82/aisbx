@@ -1422,6 +1422,7 @@ fn store_skills(ui: &mut egui::Ui, at: &mut Draw<'_, '_>) {
 /// A tick per folder of the host's list, ticked where the new sandbox mounts it, with [`OWN`]
 /// where its switch differs from the one for all sandboxes.
 fn host_folders(ui: &mut egui::Ui, at: &mut Draw<'_, '_>) {
+    companion_folders(ui, at);
     let form = at.form;
     if form.workspace.host_folders.is_empty() {
         return;
@@ -1448,6 +1449,44 @@ fn host_folders(ui: &mut egui::Ui, at: &mut Draw<'_, '_>) {
             badges,
             color: theme::accent(dark),
             checked: form.host_folder_on(i),
+            enabled: true,
+            focused: at.focused(row),
+        };
+        let response = controls::check_item(ui, item, width);
+        at.take(response, row);
+    }
+}
+
+/// A tick per folder of the workspace's `companion.json`, ticked where it is approved, with
+/// *undecided* where it is neither approved nor declined yet.
+fn companion_folders(ui: &mut egui::Ui, at: &mut Draw<'_, '_>) {
+    let form = at.form;
+    if form.workspace.companion_listed.is_empty() {
+        return;
+    }
+    let dark = dark(ui);
+    let width = ui.available_width().min(FIELD + 120.0);
+    ui.add_space(6.0);
+    ui.label(theme::strong(RichText::new("companion.json").size(13.5)));
+    for (i, folder) in form.workspace.companion_listed.iter().enumerate() {
+        let row = WizardRow::Field(CreateRow::CompanionFolder(i));
+        let decision = form.companion_decision(i);
+        let mut badges = Vec::new();
+        if decision.is_none() {
+            badges.push(Badge {
+                text: "undecided",
+                color: theme::accent(dark),
+            });
+        }
+        let title = aisbx_core::model::tilde(&folder.path);
+        let detail = aisbx_core::companion_ui::detail(folder, decision);
+        let item = Item {
+            mark: Mark::Check,
+            title: &title,
+            detail: &detail,
+            badges,
+            color: theme::accent(dark),
+            checked: decision == Some(aisbx_core::companion_approvals::Decision::Approved),
             enabled: true,
             focused: at.focused(row),
         };

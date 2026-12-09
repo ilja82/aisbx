@@ -167,7 +167,23 @@ When the sandbox exists, `up` compares the `--kit` addons with the kits `sbx ins
 - `--mount` also refuses the places where credentials live (`~/.ssh`, `~/.aws`, `~/.config`, `~/.docker`, the
   keychains, …).
 - Like the dashboard's create, `up` mounts the [host folders](sandboxes.md#host-folders-f-and-companionjson) of
-  `aisbx folders` and of the workspace's `companion.json`. `--no-host-folders` leaves them out.
+  `aisbx folders` and the [approved](sandboxes.md#approving-the-companionjson-folders) folders of the workspace's
+  `companion.json`. `--no-host-folders` leaves them out.
+- While a folder of `companion.json` is neither approved nor declined, `up` exits 2 before it creates anything, prints
+  nothing on stdout and one line per folder on stderr:
+  `aisbx: error: <folder>: not decided; run: aisbx folders companion approve|decline --workspace <workspace> <folder>`.
+  `--companion-approve DIR` and `--companion-decline DIR` (repeatable) decide one folder, `--companion-approve-all`
+  and `--companion-decline-all` every one; `up` keeps these decisions like `aisbx folders companion`.
+
+#### Approving `companion.json` folders
+
+- `aisbx folders companion ls [--workspace DIR] [--json]` lists the folders of DIR's `companion.json` (else the
+  current folder's): one line each with `approved`, `declined` or `undecided`, `read` or `write`, and the folder, tab
+  separated. `--json` prints an array of `path`, `entry` (as `companion.json` writes it), `access`, `public` and
+  `decision`.
+- `aisbx folders companion approve|decline [--workspace DIR] FOLDER ...` decides the folders named, `--all` every
+  one. A folder that `companion.json` does not name exits 2 and records nothing.
+- A decision applies from the next create or rebuild. A reused sandbox (`up` on a name that exists) keeps its mounts.
 - Of the `aisbx folders` list, `up` mounts each folder that is
   [on](sandboxes.md#switching-host-folders-on-and-off) for the sandbox: its own choice, else the switch for all
   sandboxes.
@@ -525,7 +541,7 @@ These commands manage what the dashboard manages on its own screens. Each page d
 | `aisbx litellm ls \| add \| fetch \| rm` | **Secrets** (`S`), **Refresh models** (`L`) | [LiteLLM connections](litellm.md#adding-a-connection) |
 | `aisbx local discover \| add \| ls \| fetch \| rm` | the create wizard's Engine step, **Refresh models** (`L`) | [Local inference engines](local.md#in-scripts) |
 | `aisbx kits` | the create wizard's kit list | [Your own kits](kits.md#your-own-kits) |
-| `aisbx folders ls \| add \| on \| off \| rm` | **Host folders** (`F`) | [Host folders](sandboxes.md#host-folders-f-and-companionjson) |
+| `aisbx folders ls \| add \| on \| off \| rm \| companion` | **Host folders** (`F`) | [Host folders](sandboxes.md#host-folders-f-and-companionjson) |
 | `aisbx skills ls \| on \| off \| default \| auto-update \| update \| repo` | **Skills** (`K`), **Sandbox skills** (`i`) | [`aisbx skills`](#aisbx-skills), [Switches](skills.md#switches) |
 | `aisbx skill-repo add \| rm \| ls \| fetch \| auto-update` (deprecated) | *Repo skills (deprecated)* on `K` | [Skill repositories](skills.md#skill-repositories-aisbx-skill-repo) |
 | `aisbx skill add \| rm \| ls \| sync` (deprecated) | *Repo skills (deprecated)* on `i` | [Skills from skill repos](skills.md#skills-from-skill-repos-aisbx-skill) |

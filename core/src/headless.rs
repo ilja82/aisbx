@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::companion_approvals::Decision;
 use crate::kits::{self, Catalog, HeadlessRun, OutputFormat, Tools};
 use crate::store_skills::{self, Scope, Switches};
 use crate::{
@@ -70,7 +71,12 @@ HEADLESS USE — the same kits and names as the dashboard, for scripts:
         --git-readonly         mount the workspace's .git folder read-only as well: the agent
                                reads the history but cannot commit or change hooks
         --no-host-folders      mount neither the folders of `aisbx folders` nor those the
-                               workspace's companion.json names (mounted by default)
+                               workspace's companion.json names (each one approved is mounted
+                               by default; while one is undecided, up exits 2 and creates nothing)
+        --companion-approve DIR  approve a folder of the workspace's companion.json and
+        --companion-decline DIR  decline one; remembered (repeatable)
+        --companion-approve-all  approve, or decline, every folder it names
+        --companion-decline-all
         --folder-on DIR        mount a folder of `aisbx folders` into this sandbox, also when
                                it is off for all sandboxes; kept for its rebuilds (repeatable)
         --folder-off DIR       leave a folder of `aisbx folders` out of this sandbox (repeatable)
@@ -159,6 +165,13 @@ HEADLESS USE — the same kits and names as the dashboard, for scripts:
                                    as the folders its workspace's companion.json names
     aisbx folders off DIR          mount it only into sandboxes switched on for it
     aisbx folders rm DIR           drop it from the list
+    aisbx folders companion ls [--workspace DIR] [--json]
+        The folders the workspace's companion.json names (DIR, else the current folder): each
+        approved, declined or undecided, its access and path. No sandbox is made or rebuilt on
+        the workspace while one is undecided.
+    aisbx folders companion approve|decline [--workspace DIR] (FOLDER ... | --all)
+        Mount the folder from the next create or rebuild, or leave it out. Kept per
+        companion.json; a changed path or access asks again.
 
     aisbx skills ls [SANDBOX] [--json]
         The skills of sbx's shared store, one line each: name, source (~/.claude/skills,
@@ -586,6 +599,8 @@ pub(crate) const UP_SWITCHES: &[&str] = &[
     "no-host-folders",
     "no-mcp",
     "mcp",
+    "companion-approve-all",
+    "companion-decline-all",
 ];
 
 pub(crate) const UP_VALUES: &[&str] = &[
@@ -611,6 +626,8 @@ pub(crate) const UP_VALUES: &[&str] = &[
     "skill-off",
     "folder-on",
     "folder-off",
+    "companion-approve",
+    "companion-decline",
 ];
 
 /// The create-time denies of `up`: `--deny-network`, then the hosts of the deny sets
@@ -767,9 +784,11 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
     let ssh_agent = args.has("ssh-agent");
     let tmpfs_volumes = args.has("tmpfs-volumes");
     let folder_switches = folder_switch_flags(&args, model::home_dir().as_deref())?;
+    let companion_picks = companion_flags(&args)?;
 
     let list = sbx::list().map_err(|e| Fail::sandbox(format!("{e:#}")))?;
     let names: Vec<String> = list.iter().map(|e| e.name.clone()).collect();
+    let mounted = workspace_mounts(&list, &workspace);
     let name = up_name(wanted, &backend.kit.name, &workspace, &names)?;
     if let Some(existing) = list.into_iter().find(|e| e.name == name) {
         template_reuse(&name, template.as_deref())?;
@@ -971,7 +990,13 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
     mounts.extend(extra_mounts);
     let (folder_plan, folder_own) = match args.has("no-host-folders") {
         true => (folders::Plan::default(), folders::Own::default()),
-        false => host_folders(&state::state_dir(), &workspace, &folder_switches)?,
+        false => up_folders(
+            &state::state_dir(),
+            &workspace,
+            &folder_switches,
+            &companion_picks,
+            &mounted,
+        )?,
     };
     for note in &folder_plan.notes {
         eprintln!("aisbx: warning: {note}");
@@ -2758,6 +2783,7 @@ fn host_folders(
     state: &Path,
     workspace: &Path,
     switches: &[(PathBuf, bool)],
+    mounted: &[PathBuf],
 ) -> Result<(folders::Plan, folders::Own), Fail> {
     let config =
         folders::load(&folders::config_path(state)).map_err(|e| Fail::usage(format!("{e:#}")))?;
@@ -2772,12 +2798,228 @@ fn host_folders(
         }
         own.pin(path, *on);
     }
-    let plan = folders::plan(
+    let home = model::home_dir();
+    let (plan, warned) = crate::companion_approvals::plan_in(
+        state,
         workspace,
         &config.mounted(&own),
-        model::home_dir().as_deref(),
+        home.as_deref(),
+        mounted,
     );
+    if let Some(warning) = warned {
+        eprintln!("{warning}");
+    }
     Ok((plan, own))
+}
+
+/// The folders `up` mounts beside `workspace`, after it records the `companion.json` decisions of
+/// its flags; exit 2 while one of its folders is not decided.
+fn up_folders(
+    state: &Path,
+    workspace: &Path,
+    switches: &[(PathBuf, bool)],
+    picks: &CompanionPicks,
+    mounted: &[PathBuf],
+) -> Result<(folders::Plan, folders::Own), Fail> {
+    companion_decide(state, workspace, picks)?;
+    let (plan, own) = host_folders(state, workspace, switches, mounted)?;
+    companion_gate(&plan)?;
+    Ok((plan, own))
+}
+
+/// The host folders the sandboxes on `workspace` in `list` mount beside it.
+fn workspace_mounts(list: &[sbx::LsEntry], workspace: &Path) -> Vec<PathBuf> {
+    let on_it = |e: &&sbx::LsEntry| {
+        (e.workspaces.first()).is_some_and(|w| Path::new(folders::spec_host(w).0) == workspace)
+    };
+    (list.iter().filter(on_it))
+        .flat_map(|e| e.workspaces.iter().skip(1))
+        .map(|w| PathBuf::from(folders::spec_host(w).0))
+        .collect()
+}
+
+/// A decision for some `companion.json` folders: those named, or all of them with `all`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CompanionPicks {
+    named: Vec<(String, Decision)>,
+    all: Option<Decision>,
+}
+
+fn companion_flags(args: &Args) -> Result<CompanionPicks, Fail> {
+    let mut picks = CompanionPicks::default();
+    for (flag, decision) in [
+        ("companion-approve", Decision::Approved),
+        ("companion-decline", Decision::Declined),
+    ] {
+        picks
+            .named
+            .extend(args.all(flag).into_iter().map(|d| (d, decision)));
+        if args.has(&format!("{flag}-all")) {
+            if picks.all.is_some() {
+                return Err(Fail::usage(
+                    "--companion-approve-all and --companion-decline-all exclude each other",
+                ));
+            }
+            picks.all = Some(decision);
+        }
+    }
+    if args.has("no-host-folders") && (picks.all.is_some() || !picks.named.is_empty()) {
+        return Err(Fail::usage(
+            "--companion-approve and --companion-decline decide folders of companion.json, which \
+             --no-host-folders leaves out",
+        ));
+    }
+    Ok(picks)
+}
+
+/// Record `picks` for the `companion.json` of `workspace`, and return the folders it names. A
+/// named folder that it does not list is a usage error, and then nothing is recorded.
+fn companion_decide(
+    state: &Path,
+    workspace: &Path,
+    picks: &CompanionPicks,
+) -> Result<Vec<folders::CompanionFolder>, Fail> {
+    let listed = match folders::companion_folders(workspace) {
+        Ok(listed) => listed.unwrap_or_default(),
+        Err(_) if picks.named.is_empty() && picks.all.is_none() => return Ok(Vec::new()),
+        Err(e) => return Err(Fail::usage(format!("{e:#}"))),
+    };
+    let mut chosen: Vec<(&folders::CompanionFolder, Decision)> = Vec::new();
+    if let Some(decision) = picks.all {
+        chosen.extend(listed.iter().map(|f| (f, decision)));
+    }
+    for (dir, decision) in &picks.named {
+        let typed = folders::typed_path(dir, model::home_dir().as_deref())
+            .map_err(|e| Fail::usage(format!("{dir}: {e}")))?;
+        let real = std::fs::canonicalize(&typed)
+            .map(sbx::plain_path)
+            .unwrap_or(typed.clone());
+        let Some(f) = (listed.iter()).find(|f| f.path == real || f.path == typed) else {
+            return Err(Fail::usage(format!(
+                "{}: not a folder of {}",
+                typed.display(),
+                workspace.join(folders::COMPANION_FILE).display()
+            )));
+        };
+        chosen.retain(|(c, _)| c.key() != f.key());
+        chosen.push((f, *decision));
+    }
+    if !chosen.is_empty() {
+        crate::companion_approvals::update(&crate::companion_approvals::path(state), |a| {
+            for (f, decision) in &chosen {
+                a.set(f, *decision);
+            }
+        })
+        .map_err(|e| Fail::usage(format!("{e:#}")))?;
+    }
+    Ok(listed)
+}
+
+/// Exit 2 when a `companion.json` folder is not decided yet: one line per folder with the
+/// commands that decide it.
+fn companion_gate(plan: &folders::Plan) -> Result<(), Fail> {
+    if plan.blocked().is_none() {
+        return Ok(());
+    }
+    let lines: Vec<String> = (plan.undecided.iter())
+        .map(|f| {
+            format!(
+                "error: {}: not decided; run: {}",
+                f.path.display(),
+                f.command("approve|decline")
+            )
+        })
+        .collect();
+    Err(Fail::usage(format!(
+        "{}\naisbx: error: or decide them in this call with --companion-approve DIR, \
+         --companion-decline DIR, --companion-approve-all or --companion-decline-all",
+        lines.join("\naisbx: ")
+    )))
+}
+
+fn companion_cmd(state: &Path, raw: &[String], out: &mut dyn Write) -> Outcome {
+    let Some((sub, rest)) = raw.split_first() else {
+        return Err(Fail::usage(
+            "folders companion needs ls, approve or decline",
+        ));
+    };
+    let args = Args::parse(rest, &["json", "all"], &["workspace"])?;
+    let workspace = match args.one("workspace")? {
+        Some(dir) => folders::typed_path(&dir, model::home_dir().as_deref())
+            .map_err(|e| Fail::usage(format!("--workspace: {e}")))?,
+        None => std::env::current_dir().map_err(|e| Fail::usage(format!("{e}")))?,
+    };
+    let workspace = std::fs::canonicalize(&workspace)
+        .map(sbx::plain_path)
+        .map_err(|e| Fail::usage(format!("{}: {e}", workspace.display())))?;
+    let decision = match sub.as_str() {
+        "ls" => None,
+        "approve" => Some(Decision::Approved),
+        "decline" => Some(Decision::Declined),
+        other => {
+            return Err(Fail::usage(format!(
+                "unknown folders companion command: {other} (ls, approve or decline)"
+            )))
+        }
+    };
+    let picks = match decision {
+        None if args.has("all") || !args.positional.is_empty() => {
+            return Err(Fail::usage("folders companion ls takes no folder"))
+        }
+        None => CompanionPicks::default(),
+        Some(_) if args.has("all") == !args.positional.is_empty() => {
+            return Err(Fail::usage(format!(
+                "folders companion {sub} takes one or more folders, or --all"
+            )))
+        }
+        Some(d) => CompanionPicks {
+            named: args.positional.iter().map(|p| (p.clone(), d)).collect(),
+            all: args.has("all").then_some(d),
+        },
+    };
+    if let Err(e) = folders::companion_folders(&workspace) {
+        return Err(Fail::usage(format!("{e:#}")));
+    }
+    let listed = companion_decide(state, &workspace, &picks)?;
+    if decision.is_some() {
+        return Ok(0);
+    }
+    let file = crate::companion_approvals::path(state);
+    let approvals =
+        crate::companion_approvals::load(&file).map_err(|e| Fail::usage(format!("{e:#}")))?;
+    let state_of =
+        |f: &folders::CompanionFolder| approvals.get(f).map_or("undecided", Decision::as_str);
+    let text = match args.has("json") {
+        true => {
+            let rows: Vec<serde_json::Value> = (listed.iter())
+                .map(|f| {
+                    serde_json::json!({
+                        "path": f.path,
+                        "entry": f.entry,
+                        "access": f.access.as_str(),
+                        "public": f.public,
+                        "decision": state_of(f),
+                    })
+                })
+                .collect();
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(&rows).unwrap_or_default()
+            )
+        }
+        false => (listed.iter())
+            .map(|f| {
+                format!(
+                    "{}\t{}\t{}\n",
+                    state_of(f),
+                    f.access.as_str(),
+                    f.path.display()
+                )
+            })
+            .collect(),
+    };
+    let _ = out.write_all(text.as_bytes());
+    Ok(0)
 }
 
 // --- folders ---------------------------------------------------------------------------------------
@@ -2911,8 +3153,9 @@ fn folders_cmd_as(state: &Path, raw: &[String], out: &mut dyn Write, git: bool) 
                 ))),
             }
         }
+        "companion" => companion_cmd(state, rest, out),
         other => Err(Fail::usage(format!(
-            "unknown folders command: {other} (ls, add, rm, on or off)"
+            "unknown folders command: {other} (ls, add, rm, on, off or companion)"
         ))),
     }
 }
@@ -5136,7 +5379,7 @@ mod tests {
         }
         let real = |p: &PathBuf| std::fs::canonicalize(p).map(sbx::plain_path).unwrap();
         let switches = [(off.clone(), true), (on.clone(), false)];
-        let (plan, own) = host_folders(&state, Path::new(""), &switches).unwrap();
+        let (plan, own) = host_folders(&state, Path::new(""), &switches, &[]).unwrap();
         let planned: Vec<PathBuf> = plan.folders.into_iter().map(|f| f.path).collect();
         assert_eq!(planned, [real(&off)]);
         assert_eq!(own.on, [off.clone()].into());
@@ -5146,7 +5389,7 @@ mod tests {
             config.sandboxes.is_empty(),
             "nothing is written before the create"
         );
-        let (plan, own) = host_folders(&state, Path::new(""), &[(on.clone(), true)]).unwrap();
+        let (plan, own) = host_folders(&state, Path::new(""), &[(on.clone(), true)], &[]).unwrap();
         assert_eq!(plan.folders.len(), 1);
         assert_eq!(
             own.on,
@@ -5168,7 +5411,8 @@ mod tests {
             1,
             "it still mounts after `aisbx folders off`"
         );
-        let fail = host_folders(&state, Path::new(""), &[(state.join("none"), true)]).unwrap_err();
+        let fail =
+            host_folders(&state, Path::new(""), &[(state.join("none"), true)], &[]).unwrap_err();
         assert_eq!(fail.code, EXIT_USAGE);
         assert!(
             fail.message.contains("aisbx folders add"),
@@ -5526,6 +5770,148 @@ mod tests {
         std::fs::remove_dir_all(&state).unwrap();
     }
 
+    fn companion_project(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = crate::testkit::scratch(name);
+        for d in ["proj-dev", "proj", "kb", "state"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let root = sbx::plain_path(std::fs::canonicalize(&root).unwrap());
+        let ws = root.join("proj-dev");
+        std::fs::write(
+            ws.join(folders::COMPANION_FILE),
+            r#"{"public": "../proj", "related": [{"path": "../kb"}]}"#,
+        )
+        .unwrap();
+        (root.clone(), ws, root.join("state"))
+    }
+
+    fn up_picks(raw: &[&str]) -> Result<CompanionPicks, Fail> {
+        companion_flags(&Args::parse(&strings(raw), UP_SWITCHES, UP_VALUES)?)
+    }
+
+    #[test]
+    fn up_refuses_an_undecided_companion_folder_and_names_the_command() {
+        let (root, ws, state) = companion_project("headless-companion-gate");
+        let none = CompanionPicks::default();
+        let fail = up_folders(&state, &ws, &[], &none, &[]).unwrap_err();
+        assert_eq!(fail.code, EXIT_USAGE);
+        let lines: Vec<&str> = fail.message.lines().collect();
+        assert_eq!(lines.len(), 3, "{}", fail.message);
+        for (line, dir) in lines.iter().zip(["proj", "kb"]) {
+            let line = line.strip_prefix("aisbx: ").unwrap_or(line);
+            let at = root.join(dir).display().to_string();
+            assert!(
+                line.starts_with(&format!("error: {at}: not decided; run: ")),
+                "{line}"
+            );
+            assert!(
+                line.ends_with(&format!(
+                    "aisbx folders companion approve|decline --workspace {} {at}",
+                    ws.display()
+                )),
+                "{line}"
+            );
+        }
+        assert!(lines[2].starts_with("aisbx: error: or decide them in this call"));
+        assert!(
+            !crate::companion_approvals::path(&state).exists(),
+            "nothing recorded"
+        );
+
+        let picks = up_picks(&["--companion-approve-all"]).unwrap();
+        let (plan, _) = up_folders(&state, &ws, &[], &picks, &[]).unwrap();
+        assert_eq!(plan.folders.len(), 2);
+        let (again, _) = up_folders(&state, &ws, &[], &none, &[]).unwrap();
+        assert_eq!(again.folders.len(), 2, "remembered");
+        let kb = root.join("kb").display().to_string();
+        let picks = up_picks(&["--companion-decline", &kb]).unwrap();
+        let (plan, _) = up_folders(&state, &ws, &[], &picks, &[]).unwrap();
+        assert_eq!(plan.sbx_specs(), [root.join("proj").display().to_string()]);
+        let other = root.join("state").display().to_string();
+        let picks = up_picks(&["--companion-approve", &other]).unwrap();
+        let fail = up_folders(&state, &ws, &[], &picks, &[]).unwrap_err();
+        assert!(fail.message.contains("not a folder of"), "{}", fail.message);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn up_companion_flags_are_checked_and_no_host_folders_needs_no_decision() {
+        assert!(up_picks(&["--companion-approve-all", "--companion-decline-all"]).is_err());
+        let fail = up_picks(&["--no-host-folders", "--companion-approve", "/x"]).unwrap_err();
+        assert_eq!(fail.code, EXIT_USAGE);
+        assert_eq!(
+            up_picks(&["--no-host-folders"]).unwrap(),
+            CompanionPicks::default()
+        );
+        let picks = up_picks(&["--companion-decline-all", "--companion-approve", "/a"]).unwrap();
+        assert_eq!(picks.all, Some(Decision::Declined));
+        assert_eq!(picks.named, [("/a".to_string(), Decision::Approved)]);
+        let (root, ws, state) = companion_project("headless-companion-broken");
+        std::fs::write(ws.join(folders::COMPANION_FILE), "{").unwrap();
+        let (plan, _) = up_folders(&state, &ws, &[], &CompanionPicks::default(), &[]).unwrap();
+        assert!(plan.folders.is_empty() && plan.notes[0].contains("does not parse"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn up_counts_a_folder_an_old_sandbox_mounts_as_approved() {
+        let (root, ws, state) = companion_project("headless-companion-old");
+        let old = sbx::LsEntry {
+            name: "claude-anthropic-proj-dev".into(),
+            workspaces: vec![
+                ws.display().to_string(),
+                root.join("proj").display().to_string(),
+                format!("{}:ro", root.join("kb").display()),
+            ],
+            ..Default::default()
+        };
+        let mounted = workspace_mounts(&[old], &ws);
+        let none = CompanionPicks::default();
+        let (plan, _) = up_folders(&state, &ws, &[], &none, &mounted).unwrap();
+        assert_eq!(plan.folders.len(), 2);
+        assert!(up_folders(&state, &ws, &[], &none, &[]).is_ok(), "recorded");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn folders_companion_lists_approves_and_declines() {
+        let (root, ws, state) = companion_project("headless-companion-cmd");
+        let ws_arg = ws.display().to_string();
+        let run = |args: &[&str]| {
+            let mut out = Vec::new();
+            let mut raw = vec!["companion"];
+            raw.extend_from_slice(args);
+            raw.extend_from_slice(&["--workspace", &ws_arg]);
+            let code = folders_cmd_as(&state, &strings(&raw), &mut out, false);
+            (code.map_err(|f| f.code), String::from_utf8(out).unwrap())
+        };
+        let (proj, kb) = (root.join("proj"), root.join("kb"));
+        let (code, text) = run(&["ls"]);
+        assert_eq!(code, Ok(0));
+        assert_eq!(
+            text,
+            format!(
+                "undecided\twrite\t{}\nundecided\tread\t{}\n",
+                proj.display(),
+                kb.display()
+            )
+        );
+        assert_eq!(run(&["approve", "--all"]), (Ok(0), String::new()));
+        assert_eq!(run(&["decline", &kb.display().to_string()]).0, Ok(0));
+        let (_, json) = run(&["ls", "--json"]);
+        let rows: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(rows[0]["decision"], "approved");
+        assert_eq!(rows[0]["public"], true);
+        assert_eq!(rows[1]["decision"], "declined");
+        assert_eq!(rows[1]["access"], "read");
+        assert_eq!(rows[1]["entry"], "../kb");
+        assert_eq!(run(&["approve"]).0, Err(EXIT_USAGE));
+        assert_eq!(run(&["ls", "--all"]).0, Err(EXIT_USAGE));
+        assert_eq!(run(&["approve", "/nowhere"]).0, Err(EXIT_USAGE));
+        assert_eq!(run(&["maybe"]).0, Err(EXIT_USAGE));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn folders_add_refuses_the_git_options_while_git_folders_are_off() {
         let state = scratch_state("folders-git-off");
@@ -5661,7 +6047,7 @@ mod tests {
             folders::put(&state, entry).unwrap();
         }
         let planned = || -> Vec<PathBuf> {
-            let (plan, own) = host_folders(&state, Path::new(""), &[]).unwrap();
+            let (plan, own) = host_folders(&state, Path::new(""), &[], &[]).unwrap();
             assert!(own.is_empty(), "no flag records no own switch");
             plan.folders.into_iter().map(|f| f.path).collect()
         };
