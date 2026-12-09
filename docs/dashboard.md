@@ -188,7 +188,7 @@ Each sandbox is one row of three columns. The columns line up down the list.
 | `i` | *Sandbox skills*: the skills this sandbox's agent gets, each with its [switch](skills.md#switches) for this sandbox, *Apply now*, and the same two ways to add skills as on `K` |
 | `t` | *MCP servers*: the [MCP servers](sandboxes.md#mcp-servers) registered on this computer, each with whether this sandbox has it loaded; `space` loads or unloads one |
 | `f` | [the folders this sandbox mounts](sandboxes.md#a-sandboxs-own-folders-f) beside its workspace: add one, switch its access (`←→`) or drop it (`d`), switch a host folder for this sandbox (`Space`), then *Apply* to rebuild |
-| `F` | [the host folders sandboxes mount](sandboxes.md#host-folders-f-and-companionjson): add, edit (`↵`) or delete (`d`) one, or [switch it on or off](sandboxes.md#switching-host-folders-on-and-off) for all sandboxes (`Space`) |
+| `F` | [the host folders sandboxes mount](sandboxes.md#host-folders-f-and-companionjson): add, edit (`↵`) or delete (`d`) one, or [switch it on or off](sandboxes.md#switching-host-folders-on-and-off) for all sandboxes (`Space`); [approve or decline](sandboxes.md#approving-the-companionjson-folders) each folder of this folder's `companion.json` (`Space`) |
 | `T` | sbx's settings for this host: [telemetry](network.md#sbxs-own-telemetry-t), [clipboard copy and image paste](sandboxes.md#the-host-clipboard-t), [FUSE](sandboxes.md#fuse-filesystems-t), [Claude in Chrome and Remote Control](sandboxes.md#claude-in-chrome-and-remote-control-t), [post-quantum TLS](sandboxes.md#post-quantum-tls-t) and the [clone origin](sandboxes.md#fetching-your-commits-into-a-clone-t), each turned on or off with `↵`, and the [skills default](skills.md#share-modes): `↵`, `←` and `→` switch it between off and read-only, and `w` asks before it makes it read-write |
 | `p` / `u` | [publish / unpublish a port](sandboxes.md#ports-p--u) |
 | `L` | LiteLLM sandboxes: fetch the connection's [model list](litellm.md#the-gateways-model-list) now |
@@ -376,6 +376,9 @@ like a setup assistant. In both, click a step to go there.
      first character you type replaces it; an arrow key edits it instead.
    - *Starts in* opens a folder picker. `..` at the top mounts the folder above instead (see
      [A folder above](sandboxes.md#mounting-a-folder-above-the-current-one)).
+   - Each folder of the workspace's `companion.json` has a row with its access and *undecided*, *approved* or
+     *declined*. `Space` approves it, again declines it. *Create* is refused while one is undecided
+     ([Approving the `companion.json` folders](sandboxes.md#approving-the-companionjson-folders)).
    - *Mount a folder…* opens the same picker, once for each folder. A picked folder is read-only; pick read-write on
      its row, or remove it. For these folders and *`.git` read-only*, see
      [Host folders](sandboxes.md#host-folders-f-and-companionjson).

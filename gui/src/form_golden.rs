@@ -1546,3 +1546,63 @@ fn the_wizard_bar_says_what_the_cursors_row_does() {
     let (_, hint) = hint.unwrap_or_else(|| panic!("the shortcut: {:?}", w.drawn));
     assert!(hint.right() < rail_edge(&w), "on the rail: {hint:?}");
 }
+
+/// The `companion.json` folders on the Workspace step: *undecided* until a click approves one,
+/// a second click declines it, and the create is refused while one is undecided.
+#[test]
+fn the_companion_folders_are_decided_with_a_click() {
+    let base = testkit::scratch("gui-companion-folders");
+    for d in ["proj-dev", "proj", "kb", "state"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    let base = aisbx_core::sbx::plain_path(std::fs::canonicalize(&base).unwrap());
+    std::fs::write(
+        base.join("proj-dev")
+            .join(aisbx_core::folders::COMPANION_FILE),
+        r#"{"public": "../proj", "related": [{"path": "../kb"}]}"#,
+    )
+    .unwrap();
+    let at = base.clone();
+    let setup = move |app: &mut App| {
+        app.cwd = at.join("proj-dev");
+        app.mounts_state = at.join("state");
+    };
+    let mut w = Win::new(golden_app(&setup));
+    w.size = egui::vec2(1200.0, 1100.0);
+    w.type_text("n");
+    run(&mut w, &[Do::Walk(CreateStep::Workspace)]);
+    w.frame(Vec::new());
+    step_text(&w, "companion.json");
+    assert_eq!(
+        w.drawn.iter().filter(|t| *t == "undecided").count(),
+        2,
+        "{:?}",
+        w.drawn
+    );
+    let proj = step_text(&w, &model::tilde(&base.join("proj")));
+    click(&mut w, proj.center());
+    w.frame(Vec::new());
+    let decided = |w: &Win, i| form(&w.app).companion_decision(i);
+    use aisbx_core::companion_approvals::Decision;
+    assert_eq!(decided(&w, 0), Some(Decision::Approved));
+    w.save();
+    assert!(w.app.modal.is_none(), "refused while kb is undecided");
+    let status = w.app.status.clone().map(|s| s.0).unwrap_or_default();
+    assert!(status.contains("not approved or declined"), "{status}");
+    run(&mut w, &[Do::Walk(CreateStep::Workspace)]);
+    w.frame(Vec::new());
+    let kb = step_text(&w, &model::tilde(&base.join("kb")));
+    click(&mut w, kb.center());
+    w.frame(Vec::new());
+    click(&mut w, kb.center());
+    w.frame(Vec::new());
+    assert_eq!(decided(&w, 1), Some(Decision::Declined));
+    assert!(!w.drawn.iter().any(|t| t == "undecided"), "{:?}", w.drawn);
+    w.save();
+    assert!(
+        matches!(w.app.modal, Some(Modal::Running(..))),
+        "{:?}",
+        w.app.status
+    );
+    std::fs::remove_dir_all(&base).unwrap();
+}

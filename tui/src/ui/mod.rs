@@ -1397,6 +1397,50 @@ mod tests {
     }
 
     #[test]
+    fn the_folders_screen_approves_and_declines_a_companion_folder_later() {
+        use aisbx_core::companion_approvals::{self as approvals, Decision};
+        let base = aisbx_core::testkit::scratch("tui-companion-later");
+        for d in ["proj-dev", "kb", "state"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        let base = crate::sbx::plain_path(std::fs::canonicalize(&base).unwrap());
+        let ws = base.join("proj-dev");
+        std::fs::write(
+            ws.join(crate::folders::COMPANION_FILE),
+            r#"{"related": [{"path": "../kb"}]}"#,
+        )
+        .unwrap();
+        let state = base.join("state");
+        let mut app = app_with(populated());
+        app.mounts_state = state.clone();
+        app.cwd = ws.clone();
+        app.on_key(KeyEvent::from(KeyCode::Char('F')));
+        let screen = super::tests_support::render_at(&mut app, 160, 30);
+        assert!(screen.contains("companion.json"), "{screen}");
+        assert!(screen.contains("undecided"), "{screen}");
+        if let Screen::Folders(form) = &mut app.screen {
+            form.focus = 0;
+            assert_eq!(form.focused(), crate::app::FoldersRow::Companion(0));
+        }
+        let listed = crate::folders::companion_folders(&ws).unwrap().unwrap();
+        let kept = || {
+            approvals::load(&approvals::path(&state))
+                .unwrap()
+                .get(&listed[0])
+        };
+        app.on_key(KeyEvent::from(KeyCode::Char(' ')));
+        assert_eq!(kept(), Some(Decision::Approved));
+        let screen = super::tests_support::render_at(&mut app, 160, 30);
+        assert!(screen.contains("approved"), "{screen}");
+        app.on_key(KeyEvent::from(KeyCode::Char(' ')));
+        assert_eq!(kept(), Some(Decision::Declined));
+        let screen = super::tests_support::render_at(&mut app, 160, 30);
+        assert!(screen.contains("declined"), "{screen}");
+        render_all_sizes(&mut app);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn the_folders_screens_show_and_flip_each_host_folders_switch() {
         let state = aisbx_core::testkit::scratch("tui-folder-switches");
         let entry = crate::folders::Entry {
@@ -1421,7 +1465,7 @@ mod tests {
         app.on_key(KeyEvent::from(KeyCode::Esc));
         app.on_key(KeyEvent::from(KeyCode::Char('f')));
         assert!(matches!(app.screen, Screen::SandboxFolders(_)));
-        let screen = super::tests_support::render_at(&mut app, 100, 30);
+        let screen = super::tests_support::render_at(&mut app, 160, 30);
         assert!(screen.contains("Host folders (F)"), "{screen}");
         assert!(screen.contains("[x] /srv/kb"), "{screen}");
         assert!(!screen.contains(crate::app::SET_HERE), "{screen}");
@@ -1431,7 +1475,7 @@ mod tests {
                 .unwrap();
         }
         app.on_key(KeyEvent::from(KeyCode::Char(' ')));
-        let screen = super::tests_support::render_at(&mut app, 100, 30);
+        let screen = super::tests_support::render_at(&mut app, 160, 30);
         assert!(screen.contains("[ ] /srv/kb"), "{screen}");
         assert!(screen.contains(crate::app::SET_HERE), "{screen}");
         render_all_sizes(&mut app);
@@ -1451,7 +1495,7 @@ mod tests {
             tmp.clone(),
             None,
         ));
-        let screen = super::tests_support::render_at(&mut app, 100, 30);
+        let screen = super::tests_support::render_at(&mut app, 160, 30);
         let kb = model::tilde(&tmp.join("kb"));
         for text in ["Pick a host folder", "→  kb", &kb, "[ Use ]", "Cancel"] {
             assert!(screen.contains(text), "{text}: {screen}");

@@ -37,6 +37,9 @@ use crate::store_skills::{self, Switches};
 use crate::terminal;
 use crate::tokens;
 
+#[path = "app_companion_tests.rs"]
+#[cfg(test)]
+mod companion_tests;
 #[path = "startview.rs"]
 pub mod startview;
 
@@ -534,7 +537,7 @@ impl CreateRow {
             | CreateRow::ModelOn(_) => Some(CreateRow::ModelsFold),
             CreateRow::ConfigFile(_) => Some(CreateRow::FilesFold),
             CreateRow::Skills | CreateRow::StoreSkill(_) => Some(CreateRow::SkillsFold),
-            CreateRow::HostFolder(_) => None,
+            CreateRow::HostFolder(_) | CreateRow::CompanionFolder(_) => None,
             CreateRow::StatusLine
             | CreateRow::Ports
             | CreateRow::DenyNetwork
@@ -611,6 +614,8 @@ pub enum CreateRow {
     /// A folder of the host's list, by index into [`WorkspaceAnswers::host_folders`]: on, the
     /// sandbox mounts it.
     HostFolder(usize),
+    /// A folder of the workspace's `companion.json` (`WorkspaceAnswers::companion_listed`).
+    CompanionFolder(usize),
     /// Shows or hides the options seldom needed under it: ports, blocked hosts and the MCP
     /// servers ([`WizardState::advanced_open`]).
     AdvancedFold,
@@ -707,6 +712,9 @@ impl CreateForm {
                 folders_root: PathBuf::new(),
                 host_folders: Vec::new(),
                 host_notes: Vec::new(),
+                companion_approvals: Default::default(),
+                companion_listed: Vec::new(),
+                companion_picked: Vec::new(),
                 folders_own: Default::default(),
                 extra_folders: Vec::new(),
                 skills: skills_default.safe(),
@@ -905,9 +913,19 @@ impl CreateForm {
             .filter(|e| ws.folders_own.mounts(e))
             .cloned()
             .collect();
-        let mut plan = folders::plan(&ws.folders_root, &host, model::home_dir().as_deref());
+        let home = model::home_dir();
+        let mut plan = folders::plan(
+            &ws.folders_root,
+            &host,
+            home.as_deref(),
+            &ws.companion_approvals,
+        );
         plan.notes.splice(0..0, ws.host_notes.iter().cloned());
         ws.folders = plan;
+        ws.companion_listed = folders::companion_folders(&ws.folders_root)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
     }
 
     /// Space, ↵ and a click on a store skill's row: switch it the other way for this sandbox.
@@ -1026,6 +1044,7 @@ impl CreateForm {
         if self.start_dir_offered(catalog) {
             rows.push(CreateRow::StartDir);
         }
+        rows.extend((0..self.workspace.companion_listed.len()).map(CreateRow::CompanionFolder));
         rows.extend((0..self.workspace.host_folders.len()).map(CreateRow::HostFolder));
         rows.extend((0..self.workspace.extra_folders.len()).map(CreateRow::Folder));
         rows.push(CreateRow::FolderAdd);
@@ -1617,6 +1636,8 @@ pub enum FoldersRow {
     /// One folder of the list, by index into [`FoldersForm::folders`]: ↵ edits it below, `d`
     /// drops it.
     Folder(usize),
+    /// A folder of the `companion.json` of the dashboard's folder; space approves or declines it.
+    Companion(usize),
     Path,
     /// Opens the folder picker on the host; Use puts the picked folder into Path.
     Browse,
@@ -1639,6 +1660,8 @@ impl FoldersRow {
 #[derive(Debug, Clone, Default)]
 pub struct FoldersForm {
     pub folders: Vec<folders::Entry>,
+    pub companion: Vec<folders::CompanionFolder>,
+    pub companion_kept: crate::companion_approvals::Approvals,
     /// Why the list could not be read; Save is refused while it is set, so the file stays as
     /// it is.
     pub error: Option<String>,
@@ -1656,6 +1679,7 @@ impl FoldersForm {
 
     pub fn rows(&self) -> Vec<FoldersRow> {
         let mut rows: Vec<FoldersRow> = (0..self.folders.len()).map(FoldersRow::Folder).collect();
+        rows.extend((0..self.companion.len()).map(FoldersRow::Companion));
         rows.extend([
             FoldersRow::Path,
             FoldersRow::Browse,
@@ -1683,6 +1707,7 @@ impl FoldersForm {
             format!("{label}: {}.", access.meaning())
         };
         match row {
+            FoldersRow::Companion(i) => crate::companion_ui::folders_help(self, i),
             FoldersRow::Folder(i) => match self.folders.get(i) {
                 Some(f) => Help::new(
                     f.path.display().to_string(),
@@ -3729,6 +3754,12 @@ impl App {
         form.workspace.folders_root = root;
         form.workspace.host_folders = host;
         form.workspace.host_notes = notes;
+        let approvals =
+            crate::companion_approvals::load(&crate::companion_approvals::path(&self.mounts_state));
+        form.workspace.companion_approvals = approvals.unwrap_or_default();
+        for (f, d) in &form.workspace.companion_picked {
+            form.workspace.companion_approvals.set(f, *d);
+        }
         form.replan_folders();
     }
 
@@ -3751,7 +3782,21 @@ impl App {
             Ok(config) => (config.mounted(&own(&config)), Vec::new()),
             Err(e) => (Vec::new(), vec![format!("{e:#}")]),
         };
-        let mut plan = folders::plan(workspace, &host, model::home_dir().as_deref());
+        let mounted: Vec<PathBuf> = (self.sandboxes.iter())
+            .filter(|s| s.workspace == workspace)
+            .flat_map(|s| s.ro_mounts.iter().chain(&s.rw_mounts).cloned())
+            .collect();
+        let home = model::home_dir();
+        let (mut plan, warned) = crate::companion_approvals::plan_in(
+            &self.mounts_state,
+            workspace,
+            &host,
+            home.as_deref(),
+            &mounted,
+        );
+        if let Some(warning) = warned {
+            let _ = self.notice_tx.send((false, warning));
+        }
         notes.append(&mut plan.notes);
         plan.notes = notes;
         plan
@@ -10495,6 +10540,8 @@ impl App {
             Ok(config) => form.folders = config.folders,
             Err(e) => form.error = Some(format!("{e:#}")),
         }
+        (form.companion, form.companion_kept) =
+            crate::companion_ui::listed(&self.mounts_state, &self.cwd);
         let rows = form.rows();
         form.focus = at
             .and_then(|path| form.folders.iter().position(|f| f.path == path))
@@ -10550,6 +10597,11 @@ impl App {
                 if let Some(next) = step_button(form.focus, rows.len(), FoldersForm::BUTTONS, delta)
                 {
                     form.focus = next;
+                }
+            }
+            KeyCode::Char(' ') | KeyCode::Enter if matches!(row, FoldersRow::Companion(_)) => {
+                if let FoldersRow::Companion(i) = row {
+                    self.cycle_folders_companion(i);
                 }
             }
             KeyCode::Char('d') | KeyCode::Delete => {
@@ -11561,6 +11613,13 @@ impl App {
     }
 
     fn submit_create(&mut self, attach: bool) {
+        if let Screen::Create(form) = &self.screen {
+            if let Err(e) =
+                crate::companion_ui::save(&self.mounts_state, &form.workspace.companion_picked)
+            {
+                return self.set_error(format!("{e:#}"));
+            }
+        }
         let catalog = Arc::clone(&self.catalog);
         // A LiteLLM backend's connection: an existing one by name, or a new one with its key.
         let (litellm, new_conn) = match &self.screen {
@@ -11709,6 +11768,9 @@ impl App {
         } = model::kit_mounts_in(&addons, self.host_home.as_deref(), &self.mounts_state);
         let stage_mount = model::take_stage_mount(&mut ro_mounts, &self.mounts_state);
         let mut folder_plan = self.folder_plan_with(&workspace, |_| folders_own.clone());
+        if let Some(why) = folder_plan.blocked() {
+            return self.set_error(why);
+        }
         let home = model::home_dir();
         let picked = typed_folders.iter().map(String::as_str);
         let (extra, problems) = folders::extras_of(picked, &folder_plan, home.as_deref());
@@ -12435,6 +12497,12 @@ impl App {
         // `.git` guard the sandbox has.
         let git_guard = folders::has_git_guard(&sb.workspace, &sb.ro_mounts);
         let mut folder_plan = self.folder_plan(&sb.workspace, name);
+        if let Some(why) = folder_plan.blocked() {
+            let _ = self
+                .notice_tx
+                .send((true, format!("{name} is not rebuilt: {why}")));
+            return None;
+        }
         let recorded = self.registry.extra_folders(name);
         let home = model::home_dir();
         let (extra, problems) = folders::extras_of(
@@ -13941,7 +14009,7 @@ mod tests {
     }
 
     /// Press `Create only` on the create wizard's review step.
-    fn press_create_only(app: &mut App) {
+    pub(super) fn press_create_only(app: &mut App) {
         wizard_on(app, CreateStep::Review, WizardRow::CreateOnly);
         app.on_key(KeyEvent::from(KeyCode::Enter));
     }
@@ -14334,6 +14402,11 @@ mod tests {
             source: folders::Source::Local,
         };
         folders::put(&state, kb).unwrap();
+        super::companion_tests::decide_all(
+            &state,
+            &ws,
+            crate::companion_approvals::Decision::Approved,
+        );
         let mut app = App::for_test(Catalog::load().unwrap(), Vec::new());
         app.cwd = ws.clone();
         app.mounts_state = state;

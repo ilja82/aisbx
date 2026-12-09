@@ -77,6 +77,20 @@ dynamic mode. A create with neither flag prints one note on stderr, which `--no-
 Sandboxes that exist, the dashboard and `aisbx step` do not change. A create with neither flag naming `accounts`
 prints one note on stderr; stdout does not change.
 
+### `companion-preapproval`
+
+| | |
+| --- | --- |
+| Old way | A new or rebuilt sandbox mounted every folder its workspace's `companion.json` names, without asking. |
+| Replacement | Each folder is approved or declined once per `companion.json` ([Approving the `companion.json` folders](sandboxes.md#approving-the-companionjson-folders)): on the wizard's Workspace step, on `F`, with `aisbx folders companion approve\|decline` or with `aisbx up --companion-approve DIR`. |
+| Your step | None for a project whose sandboxes mount its folders already. For any other project, decide each folder once: `aisbx folders companion ls` shows them, `aisbx folders companion approve --all` approves them all. |
+| Deprecated in | 0.55.2.1 |
+
+A folder that a sandbox of the same workspace mounts already counts as approved: the first create or rebuild that
+needs it records *approved* and prints one warning (stderr for `up`, the status line in the dashboard). A new project,
+or a folder added to `companion.json` later, still asks. Change the recorded decision on `F` or with
+`aisbx folders companion decline`.
+
 ## Breaking changes
 
 A break comes from an sbx release that removed what aisbx needs, where no aisbx change can keep the old behavior, or
@@ -86,6 +100,7 @@ refuses an older sbx, and a row names that sbx release.
 | Break | sbx version | Your step |
 | --- | --- | --- |
 | aisbx 0.55.2.0 needs sbx 0.55.2 or later and refuses an older sbx. | 0.55.2 | Upgrade sbx to 0.55.2 or later, then check it with `sbx version`. |
+| aisbx 0.55.2.1 creates or rebuilds no sandbox while a folder of its workspace's `companion.json` is neither approved nor declined. `aisbx up` then exits 2, prints nothing on stdout and names each folder and the command that decides it on stderr. Folders that a sandbox of the workspace mounts already count as approved ([`companion-preapproval`](#companion-preapproval)). This is a decision of aisbx, not of sbx. | none (aisbx) | Run `aisbx folders companion approve\|decline --workspace DIR FOLDER` once per folder, or pass `--companion-approve DIR`, `--companion-decline DIR`, `--companion-approve-all` or `--companion-decline-all` to `aisbx up`. `--no-host-folders` needs no decision. |
 | aisbx 0.55.2.0 adds a folder **off** with `aisbx folders add DIR` and the dashboard's `F`: a new or rebuilt sandbox mounts it only where it is switched on ([Switching host folders on and off](sandboxes.md#switching-host-folders-on-and-off)). Folders listed before stay on. `aisbx folders ls` prints a tab and `on` or `off` after the path, then the purpose. This is a decision of aisbx, not of sbx. | none (aisbx) | Run `aisbx folders on DIR` after `aisbx folders add DIR` for a folder every sandbox mounts, or pass `aisbx up --folder-on DIR` for one sandbox. A script that reads `folders ls` reads `folders ls --json` instead. |
 | aisbx 0.55.2.0 creates a sandbox with `aisbx up` that cannot reach the account, connector and bridge hosts of the deny set `accounts` (`claude.ai`, `mcp-proxy.anthropic.com`, `chatgpt.com`, …) unless its backend needs them ([`accounts-default`](#accounts-default)). A `/login` inside such a sandbox fails. This is a decision of aisbx, not of sbx. | none (aisbx) | Add `--no-deny-set accounts` to each `aisbx up` that needs `/login` or the claude.ai connectors. |
 | aisbx 0.55.0.0 changes the agent step of the [step protocol](step-protocol.md); its versions are deprecated ([`step-protocol`](#step-protocol)). An agent step is an ACP session that the caller drives: `work.agent` takes only `stop_grace_seconds`, so `prompt_file`, `model`, `effort`, `max_turns`, `args` and `usage_stop` exit 2. Exit 75, `stream.ndjson` and the `agent` and `usage` events are gone. This is a decision of aisbx, not of sbx. | none (aisbx) | For an agent step, add an ACP kit (`claude-acp`, `opencode-acp`) to `kits`, speak ACP on the step's stdin and stdout, and send the prompt, the model and the turn limit in the session ([The pipe](step-protocol.md#the-pipe)). Read `acp.ndjson` instead of `stream.ndjson`, and stop the session yourself at a usage threshold. |

@@ -153,9 +153,81 @@ pub fn accounts_default_note(deny_sets: &[String], no_deny_sets: &[String]) -> O
     })
 }
 
+/// `companion-preapproval`: record *approved* for each undecided `companion.json` folder of `plan`
+/// that a sandbox on the same workspace mounts already (`mounted`, as `sbx ls` reports its
+/// folders), and return the warning to show once; `None` when there was none.
+pub fn companion_preapproval_record(
+    file: &std::path::Path,
+    plan: &crate::folders::Plan,
+    mounted: &[std::path::PathBuf],
+) -> anyhow::Result<Option<String>> {
+    let known: Vec<&crate::folders::CompanionFolder> = (plan.undecided.iter())
+        .filter(|f| mounted.contains(&f.path))
+        .collect();
+    if known.is_empty() {
+        return Ok(None);
+    }
+    crate::companion_approvals::update(file, |a| {
+        for f in &known {
+            if a.get(f).is_none() {
+                a.set(f, crate::companion_approvals::Decision::Approved);
+            }
+        }
+    })?;
+    let shown: Vec<String> = known.iter().map(|f| f.path.display().to_string()).collect();
+    Ok(Some(format!(
+        "aisbx: approved {} of {}, as a sandbox of this workspace mounts it already; change it \
+         with `aisbx folders companion decline` or on F; see \
+         docs/deprecations.md#companion-preapproval",
+        shown.join(", "),
+        known[0].companion.display()
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn companion_preapproval_approves_only_what_a_sandbox_mounts_already() {
+        use crate::companion_approvals as approvals;
+        use crate::folders;
+        let root = crate::testkit::scratch("compat-preapproval");
+        let ws = root.join("proj-dev");
+        for d in ["proj-dev", "proj", "kb"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(
+            ws.join(folders::COMPANION_FILE),
+            r#"{"public": "../proj", "related": [{"path": "../kb"}]}"#,
+        )
+        .unwrap();
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join(folders::CONFIG_FILE),
+            r#"{"version": 1, "folders": []}"#,
+        )
+        .unwrap();
+        let file = approvals::path(&state);
+        assert!(!file.exists());
+        let before = folders::plan(&ws, &[], None, &approvals::load(&file).unwrap());
+        let proj = before.undecided[0].path.clone();
+        let warned =
+            companion_preapproval_record(&file, &before, std::slice::from_ref(&proj)).unwrap();
+        let warned = warned.expect("one warning");
+        assert!(warned.contains(&proj.display().to_string()), "{warned}");
+        assert!(warned.contains("docs/deprecations.md#companion-preapproval"));
+        let after = folders::plan(&ws, &[], None, &approvals::load(&file).unwrap());
+        assert_eq!(after.folders.len(), 1);
+        assert_eq!(after.undecided.len(), 1);
+        assert!(after.blocked().is_some());
+        assert_eq!(
+            companion_preapproval_record(&file, &after, &[proj]).unwrap(),
+            None
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn step_protocol_keeps_the_old_values_and_names_the_row() {

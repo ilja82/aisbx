@@ -102,6 +102,40 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
                 }
             });
         }
+        if !folders.companion.is_empty() {
+            page::heading(ui, aisbx_core::folders::COMPANION_FILE, "");
+            page::group(ui, |ui| {
+                for (n, f) in folders.companion.iter().enumerate() {
+                    let i = index(FoldersRow::Companion(n)).unwrap_or(0);
+                    let title = format!("`{}`", model::tilde(&f.path));
+                    let decision = folders.companion_kept.get(f);
+                    let item = Item {
+                        title: &title,
+                        mark: None,
+                        meta: aisbx_core::companion_ui::word(decision),
+                        state: Some(State {
+                            text: wizard::sentence(f.access.label()),
+                            color: access_color(f.access, ui.visuals()),
+                            value: false,
+                        }),
+                        actions: &[],
+                        switch: Some(
+                            decision == Some(aisbx_core::companion_approvals::Decision::Approved),
+                        ),
+                        reserve: 0.0,
+                        selected: list.is_focused(i),
+                        rule: n > 0,
+                    };
+                    let got = page::item(ui, item, list.follows(i), |_| {});
+                    if got.switch {
+                        switched = Some(i);
+                    }
+                    if got.item {
+                        picked = Some(i);
+                    }
+                }
+            });
+        }
         let heading = match folders.editing {
             Some(_) => "Change the folder",
             None => "Add a folder",

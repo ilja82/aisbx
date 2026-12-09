@@ -357,6 +357,28 @@ create or rebuild. Read-only holds also for `sudo` in the sandbox. aisbx never m
 workspace, your home folder or a folder above it, or a folder that holds credentials. The folder picker refuses such
 a folder and says why, and the wizard's Review names each one from the lists.
 
+### Approving the `companion.json` folders
+
+aisbx mounts a folder that `companion.json` names only after you approve it. Each folder is **approved** (mounted),
+**declined** (left out, with a note in the Review) or **undecided**. No sandbox is created or rebuilt on the workspace
+while one folder is undecided: the wizard's Create and a rebuild say which folders are left.
+
+- **In the wizard**, the Workspace step lists each folder of `companion.json` with its access and its state. `Space`
+  (or a click in the GUI) approves it; again declines it. The create keeps the decisions.
+- **Later**, press `F`: the folders of the `companion.json` of the dashboard's folder are listed under
+  *companion.json*. `Space` (a switch in the GUI) approves or declines one at once; a sandbox gets the change at its
+  next create or rebuild.
+- **Headless**, see [`aisbx folders companion`](headless.md#approving-companionjson-folders).
+
+aisbx keeps each decision in `companion-approvals.json` in its state folder, per `companion.json` path. A second
+sandbox of the same project does not ask again. When `companion.json` changes, a folder whose path and access stay the
+same keeps its decision; a new folder, or one with another path or access, asks again. A project moved or cloned to
+another folder asks again. A `companion.json` that does not parse mounts none of its folders and blocks nothing. A
+mountless sandbox and `aisbx up --no-host-folders` mount none of them and need no decision.
+
+Folders that a sandbox of the workspace mounted before this approval existed count as approved
+([`companion-preapproval`](deprecations.md#companion-preapproval)).
+
 ### Switching host folders on and off
 
 Each folder of the host's list is on or off for all sandboxes. A folder you add starts **off**. A folder that is on
