@@ -1,5 +1,6 @@
 //! Host folders whose content is a git repo: the experimental switch, the first clone into the
-//! folder the user names, and the folder a sandbox mounts (the checkout, or one folder in it).
+//! folder the user names, the folder a sandbox mounts (the checkout, or one folder in it), and the
+//! sync the user starts: fetch, then a fast-forward of the checkout's branch.
 
 use std::fs;
 use std::io;
@@ -193,6 +194,91 @@ fn place(tmp: &Path, dest: &Path, empty_dir: bool) -> Result<(), String> {
     })
 }
 
+/// What a sync did to a checkout, by its commit before and after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Synced {
+    Updated { from: String, to: String },
+    UpToDate(String),
+}
+
+/// A commit id as the screen shows it.
+pub fn short(commit: &str) -> &str {
+    &commit[..commit.len().min(7)]
+}
+
+/// Fetch the entry's repo and fast-forward its checkout's branch. Blocking: run it off the UI
+/// thread. A local entry, a refused repo or any failed step is an error, and the checkout is
+/// then as it was.
+pub fn sync(entry: &Entry, env: &Env) -> Result<Synced, String> {
+    let Source::Git { repo, .. } = &entry.source else {
+        return Err("it is a local folder, not a git folder".into());
+    };
+    sync_routes(&entry.path, routes(repo, env)?, env)
+}
+
+/// [`sync`] of the checkout at `checkout`, with the routes given.
+pub fn sync_routes(checkout: &Path, routes: Routes, env: &Env) -> Result<Synced, String> {
+    if !checkout.is_dir() {
+        return Err("the folder does not exist".into());
+    }
+    if fs::symlink_metadata(checkout.join(".git")).is_err() {
+        return Err("the folder is not a git checkout".into());
+    }
+    let head = || {
+        git_read(checkout, &["rev-parse", "--verify", "HEAD^{commit}"])
+            .map_err(|e| format!("the folder is not a git checkout with a commit ({e})"))
+    };
+    let before = head()?;
+    let branch = git_read(checkout, &["symbolic-ref", "-q", "HEAD"])
+        .ok()
+        .and_then(|r| r.strip_prefix("refs/heads/").map(str::to_string))
+        .ok_or("the checkout is on no branch (detached HEAD); switch to a branch first")?;
+    let shallow = git_read(checkout, &["rev-parse", "--is-shallow-repository"])? == "true";
+    let mut failures = Vec::new();
+    let mut fetched = false;
+    for (method, routed) in routes {
+        let outcome = routed.and_then(|route| {
+            let call = skill_repos::fetch_call(&route, &branch, checkout, shallow, env);
+            skill_repos::run_captured(&call)
+        });
+        match outcome {
+            Ok(()) => {
+                fetched = true;
+                break;
+            }
+            Err(e) => failures.push(format!("{}: {e}", method.as_str())),
+        }
+    }
+    if !fetched {
+        return Err(format!("fetching failed: {}", failures.join("; ")));
+    }
+    git_read(checkout, &["merge", "--ff-only", "--no-edit", "FETCH_HEAD"]).map_err(|e| {
+        format!("the branch {branch} cannot fast-forward, so it is left as it is ({e})")
+    })?;
+    let after = head()?;
+    Ok(match after == before {
+        true => Synced::UpToDate(after),
+        false => Synced::Updated {
+            from: before,
+            to: after,
+        },
+    })
+}
+
+/// A local git step in `dir`: its trimmed stdout, or git's last line of stderr.
+fn git_read(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = skill_repos::local_git(dir, args)
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+    }
+    Err(
+        skill_repos::last_line(&String::from_utf8_lossy(&out.stderr))
+            .unwrap_or_else(|| format!("git {} failed ({})", args[0], out.status)),
+    )
+}
+
 fn remove_tree(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => fs::remove_dir_all(path),
@@ -346,5 +432,176 @@ mod tests {
         assert!(!leaves_checkout(&git_entry(&checkout, None)));
         #[cfg(unix)]
         assert!(leaves_checkout(&git_entry(&checkout, Some("out"))));
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = crate::proc::command("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn commit(dir: &Path, file: &str, text: &str) -> String {
+        fs::write(dir.join(file), text).unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", file]);
+        git(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// An upstream repo and a shallow clone of it, as `folders add --git` makes one.
+    fn cloned(name: &str) -> (PathBuf, PathBuf, String) {
+        let repo = crate::testkit::git_repo(&format!("{name}-repo"));
+        let url = format!("file://{}", repo.display());
+        let checkout = crate::testkit::scratch(name).join("lib");
+        let env = Env::default();
+        clone_routes(routes(&url, &env).unwrap(), None, &checkout, &env).unwrap();
+        assert_eq!(
+            git(&checkout, &["rev-parse", "--is-shallow-repository"]),
+            "true"
+        );
+        (repo, checkout, url)
+    }
+
+    fn sync_at(checkout: &Path, url: &str, env: &Env) -> Result<Synced, String> {
+        sync_routes(checkout, routes(url, env).unwrap(), env)
+    }
+
+    #[test]
+    fn a_git_folder_fast_forwards_and_then_is_up_to_date() {
+        let (repo, checkout, url) = cloned("git-folders-sync-ff");
+        let env = Env::default();
+        let first = git(&checkout, &["rev-parse", "HEAD"]);
+        let upstream = commit(&repo, "news.md", "news\n");
+        let synced = sync_at(&checkout, &url, &env).unwrap();
+        assert_eq!(
+            synced,
+            Synced::Updated {
+                from: first,
+                to: upstream.clone()
+            }
+        );
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), upstream);
+        assert_eq!(
+            fs::read_to_string(checkout.join("news.md")).unwrap(),
+            "news\n"
+        );
+        assert_eq!(git(&checkout, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+        assert_eq!(
+            git(&checkout, &["rev-parse", "--is-shallow-repository"]),
+            "false",
+            "the first sync fetches the history the shallow clone left out"
+        );
+        assert_eq!(
+            sync_at(&checkout, &url, &env).unwrap(),
+            Synced::UpToDate(upstream.clone())
+        );
+        let entry = Entry {
+            source: Source::git(url.clone(), None),
+            ..git_entry(&checkout, None)
+        };
+        assert_eq!(sync(&entry, &env).unwrap(), Synced::UpToDate(upstream));
+        assert_eq!(short("0123456789abcdef"), "0123456");
+    }
+
+    #[test]
+    fn a_diverged_or_dirty_git_folder_is_left_as_it_is() {
+        let env = Env::default();
+        let status = |dir: &Path| git(dir, &["status", "--porcelain"]);
+
+        let (repo, checkout, url) = cloned("git-folders-sync-diverged");
+        let mine = commit(&checkout, "mine.md", "mine\n");
+        commit(&repo, "theirs.md", "theirs\n");
+        assert!(sync_at(&checkout, &url, &env).is_err(), "diverged");
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), mine);
+        assert_eq!(git(&checkout, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+        assert_eq!(status(&checkout), "");
+        assert!(checkout.join("mine.md").is_file());
+        assert!(!checkout.join("theirs.md").exists());
+
+        let (repo, checkout, url) = cloned("git-folders-sync-dirty");
+        let head = git(&checkout, &["rev-parse", "HEAD"]);
+        commit(&repo, "docs/readme.md", "theirs\n");
+        fs::write(checkout.join("docs/readme.md"), "my edit\n").unwrap();
+        let e = sync_at(&checkout, &url, &env).unwrap_err();
+        assert!(e.contains("fast-forward"), "{e}");
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            fs::read_to_string(checkout.join("docs/readme.md")).unwrap(),
+            "my edit\n"
+        );
+        assert_eq!(status(&checkout), "M docs/readme.md");
+
+        git(&checkout, &["checkout", "-q", "--", "docs/readme.md"]);
+        git(&checkout, &["checkout", "-q", "--detach"]);
+        let e = sync_at(&checkout, &url, &env).unwrap_err();
+        assert!(e.contains("detached"), "{e}");
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), head);
+
+        let base = crate::testkit::scratch("git-folders-sync-not-git");
+        assert!(sync_at(&base.join("missing"), &url, &env).is_err());
+        assert!(!base.join("missing").exists());
+        let plain = base.join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        fs::write(plain.join("note.md"), "note\n").unwrap();
+        let e = sync_at(&plain, &url, &env).unwrap_err();
+        assert!(e.contains("not a git checkout"), "{e}");
+        assert_eq!(fs::read_dir(&plain).unwrap().count(), 1);
+
+        let local = Entry {
+            source: Source::Local,
+            ..git_entry(&plain, None)
+        };
+        assert!(sync(&local, &env).is_err(), "a local folder never syncs");
+    }
+
+    #[test]
+    fn sync_keeps_tokens_out_of_argv_and_config() {
+        let token = ["ghp", "abcdefghijklmnopqrstuvwxyz0123456789"].join("_");
+        let env = Env {
+            github_token: Some(token.clone()),
+            gh_on_path: true,
+        };
+        let routes = routes("team/lib", &env).unwrap();
+        assert_eq!(routes[0].0, Method::Token);
+        for (_, route) in routes {
+            for unshallow in [true, false] {
+                let route = route.clone().unwrap();
+                let call =
+                    skill_repos::fetch_call(&route, "main", Path::new("/srv/lib"), unshallow, &env);
+                assert!(call
+                    .argv
+                    .windows(2)
+                    .any(|w| w == ["-c", "core.hooksPath=/dev/null"]));
+                assert!(call
+                    .env
+                    .contains(&("GIT_TERMINAL_PROMPT".to_string(), "0".to_string())));
+                assert!(call.argv.iter().all(|a| !a.contains(&token)));
+                assert!(!call.argv.iter().any(|a| a == "--depth"));
+                assert_eq!(call.argv.iter().any(|a| a == "--unshallow"), unshallow);
+            }
+        }
+
+        let (repo, checkout, url) = cloned("git-folders-sync-token");
+        commit(&repo, "news.md", "news\n");
+        assert!(matches!(
+            sync_at(&checkout, &url, &env).unwrap(),
+            Synced::Updated { .. }
+        ));
+        let config = fs::read_to_string(checkout.join(".git/config")).unwrap();
+        assert!(!config.contains(&token), "{config}");
+        assert!(!config.contains("extraheader"), "{config}");
     }
 }

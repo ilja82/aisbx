@@ -850,20 +850,74 @@ fn command(call: &GitCall) -> Command {
     cmd
 }
 
+/// Fetch `branch` of the route's repo into `dir`'s `FETCH_HEAD`, with the history the shallow
+/// clone left out first where `unshallow`: no remote, ref or config of `dir` is written.
+pub(crate) fn fetch_call(
+    route: &Route,
+    branch: &str,
+    dir: &Path,
+    unshallow: bool,
+    env: &Env,
+) -> GitCall {
+    let dir = path_arg(dir);
+    let (config, url) = match route.method {
+        Method::Gh => (GH_HELPER, format!("https://{GITHUB}/{}.git", route.url)),
+        _ => (NO_CONFIG, route.url.clone()),
+    };
+    let refspec = format!("refs/heads/{branch}");
+    let mut args = vec!["-C", dir.as_str(), "fetch", "--no-tags"];
+    if unshallow {
+        args.push("--unshallow");
+    }
+    args.extend(["--", url.as_str(), refspec.as_str()]);
+    let call = git_call(config, &args);
+    if route.method == Method::Token {
+        with_token(call, env)
+    } else {
+        call
+    }
+}
+
 /// Run a network step, its stdout dropped (stdout is the CLI's payload) and its stderr passed on,
 /// and kill it once [`TIMEOUT`] has passed. The message never quotes the argv or the environment.
 pub(crate) fn run(call: &GitCall) -> Result<(), String> {
+    wait(call, false)
+}
+
+/// [`run`] with its stderr kept from the terminal: a failure ends with git's last line of it.
+pub(crate) fn run_captured(call: &GitCall) -> Result<(), String> {
+    wait(call, true)
+}
+
+fn wait(call: &GitCall, capture: bool) -> Result<(), String> {
+    use std::io::Read;
     let what = call.argv[0].clone();
     let mut child = command(call)
         .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
+        .stderr(match capture {
+            true => Stdio::piped(),
+            false => Stdio::inherit(),
+        })
         .spawn()
         .map_err(|e| format!("{what}: {e}"))?;
+    let reader = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes);
+            last_line(&String::from_utf8_lossy(&bytes))
+        })
+    });
     let deadline = Instant::now() + TIMEOUT;
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(format!("{what} failed ({status})")),
+            Ok(Some(status)) => {
+                let said = reader.and_then(|r| r.join().ok()).flatten();
+                return Err(match said {
+                    Some(line) => format!("{what} failed ({status}): {line}"),
+                    None => format!("{what} failed ({status})"),
+                });
+            }
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -873,6 +927,15 @@ pub(crate) fn run(call: &GitCall) -> Result<(), String> {
             Err(e) => return Err(format!("{what}: {e}")),
         }
     }
+}
+
+/// The last line of a child's output that holds text, without control characters (a remote's
+/// message may carry terminal escapes).
+pub(crate) fn last_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(|l| l.chars().filter(|c| !c.is_control()).collect::<String>())
+        .map(|l| l.trim().to_string())
+        .rfind(|l| !l.is_empty())
 }
 
 /// A local git command in `dir` (never the network), hardened like every call here — hooks off,

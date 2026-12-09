@@ -1,6 +1,7 @@
 //! The host folders screen (`F`): the folders every sandbox mounts beside its workspace, each
 //! with its access and purpose, and the fields that add a folder or change one. Browse… opens
-//! core's folder picker for the folder field. Core keeps the list and saves it.
+//! core's folder picker for the folder field. A git folder also has Sync. Core keeps the list
+//! and saves it.
 //!
 //! One sandbox's folders screen (`f`) is here too: the folders it mounts beside its workspace,
 //! a field to add one, and Apply, which saves the list and offers the rebuild that mounts it.
@@ -26,6 +27,25 @@ const ROW_ACTIONS: [(&str, KeyCode, Look); 2] = [
     ("Edit", KeyCode::Enter, Look::Plain),
     ("Delete", KeyCode::Char('d'), Look::Danger),
 ];
+
+/// A git folder's buttons: `s` syncs it, then those of every folder.
+const GIT_ROW_ACTIONS: [(&str, KeyCode, Look); 3] = [
+    ("Sync", KeyCode::Char('s'), Look::Plain),
+    ROW_ACTIONS[0],
+    ROW_ACTIONS[1],
+];
+
+fn row_actions(f: &aisbx_core::folders::Entry) -> &'static [(&'static str, KeyCode, Look)] {
+    match f.source.is_local() {
+        true => &ROW_ACTIONS,
+        false => &GIT_ROW_ACTIONS,
+    }
+}
+
+/// An action list as an item draws it: label and look.
+fn labels(actions: &[(&'static str, KeyCode, Look)]) -> Vec<(&'static str, Look)> {
+    actions.iter().map(|(l, _, k)| (*l, *k)).collect()
+}
 
 pub fn show(ui: &mut egui::Ui, app: &mut App) {
     let Screen::Folders(folders) = &app.screen else {
@@ -66,24 +86,34 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
         if folders.folders.is_empty() {
             page::paragraph(ui, "None yet.", weak);
         } else {
-            let labels: Vec<(&str, Look)> = ROW_ACTIONS.iter().map(|(l, _, k)| (*l, *k)).collect();
-            let reserve = page::actions_width(ui, &labels);
+            let widest = match folders.folders.iter().any(|f| !f.source.is_local()) {
+                true => labels(&GIT_ROW_ACTIONS),
+                false => labels(&ROW_ACTIONS),
+            };
+            let reserve = page::actions_width(ui, &widest);
             page::group(ui, |ui| {
                 for (n, f) in folders.folders.iter().enumerate() {
                     // The folders are the screen's first rows.
                     let i = n;
                     // A path, as the field below takes it: in the code face.
                     let title = format!("`{}`", model::tilde(&f.path));
+                    let actions = row_actions(f);
+                    let shown = labels(actions);
+                    let access = wizard::sentence(f.access.label());
                     let item = Item {
                         title: &title,
                         mark: None,
                         meta: &f.purpose,
                         state: Some(State {
-                            text: wizard::sentence(f.access.label()),
+                            text: match (f.source.is_local(), app.folder_syncing(&f.path)) {
+                                (true, _) => access,
+                                (false, false) => format!("{access} · git"),
+                                (false, true) => format!("{access} · git, syncing…"),
+                            },
                             color: access_color(f.access, ui.visuals()),
                             value: false,
                         }),
-                        actions: &labels,
+                        actions: &shown,
                         switch: Some(f.enabled),
                         reserve,
                         selected: list.is_focused(i),
@@ -97,7 +127,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
                         picked = Some(i);
                     }
                     if let Some(a) = got.action {
-                        action = Some((i, ROW_ACTIONS[a].1));
+                        action = Some((i, actions[a].1));
                     }
                 }
             });

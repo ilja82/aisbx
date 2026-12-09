@@ -1328,6 +1328,64 @@ fn the_connection_arrows_step_as_the_arrow_keys_do() {
     }
 }
 
+/// A git folder says so and has Sync, a local one has neither; Sync starts the folder's sync.
+#[test]
+fn a_git_folder_has_sync_and_a_local_one_does_not() {
+    use aisbx_core::folders::{self, Access, Entry, Source};
+    let nanos = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let state = std::env::temp_dir().join(format!("aisbx-tests-gui-git-folders-{nanos}"));
+    let _ = std::fs::remove_dir_all(&state);
+    let lib = state.join("lib");
+    for (path, purpose, source) in [
+        (
+            lib.clone(),
+            "the library",
+            Source::git("file:///srv/no-repo", None),
+        ),
+        ("/srv/kb".into(), "the notes", Source::Local),
+    ] {
+        let entry = Entry {
+            path,
+            access: Access::Read,
+            purpose: purpose.into(),
+            enabled: true,
+            source,
+        };
+        folders::put(&state, entry).unwrap();
+    }
+    let mut app = on_login();
+    app.mounts_state = state.clone();
+    let mut w = win(app);
+    w.type_text("F");
+    w.frame(Vec::new());
+    let drawn = w.drawn.join("\n");
+    assert_eq!(
+        w.drawn.iter().filter(|t| *t == "Sync").count(),
+        1,
+        "one Sync, for the git folder: {drawn}"
+    );
+    assert_eq!(
+        w.drawn.iter().filter(|t| *t == "Edit").count(),
+        2,
+        "{drawn}"
+    );
+    assert!(w.drawn.iter().any(|t| t == "Read-only · git"), "{drawn}");
+    assert!(w.drawn.iter().any(|t| t == "Read-only"), "{drawn}");
+    let sync = drawn_at(&mut w, "Sync");
+    let git_row = drawn_at(&mut w, "· git");
+    let local_row = drawn_at(&mut w, "/srv/kb");
+    assert!(
+        (sync.y - git_row.y).abs() < (sync.y - local_row.y).abs(),
+        "Sync is on the git folder's line"
+    );
+    assert!(!w.app.folder_syncing(&lib));
+    click(&mut w, sync);
+    assert!(w.app.folder_syncing(&lib), "Sync starts the folder's sync");
+    std::fs::remove_dir_all(&state).unwrap();
+}
+
 #[test]
 fn the_folders_screen_draws_the_list_and_its_buttons_act_on_their_folder() {
     use aisbx_core::folders::{self, Access, Entry};

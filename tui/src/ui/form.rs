@@ -2971,27 +2971,37 @@ pub(super) fn render_folders(frame: &mut Frame, app: &App, area: Rect) -> Hits {
         .map(|f| model::tilde(&f.path).chars().count())
         .max()
         .unwrap_or(0);
+    let any_git = form.folders.iter().any(|f| !f.source.is_local());
     for (i, f) in form.folders.iter().enumerate() {
         let row = FoldersRow::Folder(i);
-        out.row(
-            vec![
-                Span::styled(
-                    match f.enabled {
-                        true => " [x] ",
-                        false => " [ ] ",
-                    },
-                    Style::default().fg(theme::ACCENT),
-                ),
-                Span::raw(format!("{:<path_w$}", model::tilde(&f.path))),
-                Span::styled(
-                    format!("  {:<10}", f.access.label()),
-                    access_style(f.access),
-                ),
-                Span::raw(format!("  {}", f.purpose)),
-            ],
-            focused == row,
-            row_index(row),
-        );
+        let mut spans = vec![
+            Span::styled(
+                match f.enabled {
+                    true => " [x] ",
+                    false => " [ ] ",
+                },
+                Style::default().fg(theme::ACCENT),
+            ),
+            Span::raw(format!("{:<path_w$}", model::tilde(&f.path))),
+        ];
+        if any_git {
+            spans.push(Span::styled(
+                match (f.source.is_local(), app.folder_syncing(&f.path)) {
+                    (true, _) => "            ",
+                    (false, false) => "  git       ",
+                    (false, true) => "  git sync… ",
+                },
+                Style::default().fg(theme::ACCENT),
+            ));
+        }
+        spans.extend([
+            Span::styled(
+                format!("  {:<10}", f.access.label()),
+                access_style(f.access),
+            ),
+            Span::raw(format!("  {}", f.purpose)),
+        ]);
+        out.row(spans, focused == row, row_index(row));
         help(&mut out, row);
     }
     if !form.companion.is_empty() {
