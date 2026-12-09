@@ -22,6 +22,43 @@ pub fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// A git repo in a scratch folder, with one commit of `docs/readme.md`: its folder.
+pub fn git_repo(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"][..],
+        &["commit", "-q", "-m", "one"][..],
+    ] {
+        if args[0] == "add" {
+            std::fs::create_dir_all(dir.join("docs")).expect("a docs folder");
+            std::fs::write(dir.join("docs/readme.md"), "docs\n").expect("a file");
+        }
+        let out = crate::proc::command("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    dir
+}
+
 /// This test process's scratch root, made on first use. The process holds its lock file locked
 /// until it ends, also when it crashes.
 pub fn scratch_root() -> &'static Path {

@@ -2783,6 +2783,10 @@ fn host_folders(
 // --- folders ---------------------------------------------------------------------------------------
 
 fn folders_cmd(state: &Path, raw: &[String], out: &mut dyn Write) -> Outcome {
+    folders_cmd_as(state, raw, out, crate::git_folders::enabled())
+}
+
+fn folders_cmd_as(state: &Path, raw: &[String], out: &mut dyn Write, git: bool) -> Outcome {
     let Some((sub, rest)) = raw.split_first() else {
         return Err(Fail::usage("folders needs ls, add, rm, on or off"));
     };
@@ -2827,11 +2831,24 @@ fn folders_cmd(state: &Path, raw: &[String], out: &mut dyn Write) -> Outcome {
             Ok(0)
         }
         "add" => {
-            let args = Args::parse(rest, &["write"], &["purpose"])?;
+            let valued: &[&str] = match git {
+                true => &["purpose", "git", "subpath"],
+                false => &["purpose"],
+            };
+            let args = Args::parse(rest, &["write"], valued)?;
             let dir = typed(&args)?;
+            let repo = args.one("git")?;
+            let subpath = args.one("subpath")?;
+            if subpath.is_some() && repo.is_none() {
+                return Err(Fail::usage("folders add: --subpath needs --git"));
+            }
             let listed = folders::load(&path).map_err(|e| Fail::usage(format!("{e:#}")))?;
             let was = listed.folders.iter().find(|e| e.path == dir);
             let enabled = was.is_some_and(|e| e.enabled);
+            let source = match &repo {
+                Some(r) => folders::Source::git(r.trim(), subpath.map(PathBuf::from)),
+                None => was.map(|e| e.source.clone()).unwrap_or_default(),
+            };
             let entry = folders::Entry {
                 path: dir,
                 access: match args.has("write") {
@@ -2840,10 +2857,16 @@ fn folders_cmd(state: &Path, raw: &[String], out: &mut dyn Write) -> Outcome {
                 },
                 purpose: args.one("purpose")?.unwrap_or_default().trim().to_string(),
                 enabled,
-                source: was.map(|e| e.source.clone()).unwrap_or_default(),
+                source,
             };
             folders::check_entry(&entry).map_err(|e| Fail::usage(format!("folders add: {e}")))?;
-            if !entry.path.is_dir() {
+            if let (Some(_), folders::Source::Git { repo, subpath }) = (&repo, &entry.source) {
+                let env = crate::skill_repos::Env::from_host();
+                let routes = crate::git_folders::routes(repo, &env)
+                    .map_err(|e| Fail::usage(format!("folders add: {e}")))?;
+                crate::git_folders::clone_routes(routes, subpath.as_deref(), &entry.path, &env)
+                    .map_err(|e| Fail::failed(format!("folders add: {e}")))?;
+            } else if !entry.path.is_dir() {
                 eprintln!(
                     "aisbx: warning: {} is not a folder now; a sandbox mounts it once it is",
                     entry.path.display()
@@ -5501,6 +5524,125 @@ mod tests {
         assert_eq!(config.folders[0].source, source);
         assert_eq!(config.folders[0].access, folders::Access::Write);
         std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn folders_add_refuses_the_git_options_while_git_folders_are_off() {
+        let state = scratch_state("folders-git-off");
+        let mut out = Vec::new();
+        for args in [
+            &["add", "/srv/lib", "--git", "file:///srv/repo"][..],
+            &["add", "/srv/lib", "--subpath", "docs"][..],
+        ] {
+            let failed = folders_cmd_as(&state, &strings(args), &mut out, false).unwrap_err();
+            assert_eq!(failed.code, EXIT_USAGE);
+            assert!(
+                failed.message.starts_with("unknown option"),
+                "{}",
+                failed.message
+            );
+        }
+        assert!(out.is_empty());
+        assert!(!folders::config_path(&state).exists());
+        assert!(!HELP.contains("--git ") && !HELP.contains("--subpath"));
+        assert!(!crate::git_folders::enabled());
+    }
+
+    #[test]
+    fn folders_add_clones_a_git_repo_while_git_folders_are_on() {
+        let repo = crate::testkit::git_repo("headless-folders-git-repo");
+        let url = format!("file://{}", repo.display());
+        let state = scratch_state("folders-git-on");
+        let lib = state.join("lib");
+        let whole = state.join("whole");
+        let run = |args: &[&str]| {
+            let mut out = Vec::new();
+            folders_cmd_as(&state, &strings(args), &mut out, true).map_err(|f| f.code)
+        };
+        let lib_arg = lib.display().to_string();
+        let whole_arg = whole.display().to_string();
+        assert_eq!(
+            run(&[
+                "add",
+                &lib_arg,
+                "--git",
+                &url,
+                "--subpath",
+                "docs",
+                "--write"
+            ]),
+            Ok(0)
+        );
+        assert_eq!(run(&["add", &whole_arg, "--git", &url]), Ok(0));
+        assert!(lib.join("docs/readme.md").is_file());
+        let text = std::fs::read_to_string(folders::config_path(&state)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let first = &parsed["folders"][0];
+        assert_eq!(first["source"]["kind"], "git");
+        assert_eq!(first["source"]["repo"], url.as_str());
+        assert_eq!(first["source"]["subpath"], "docs");
+        assert_eq!(first["access"], "write");
+        assert_eq!(first["enabled"], false);
+        assert_eq!(parsed["folders"][1]["source"]["kind"], "git");
+        assert!(parsed["folders"][1]["source"].get("subpath").is_none());
+        assert_eq!(parsed["version"], 1);
+        assert_eq!(run(&["add", "/srv/plain"]), Ok(0));
+        let text = std::fs::read_to_string(folders::config_path(&state)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(parsed["folders"][2].get("source").is_none());
+        assert_eq!(
+            run(&["add", "/srv/x", "--subpath", "docs"]),
+            Err(EXIT_USAGE)
+        );
+    }
+
+    #[test]
+    fn a_failed_git_folder_add_leaves_the_list_and_the_folders_as_they_were() {
+        let repo = crate::testkit::git_repo("headless-folders-git-fail-repo");
+        let url = format!("file://{}", repo.display());
+        let state = scratch_state("folders-git-fail");
+        let mut out = Vec::new();
+        let mut run = |args: &[&str]| {
+            folders_cmd_as(&state, &strings(args), &mut out, true).map_err(|f| f.code)
+        };
+        assert_eq!(run(&["add", "/srv/kb"]), Ok(0));
+        let config = folders::config_path(&state);
+        let before = std::fs::read(&config).unwrap();
+        let gone = state.join("gone");
+        let gone_arg = gone.display().to_string();
+        let missing = format!("file://{}", state.join("no-repo").display());
+        assert_eq!(run(&["add", &gone_arg, "--git", &missing]), Err(1));
+        assert_eq!(
+            run(&["add", &gone_arg, "--git", &url, "--subpath", "nope"]),
+            Err(1)
+        );
+        assert!(!gone.exists());
+        let full = state.join("full");
+        std::fs::create_dir(&full).unwrap();
+        std::fs::write(full.join("mine.txt"), "mine").unwrap();
+        let full_arg = full.display().to_string();
+        assert_eq!(run(&["add", &full_arg, "--git", &url]), Err(1));
+        assert_eq!(std::fs::read_dir(&full).unwrap().count(), 1);
+        assert_eq!(
+            run(&["add", &gone_arg, "--git", "git://example.com/a/b"]),
+            Err(EXIT_USAGE)
+        );
+        let user = ["user", "secret"].join(":");
+        let with_user = format!("https://{user}@example.com/a/b.git");
+        assert_eq!(
+            run(&["add", &gone_arg, "--git", &with_user]),
+            Err(EXIT_USAGE)
+        );
+        assert_eq!(
+            run(&["add", &gone_arg, "--git", &url, "--subpath", "../up"]),
+            Err(EXIT_USAGE)
+        );
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+        let names: Vec<String> = std::fs::read_dir(&state)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().all(|n| !n.contains("aisbx-tmp")), "{names:?}");
     }
 
     #[test]

@@ -729,7 +729,15 @@ pub fn plan(workspace: &Path, host: &[Entry], home: Option<&Path>) -> Plan {
         }
     }
     for e in host {
-        wanted.push((e.path.clone(), e.access, one_line(&e.purpose), Origin::Host));
+        let dir = crate::git_folders::mount_dir(e);
+        if crate::git_folders::leaves_checkout(e) {
+            notes.push(format!(
+                "{}: not mounted, the sub-path leads out of the checkout",
+                dir.display()
+            ));
+            continue;
+        }
+        wanted.push((dir, e.access, one_line(&e.purpose), Origin::Host));
     }
     let workspace_real = real_path(workspace).ok();
     let home_real = home.map(|h| real_path(h).unwrap_or_else(|_| h.to_path_buf()));
@@ -1456,6 +1464,47 @@ mod tests {
         assert_eq!(typed_path(" /srv ", Some(home)), Ok(PathBuf::from("/srv")));
         assert!(typed_path("docs", Some(home)).is_err());
         assert!(typed_path("", Some(home)).is_err());
+    }
+
+    #[test]
+    fn the_plan_mounts_a_git_entrys_sub_path_or_its_checkout() {
+        let root = scratch("plan-git");
+        let ws = root.join("proj");
+        for d in ["proj", "lib/docs/api", "whole", "outside"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("outside"), root.join("lib/out")).unwrap();
+        let at = |d: &str| root.join(d).display().to_string();
+        let host = [
+            git_entry(&at("lib"), "file:///repo", Some("docs/api")),
+            git_entry(&at("whole"), "file:///repo", None),
+            git_entry(&at("lib"), "file:///repo", Some("nope")),
+            git_entry(&at("gone"), "file:///repo", Some("docs")),
+            git_entry(&at("lib"), "file:///repo", Some("out")),
+        ];
+        let plan = plan(&ws, &host, Some(Path::new("/nonexistent-home")));
+        let real = |d: &str| real_path(&root.join(d)).unwrap();
+        let got: Vec<&Path> = plan.folders.iter().map(|f| f.path.as_path()).collect();
+        assert_eq!(got, [real("lib/docs/api"), real("whole")]);
+        let noted = |at: &str, why: &str| {
+            (plan.notes.iter()).any(|n| n.starts_with(&format!("{at}:")) && n.contains(why))
+        };
+        assert!(noted(&at("lib/nope"), "does not exist"), "{:?}", plan.notes);
+        assert!(
+            noted(&at("gone/docs"), "does not exist"),
+            "{:?}",
+            plan.notes
+        );
+        #[cfg(unix)]
+        assert!(
+            noted(&at("lib/out"), "leads out of the checkout"),
+            "{:?}",
+            plan.notes
+        );
+        assert_eq!(plan.notes.len(), if cfg!(unix) { 3 } else { 2 });
+        assert!(summary(&plan.folders, false).contains(&real("lib/docs/api").display().to_string()));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

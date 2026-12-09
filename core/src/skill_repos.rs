@@ -852,7 +852,7 @@ fn command(call: &GitCall) -> Command {
 
 /// Run a network step, its stdout dropped (stdout is the CLI's payload) and its stderr passed on,
 /// and kill it once [`TIMEOUT`] has passed. The message never quotes the argv or the environment.
-fn run(call: &GitCall) -> Result<(), String> {
+pub(crate) fn run(call: &GitCall) -> Result<(), String> {
     let what = call.argv[0].clone();
     let mut child = command(call)
         .stdout(Stdio::null())
