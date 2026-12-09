@@ -685,6 +685,18 @@ pub(crate) fn clip(text: &str, width: usize) -> String {
     }
 }
 
+/// `text` cut to `width` columns from the start, with `…` in front.
+pub(crate) fn clip_start(text: &str, width: usize) -> String {
+    let count = text.chars().count();
+    if count <= width {
+        return text.to_string();
+    }
+    match width {
+        0 => String::new(),
+        _ => "…".to_string() + &text.chars().skip(count + 1 - width).collect::<String>(),
+    }
+}
+
 /// Break a paragraph at word boundaries. An empty line stays one empty line.
 pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
     if text.is_empty() || text.chars().count() <= width {
@@ -1394,6 +1406,40 @@ mod tests {
         }
         render_all_sizes(&mut app);
         std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn clip_start_keeps_the_end_of_a_path() {
+        assert_eq!(super::clip_start("/a/b/proj", 20), "/a/b/proj");
+        assert_eq!(super::clip_start("/a/b/proj", 6), "…/proj");
+        assert_eq!(super::clip_start("/a/b/proj", 1), "…");
+        assert_eq!(super::clip_start("/a/b/proj", 0), "");
+    }
+
+    #[test]
+    fn the_folders_screen_keeps_a_companion_folders_state_beside_a_long_path() {
+        let base = aisbx_core::testkit::scratch("tui-companion-long-path");
+        let deep: std::path::PathBuf = (0..12).map(|i| format!("folder-{i:02}")).collect();
+        let ws = base.join(&deep).join("proj-dev");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(base.join(&deep).join("kb")).unwrap();
+        std::fs::write(
+            ws.join(crate::folders::COMPANION_FILE),
+            r#"{"related": [{"path": "../kb"}]}"#,
+        )
+        .unwrap();
+        let mut app = app_with(populated());
+        app.mounts_state = base.join("state");
+        app.cwd = ws;
+        app.on_key(KeyEvent::from(KeyCode::Char('F')));
+        let screen = super::tests_support::render_at(&mut app, 80, 30);
+        assert!(
+            screen
+                .lines()
+                .any(|l| l.contains("…") && l.contains("undecided")),
+            "{screen}"
+        );
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

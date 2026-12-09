@@ -652,13 +652,16 @@ fn workspace_rows(
 
     for (i, folder) in form.workspace.companion_listed.iter().enumerate() {
         let decision = form.companion_decision(i);
-        let marker = Some(Marker::Quiet(aisbx_core::companion_ui::word(decision)));
+        let word = aisbx_core::companion_ui::word(decision);
+        let access = folder.access.label();
+        let room = (out.width as usize).saturating_sub(6 + access.chars().count() + word.len() + 2);
+        let path = super::clip_start(&model::tilde(&folder.path), room);
         out.row(
             addon_spans(
-                &model::tilde(&folder.path),
-                folder.access.label(),
+                &path,
+                access,
                 decision == Some(aisbx_core::companion_approvals::Decision::Approved),
-                marker,
+                Some(Marker::Quiet(word)),
                 None,
                 0,
                 out.width as usize,
@@ -2998,6 +3001,8 @@ pub(super) fn render_folders(frame: &mut Frame, app: &App, area: Rect) -> Hits {
     for (i, f) in form.companion.iter().enumerate() {
         let row = FoldersRow::Companion(i);
         let decision = form.companion_kept.get(f);
+        let room = (out.width as usize).saturating_sub(5 + 12 + 2 + "undecided".len());
+        let path = super::clip_start(&model::tilde(&f.path), room);
         out.row(
             vec![
                 Span::styled(
@@ -3007,7 +3012,7 @@ pub(super) fn render_folders(frame: &mut Frame, app: &App, area: Rect) -> Hits {
                     },
                     Style::default().fg(theme::ACCENT),
                 ),
-                Span::raw(format!("{:<path_w$}", model::tilde(&f.path))),
+                Span::raw(format!("{:<w$}", path, w = path_w.min(room))),
                 Span::styled(
                     format!("  {:<10}", f.access.label()),
                     access_style(f.access),

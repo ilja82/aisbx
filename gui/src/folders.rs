@@ -112,9 +112,9 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
                     let item = Item {
                         title: &title,
                         mark: None,
-                        meta: aisbx_core::companion_ui::word(decision),
+                        meta: "",
                         state: Some(State {
-                            text: wizard::sentence(f.access.label()),
+                            text: wizard::sentence(&aisbx_core::companion_ui::detail(f, decision)),
                             color: access_color(f.access, ui.visuals()),
                             value: false,
                         }),
