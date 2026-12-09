@@ -159,8 +159,12 @@ HEADLESS USE — the same kits and names as the dashboard, for scripts:
     aisbx folders ls [--json]      the host folders sandboxes can mount beside their workspace,
                                    each on or off for all sandboxes
     aisbx folders add DIR [--write] [--purpose TEXT]
+                      [--git REPO [--subpath SUB] [--sync-every MINUTES]]
         Add a folder, or change one listed: read-only unless --write. The purpose goes into the
-        agent's instructions with the folder's path. A new folder starts off.
+        agent's instructions with the folder's path. A new folder starts off. --git clones REPO
+        into DIR, which must be missing or empty; --subpath mounts only that folder of it.
+        --sync-every (1 to 1440) fetches and fast-forwards it that often while the dashboard
+        runs; s on the folder in F syncs it at once.
     aisbx folders on DIR           mount it into every sandbox from its next create or rebuild,
                                    as the folders its workspace's companion.json names
     aisbx folders off DIR          mount it only into sandboxes switched on for it
@@ -3025,10 +3029,6 @@ fn companion_cmd(state: &Path, raw: &[String], out: &mut dyn Write) -> Outcome {
 // --- folders ---------------------------------------------------------------------------------------
 
 fn folders_cmd(state: &Path, raw: &[String], out: &mut dyn Write) -> Outcome {
-    folders_cmd_as(state, raw, out, crate::git_folders::enabled())
-}
-
-fn folders_cmd_as(state: &Path, raw: &[String], out: &mut dyn Write, git: bool) -> Outcome {
     let Some((sub, rest)) = raw.split_first() else {
         return Err(Fail::usage("folders needs ls, add, rm, on or off"));
     };
@@ -3073,10 +3073,7 @@ fn folders_cmd_as(state: &Path, raw: &[String], out: &mut dyn Write, git: bool) 
             Ok(0)
         }
         "add" => {
-            let valued: &[&str] = match git {
-                true => &["purpose", "git", "subpath"],
-                false => &["purpose"],
-            };
+            let valued = &["purpose", "git", "subpath", "sync-every"];
             let args = Args::parse(rest, &["write"], valued)?;
             let dir = typed(&args)?;
             let repo = args.one("git")?;
@@ -3084,11 +3081,28 @@ fn folders_cmd_as(state: &Path, raw: &[String], out: &mut dyn Write, git: bool) 
             if subpath.is_some() && repo.is_none() {
                 return Err(Fail::usage("folders add: --subpath needs --git"));
             }
+            let every = match args.one("sync-every")? {
+                Some(_) if repo.is_none() => {
+                    return Err(Fail::usage("folders add: --sync-every needs --git"))
+                }
+                Some(n) => folders::parse_sync_minutes(&n)
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| {
+                        Fail::usage(format!(
+                            "folders add: --sync-every takes whole minutes from 1 to {}",
+                            folders::MAX_SYNC_MINUTES
+                        ))
+                    })
+                    .map(Some)?,
+                None => None,
+            };
             let listed = folders::load(&path).map_err(|e| Fail::usage(format!("{e:#}")))?;
             let was = listed.folders.iter().find(|e| e.path == dir);
             let enabled = was.is_some_and(|e| e.enabled);
             let source = match &repo {
-                Some(r) => folders::Source::git(r.trim(), subpath.map(PathBuf::from)),
+                Some(r) => folders::Source::git(r.trim(), subpath.map(PathBuf::from))
+                    .with_sync_minutes(every),
                 None => was.map(|e| e.source.clone()).unwrap_or_default(),
             };
             let entry = folders::Entry {
@@ -3102,7 +3116,7 @@ fn folders_cmd_as(state: &Path, raw: &[String], out: &mut dyn Write, git: bool) 
                 source,
             };
             folders::check_entry(&entry).map_err(|e| Fail::usage(format!("folders add: {e}")))?;
-            if let (Some(_), folders::Source::Git { repo, subpath }) = (&repo, &entry.source) {
+            if let (Some(_), folders::Source::Git { repo, subpath, .. }) = (&repo, &entry.source) {
                 let env = crate::skill_repos::Env::from_host();
                 let routes = crate::git_folders::routes(repo, &env)
                     .map_err(|e| Fail::usage(format!("folders add: {e}")))?;
@@ -5882,7 +5896,7 @@ mod tests {
             let mut raw = vec!["companion"];
             raw.extend_from_slice(args);
             raw.extend_from_slice(&["--workspace", &ws_arg]);
-            let code = folders_cmd_as(&state, &strings(&raw), &mut out, false);
+            let code = folders_cmd(&state, &strings(&raw), &mut out);
             (code.map_err(|f| f.code), String::from_utf8(out).unwrap())
         };
         let (proj, kb) = (root.join("proj"), root.join("kb"));
@@ -5913,29 +5927,41 @@ mod tests {
     }
 
     #[test]
-    fn folders_add_refuses_the_git_options_while_git_folders_are_off() {
-        let state = scratch_state("folders-git-off");
-        let mut out = Vec::new();
-        for args in [
-            &["add", "/srv/lib", "--git", "file:///srv/repo"][..],
-            &["add", "/srv/lib", "--subpath", "docs"][..],
-        ] {
-            let failed = folders_cmd_as(&state, &strings(args), &mut out, false).unwrap_err();
-            assert_eq!(failed.code, EXIT_USAGE);
-            assert!(
-                failed.message.starts_with("unknown option"),
-                "{}",
-                failed.message
-            );
+    fn folders_add_takes_a_sync_interval_only_with_git_and_in_range() {
+        let repo = crate::testkit::git_repo("headless-folders-sync-every-repo");
+        let url = format!("file://{}", repo.display());
+        let state = scratch_state("folders-sync-every");
+        let lib = state.join("lib");
+        let lib_arg = lib.display().to_string();
+        let run = |args: &[&str]| {
+            let mut out = Vec::new();
+            folders_cmd(&state, &strings(args), &mut out).map_err(|f| f.code)
+        };
+        for every in ["0", "1441", "x", ""] {
+            let args = ["add", &lib_arg, "--git", &url, "--sync-every", every];
+            assert_eq!(run(&args), Err(EXIT_USAGE), "{every:?}");
         }
-        assert!(out.is_empty());
-        assert!(!folders::config_path(&state).exists());
-        assert!(!HELP.contains("--git ") && !HELP.contains("--subpath"));
-        assert!(!crate::git_folders::enabled());
+        assert_eq!(
+            run(&["add", &lib_arg, "--sync-every", "30"]),
+            Err(EXIT_USAGE),
+            "--sync-every needs --git"
+        );
+        assert!(!lib.exists(), "nothing is cloned");
+        assert!(!folders::config_path(&state).exists(), "nothing is written");
+        let args = ["add", &lib_arg, "--git", &url, "--sync-every", "30"];
+        assert_eq!(run(&args), Ok(0));
+        let config = folders::load(&folders::config_path(&state)).unwrap();
+        assert_eq!(config.folders[0].source.sync_minutes(), Some(30));
+        let mut out = Vec::new();
+        folders_cmd(&state, &strings(&["ls", "--json"]), &mut out).unwrap();
+        let listed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(listed[0]["source"]["sync_minutes"], 30);
+        assert!(HELP.contains("--git REPO") && HELP.contains("--subpath SUB"));
+        assert!(HELP.contains("--sync-every"));
     }
 
     #[test]
-    fn folders_add_clones_a_git_repo_while_git_folders_are_on() {
+    fn folders_add_clones_a_git_repo() {
         let repo = crate::testkit::git_repo("headless-folders-git-repo");
         let url = format!("file://{}", repo.display());
         let state = scratch_state("folders-git-on");
@@ -5943,7 +5969,7 @@ mod tests {
         let whole = state.join("whole");
         let run = |args: &[&str]| {
             let mut out = Vec::new();
-            folders_cmd_as(&state, &strings(args), &mut out, true).map_err(|f| f.code)
+            folders_cmd(&state, &strings(args), &mut out).map_err(|f| f.code)
         };
         let lib_arg = lib.display().to_string();
         let whole_arg = whole.display().to_string();
@@ -5988,9 +6014,8 @@ mod tests {
         let url = format!("file://{}", repo.display());
         let state = scratch_state("folders-git-fail");
         let mut out = Vec::new();
-        let mut run = |args: &[&str]| {
-            folders_cmd_as(&state, &strings(args), &mut out, true).map_err(|f| f.code)
-        };
+        let mut run =
+            |args: &[&str]| folders_cmd(&state, &strings(args), &mut out).map_err(|f| f.code);
         assert_eq!(run(&["add", "/srv/kb"]), Ok(0));
         let config = folders::config_path(&state);
         let before = std::fs::read(&config).unwrap();

@@ -92,8 +92,14 @@ pub enum Source {
             skip_serializing_if = "Option::is_none"
         )]
         subpath: Option<PathBuf>,
+        /// Sync every this many minutes while the dashboard runs; `None` is off.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sync_minutes: Option<u16>,
     },
 }
+
+/// The longest sync interval in minutes: one day.
+pub const MAX_SYNC_MINUTES: u16 = 1440;
 
 impl Source {
     pub fn is_local(&self) -> bool {
@@ -105,7 +111,38 @@ impl Source {
         Source::Git {
             repo: repo.into(),
             subpath: subpath.filter(|p| !p.as_os_str().is_empty()),
+            sync_minutes: None,
         }
+    }
+
+    /// The sync interval in minutes of a git source; `None` for off or a local source.
+    pub fn sync_minutes(&self) -> Option<u16> {
+        match self {
+            Source::Git { sync_minutes, .. } => *sync_minutes,
+            Source::Local => None,
+        }
+    }
+
+    /// This source with the sync interval `minutes`; a local source stays as it is.
+    pub fn with_sync_minutes(mut self, minutes: Option<u16>) -> Source {
+        if let Source::Git { sync_minutes, .. } = &mut self {
+            *sync_minutes = minutes;
+        }
+        self
+    }
+}
+
+/// A typed sync interval: empty or `off` is off, else whole minutes in 1..=[`MAX_SYNC_MINUTES`].
+pub fn parse_sync_minutes(raw: &str) -> Result<Option<u16>, String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("off") {
+        return Ok(None);
+    }
+    match raw.parse::<u16>() {
+        Ok(n) if (1..=MAX_SYNC_MINUTES).contains(&n) => Ok(Some(n)),
+        _ => Err(format!(
+            "the sync interval must be off or whole minutes from 1 to {MAX_SYNC_MINUTES}"
+        )),
     }
 }
 
@@ -116,9 +153,19 @@ fn some_subpath<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<PathBuf
 
 /// What a source accepts: a repo on one line, and a sub-path that stays inside the repo.
 fn check_source(source: &Source) -> Result<(), String> {
-    let Source::Git { repo, subpath } = source else {
+    let Source::Git {
+        repo,
+        subpath,
+        sync_minutes,
+    } = source
+    else {
         return Ok(());
     };
+    if sync_minutes.is_some_and(|n| !(1..=MAX_SYNC_MINUTES).contains(&n)) {
+        return Err(format!(
+            "the sync interval must be off or whole minutes from 1 to {MAX_SYNC_MINUTES}"
+        ));
+    }
     if repo.trim().is_empty() {
         return Err("the git repo is empty".into());
     }
@@ -1455,6 +1502,85 @@ mod tests {
         );
         assert_eq!(json["version"], 1);
         fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn an_old_list_loads_with_sync_off_and_saves_as_it_was() {
+        let state = scratch("git-sync-old");
+        let path = config_path(&state);
+        let old = r#"{
+  "version": 1,
+  "folders": [
+    {
+      "path": "/srv/kb",
+      "access": "write",
+      "purpose": "notes",
+      "enabled": true
+    },
+    {
+      "path": "/srv/lib",
+      "access": "read",
+      "purpose": "",
+      "enabled": false,
+      "source": {
+        "kind": "git",
+        "repo": "https://example.com/lib.git",
+        "subpath": "docs"
+      }
+    }
+  ]
+}"#;
+        fs::create_dir_all(&state).unwrap();
+        fs::write(&path, old).unwrap();
+        let config = load(&path).unwrap();
+        assert!(config
+            .folders
+            .iter()
+            .all(|f| f.source.sync_minutes().is_none()));
+        set_enabled(&state, Path::new("/srv/lib"), false).unwrap();
+        let json = |p: &Path| -> serde_json::Value {
+            serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
+        };
+        let before: serde_json::Value = serde_json::from_str(old).unwrap();
+        assert_eq!(json(&path)["folders"], before["folders"]);
+        let saved = fs::read_to_string(&path).unwrap();
+        for (i, entry) in before["folders"].as_array().unwrap().iter().enumerate() {
+            let text = serde_json::to_string_pretty(entry).unwrap();
+            let again = serde_json::to_string_pretty(&json(&path)["folders"][i]).unwrap();
+            assert_eq!(again, text);
+        }
+        assert!(!saved.contains("sync_minutes"), "{saved}");
+
+        let timed = Entry {
+            source: Source::git("https://example.com/lib.git", Some("docs".into()))
+                .with_sync_minutes(Some(30)),
+            ..config.folders[1].clone()
+        };
+        put(&state, timed.clone()).unwrap();
+        assert_eq!(load(&path).unwrap().folders[1], timed);
+        assert_eq!(json(&path)["folders"][1]["source"]["sync_minutes"], 30);
+        assert_eq!(json(&path)["folders"][0], before["folders"][0]);
+        fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn a_sync_interval_is_off_or_minutes_up_to_a_day() {
+        assert_eq!(parse_sync_minutes(""), Ok(None));
+        assert_eq!(parse_sync_minutes(" off "), Ok(None));
+        assert_eq!(parse_sync_minutes("1"), Ok(Some(1)));
+        assert_eq!(parse_sync_minutes("1440"), Ok(Some(1440)));
+        for bad in ["0", "1441", "x", "-5", "2.5", "99999"] {
+            assert!(parse_sync_minutes(bad).is_err(), "{bad}");
+        }
+        for n in [0, 1441] {
+            let mut e = git_entry("/srv/lib", "r", None);
+            e.source = e.source.with_sync_minutes(Some(n));
+            assert!(check_entry(&e).is_err_and(|e| e.contains("sync interval")));
+        }
+        assert_eq!(
+            Source::Local.with_sync_minutes(Some(5)).sync_minutes(),
+            None
+        );
     }
 
     #[test]
