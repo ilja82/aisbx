@@ -71,6 +71,81 @@ pub struct Entry {
     /// The switch for all sandboxes: mounted into each new or rebuilt sandbox when on.
     #[serde(default = "listed_before_switches")]
     pub enabled: bool,
+    /// Where the folder's content comes from; a local folder is written without it.
+    #[serde(default, skip_serializing_if = "Source::is_local")]
+    pub source: Source,
+}
+
+/// Where the content of a folder of the host's list comes from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Source {
+    /// The folder at the entry's path, as it is.
+    #[default]
+    Local,
+    /// A git repo checked out at the entry's path, or one folder inside it.
+    Git {
+        repo: String,
+        #[serde(
+            default,
+            deserialize_with = "some_subpath",
+            skip_serializing_if = "Option::is_none"
+        )]
+        subpath: Option<PathBuf>,
+    },
+}
+
+impl Source {
+    pub fn is_local(&self) -> bool {
+        matches!(self, Source::Local)
+    }
+
+    /// A git source; an empty sub-path is the whole repo.
+    pub fn git(repo: impl Into<String>, subpath: Option<PathBuf>) -> Source {
+        Source::Git {
+            repo: repo.into(),
+            subpath: subpath.filter(|p| !p.as_os_str().is_empty()),
+        }
+    }
+}
+
+fn some_subpath<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {
+    let path = Option::<PathBuf>::deserialize(d)?;
+    Ok(path.filter(|p| !p.as_os_str().is_empty()))
+}
+
+/// What a source accepts: a repo on one line, and a sub-path that stays inside the repo.
+fn check_source(source: &Source) -> Result<(), String> {
+    let Source::Git { repo, subpath } = source else {
+        return Ok(());
+    };
+    if repo.trim().is_empty() {
+        return Err("the git repo is empty".into());
+    }
+    if repo.chars().any(char::is_control) {
+        return Err("the git repo must be one line of text".into());
+    }
+    let Some(subpath) = subpath else {
+        return Ok(());
+    };
+    for part in subpath.components() {
+        match part {
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                return Err(format!(
+                    "the sub-path {} must be relative to the repo",
+                    subpath.display()
+                ));
+            }
+            std::path::Component::ParentDir => {
+                return Err(format!(
+                    "the sub-path {} must not contain ..",
+                    subpath.display()
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// An entry an older aisbx wrote has no switch: it was mounted into every sandbox, and stays on.
@@ -268,7 +343,7 @@ pub fn update<T>(path: &Path, f: impl FnOnce(&mut Config) -> Result<T>) -> Resul
     written.map(|()| out)
 }
 
-/// What the host's list accepts: an absolute path and a purpose on one line.
+/// What the host's list accepts: an absolute path, a purpose on one line and a valid source.
 pub fn check_entry(entry: &Entry) -> Result<(), String> {
     if !entry.path.is_absolute() {
         return Err(format!("{} is not an absolute path", entry.path.display()));
@@ -276,7 +351,7 @@ pub fn check_entry(entry: &Entry) -> Result<(), String> {
     if entry.purpose.chars().any(char::is_control) {
         return Err("the purpose must be one line of text".into());
     }
-    Ok(())
+    check_source(&entry.source)
 }
 
 /// A typed path for the host's list: `~` and `~/…` expand to `home`; the result must be absolute.
@@ -931,6 +1006,7 @@ mod tests {
             access: Access::Read,
             purpose: String::new(),
             enabled: true,
+            source: Source::Local,
         }];
         let planned = plan(Path::new(""), &host, None);
         let folder = &planned.folders[0];
@@ -980,6 +1056,7 @@ mod tests {
             access,
             purpose: purpose.into(),
             enabled: true,
+            source: Source::Local,
         }
     }
 
@@ -1102,6 +1179,138 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"enabled\": true"), "{text}");
         assert!(!text.contains("sandboxes"), "{text}");
+        assert!(config.folders.iter().all(|e| e.source.is_local()));
+        assert!(
+            !text.contains("source"),
+            "a local folder has no source key: {text}"
+        );
+        assert!(text.contains("\"version\": 1"), "{text}");
+        fs::remove_dir_all(&state).unwrap();
+    }
+
+    fn git_entry(path: &str, repo: &str, subpath: Option<&str>) -> Entry {
+        Entry {
+            source: Source::git(repo, subpath.map(PathBuf::from)),
+            ..entry(Path::new(path), Access::Read, "")
+        }
+    }
+
+    #[test]
+    fn a_git_source_round_trips_with_and_without_a_sub_path() {
+        let state = scratch("git-source");
+        let path = config_path(&state);
+        let whole = git_entry("/srv/lib", "https://example.com/lib.git", None);
+        let docs = git_entry("/srv/api", "git@example.com:team/api.git", Some("docs/api"));
+        put(&state, entry(Path::new("/srv/kb"), Access::Write, "notes")).unwrap();
+        put(&state, whole.clone()).unwrap();
+        put(&state, docs.clone()).unwrap();
+        let config = load(&path).unwrap();
+        assert_eq!(config.folders[1], whole);
+        assert_eq!(config.folders[2], docs);
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let folders = &json["folders"];
+        assert!(folders[0].get("source").is_none(), "{json}");
+        assert_eq!(
+            folders[1]["source"],
+            serde_json::json!({"kind": "git", "repo": "https://example.com/lib.git"})
+        );
+        assert_eq!(
+            folders[2]["source"],
+            serde_json::json!({
+                "kind": "git",
+                "repo": "git@example.com:team/api.git",
+                "subpath": "docs/api"
+            })
+        );
+        assert_eq!(json["version"], 1);
+        fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn an_empty_sub_path_is_the_whole_repo() {
+        assert_eq!(
+            Source::git("r", Some(PathBuf::new())),
+            Source::git("r", None)
+        );
+        let read: Entry = serde_json::from_str(
+            r#"{"path": "/srv/lib", "source": {"kind": "git", "repo": "r", "subpath": ""}}"#,
+        )
+        .unwrap();
+        assert_eq!(read.source, Source::git("r", None));
+    }
+
+    #[test]
+    fn a_git_source_needs_a_repo_on_one_line_and_a_sub_path_inside_it() {
+        for (repo, subpath, why) in [
+            ("", None, "empty"),
+            ("  ", None, "empty"),
+            ("https://example.com/a.git\nmore", None, "one line"),
+            ("r", Some("/abs"), "relative"),
+            ("r", Some("a/../b"), ".."),
+            ("r", Some(".."), ".."),
+        ] {
+            let got = check_entry(&git_entry("/srv/lib", repo, subpath));
+            assert!(
+                got.as_ref().is_err_and(|e| e.contains(why)),
+                "{repo:?} {subpath:?}: {got:?}"
+            );
+        }
+        for subpath in [None, Some("docs/api"), Some("docs")] {
+            let ok = git_entry("/srv/lib", "https://example.com/a.git", subpath);
+            assert_eq!(check_entry(&ok), Ok(()), "{subpath:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_with_a_bad_git_source_is_refused_and_left_as_it_is() {
+        let state = scratch("git-refused");
+        let path = config_path(&state);
+        let bad = r#"{
+  "version": 1,
+  "folders": [
+    {
+      "path": "/srv/lib",
+      "source": {
+        "kind": "git",
+        "repo": "r",
+        "subpath": "a/../b"
+      }
+    }
+  ]
+}"#;
+        fs::write(&path, bad).unwrap();
+        let err = format!("{:#}", load(&path).unwrap_err());
+        assert!(err.contains("entry 1") && err.contains(".."), "{err}");
+        assert!(put(&state, entry(Path::new("/srv/kb"), Access::Read, "")).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), bad, "left as it is");
+        fs::remove_file(&path).unwrap();
+        let refused = git_entry("/srv/lib", "", None);
+        let err = format!("{:#}", put(&state, refused).unwrap_err());
+        assert!(err.contains("empty"), "{err}");
+        assert!(!path.exists(), "nothing written");
+        fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn a_git_entry_is_replaced_and_removed_as_a_local_one() {
+        let state = scratch("git-replace");
+        let path = config_path(&state);
+        let (old, new) = (Path::new("/srv/lib"), Path::new("/srv/lib-2"));
+        put(&state, git_entry("/srv/lib", "r", Some("docs"))).unwrap();
+        let mut own = Own::default();
+        own.set(old, true, false);
+        set_own(&state, "box", own).unwrap();
+        let moved = git_entry("/srv/lib-2", "r", None);
+        replace(&state, 0, moved.clone()).unwrap();
+        let config = load(&path).unwrap();
+        assert_eq!(config.folders, [moved]);
+        assert_eq!(config.own("box").get(new), Some(true), "{config:?}");
+        assert_eq!(config.own("box").get(old), None, "{config:?}");
+        assert!(remove(&state, new).unwrap());
+        let config = load(&path).unwrap();
+        assert!(config.folders.is_empty());
+        assert!(config.sandboxes.is_empty(), "pruned with its entry");
         fs::remove_dir_all(&state).unwrap();
     }
 

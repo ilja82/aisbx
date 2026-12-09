@@ -1288,6 +1288,7 @@ fn the_host_folders_tick_as_core_does() {
         access: folders::Access::Read,
         purpose: String::new(),
         enabled: false,
+        source: folders::Source::Local,
     };
     folders::put(&base.join("state"), entry).unwrap();
     let at = base.clone();

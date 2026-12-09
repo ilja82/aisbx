@@ -2840,6 +2840,7 @@ fn folders_cmd(state: &Path, raw: &[String], out: &mut dyn Write) -> Outcome {
                 },
                 purpose: args.one("purpose")?.unwrap_or_default().trim().to_string(),
                 enabled,
+                source: was.map(|e| e.source.clone()).unwrap_or_default(),
             };
             folders::check_entry(&entry).map_err(|e| Fail::usage(format!("folders add: {e}")))?;
             if !entry.path.is_dir() {
@@ -5106,6 +5107,7 @@ mod tests {
                 access: folders::Access::Read,
                 purpose: String::new(),
                 enabled,
+                source: folders::Source::Local,
             };
             folders::put(&state, entry).unwrap();
         }
@@ -5134,6 +5136,7 @@ mod tests {
                 access: folders::Access::Read,
                 purpose: String::new(),
                 enabled: false,
+                source: folders::Source::Local,
             }],
             ..Default::default()
         };
@@ -5473,6 +5476,34 @@ mod tests {
     }
 
     #[test]
+    fn folders_add_again_keeps_a_git_entrys_source() {
+        let state = std::env::temp_dir().join(format!(
+            "aisbx-tests-folders-git-cmd-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&state);
+        let source = folders::Source::git("https://example.com/lib.git", Some("docs".into()));
+        let entry = folders::Entry {
+            path: "/srv/lib".into(),
+            access: folders::Access::Read,
+            purpose: String::new(),
+            enabled: true,
+            source: source.clone(),
+        };
+        folders::put(&state, entry).unwrap();
+        let mut out = Vec::new();
+        let args = strings(&["add", "/srv/lib", "--write", "--purpose", "the lib"]);
+        assert_eq!(
+            folders_cmd(&state, &args, &mut out).map_err(|f| f.code),
+            Ok(0)
+        );
+        let config = folders::load(&folders::config_path(&state)).unwrap();
+        assert_eq!(config.folders[0].source, source);
+        assert_eq!(config.folders[0].access, folders::Access::Write);
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
     fn up_mounts_the_folders_on_for_all_and_not_those_an_earlier_sandbox_kept() {
         let state = scratch_state("up-host-folders");
         let (on, off) = (state.join("on"), state.join("off"));
@@ -5483,6 +5514,7 @@ mod tests {
                 access: folders::Access::Read,
                 purpose: String::new(),
                 enabled,
+                source: folders::Source::Local,
             };
             folders::put(&state, entry).unwrap();
         }

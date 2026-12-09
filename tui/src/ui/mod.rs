@@ -1226,12 +1226,14 @@ pub(crate) mod tests_support {
                     access: Access::Read,
                     purpose: "the team's notes".into(),
                     enabled: true,
+                    source: crate::folders::Source::Local,
                 },
                 Entry {
                     path: "/srv/out".into(),
                     access: Access::Write,
                     purpose: "reports the agent writes".into(),
                     enabled: true,
+                    source: crate::folders::Source::Local,
                 },
             ],
             ..Default::default()
@@ -1372,6 +1374,7 @@ mod tests {
             access: crate::folders::Access::Write,
             purpose: "the knowledge base".into(),
             enabled: true,
+            source: crate::folders::Source::Local,
         };
         crate::folders::put(&state, entry).unwrap();
         let mut app = app_with(populated());
@@ -1401,6 +1404,7 @@ mod tests {
             access: crate::folders::Access::Read,
             purpose: String::new(),
             enabled: false,
+            source: crate::folders::Source::Local,
         };
         crate::folders::put(&state, entry).unwrap();
         let mut app = app_with(populated());
@@ -1473,12 +1477,14 @@ mod tests {
                     access: Access::Read,
                     purpose: "notes".into(),
                     enabled: true,
+                    source: crate::folders::Source::Local,
                 },
                 Entry {
                     path: "/srv/out".into(),
                     access: Access::Write,
                     purpose: "reports".into(),
                     enabled: true,
+                    source: crate::folders::Source::Local,
                 },
             ],
             access: Access::Write,
