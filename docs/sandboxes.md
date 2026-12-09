@@ -400,11 +400,28 @@ mounted as before.
 - Headless, `aisbx folders on DIR` and `aisbx folders off DIR` switch a folder for all sandboxes, and
   `aisbx up --folder-on DIR` or `--folder-off DIR` for the new sandbox alone ([Extra folders](headless.md#extra-folders)).
 
+### Git folders
+
+A folder of the host's list can be a git checkout that aisbx clones for it. Add one headless:
+
+```sh
+aisbx folders add ~/libs/api --git https://github.com/team/api --subpath docs --sync-every 30
+```
+
+- `--git REPO` clones the repo into the folder, which must be missing or empty. A failed clone leaves the folder and
+  the list as they were. The clone runs no git hooks, never asks for a password and keeps a token only in git's
+  environment. A `file://` URL with an absolute path is a repo on this computer.
+- `--subpath SUB` mounts only that folder of the checkout into the sandboxes. It must stay inside the repo.
+- `--sync-every MINUTES` (1 to 1440) syncs the folder that often (see below). Without it, the folder syncs only when
+  you start it.
+
+The `F` screen marks a git folder `git` (*· git* in the GUI). `↵` on it (*Edit* in the GUI) shows its **Sync every**
+field: minutes from 1 to 1440, or empty for off. Another value is refused and nothing is saved. A local folder has no
+such field.
+
 ### Syncing a git folder
 
-A folder of the host's list can be a git checkout that aisbx cloned for it (experimental). The `F` screen marks it
-`git` (*· git* in the GUI) and offers **Sync** for it: `s` on its row, or the *Sync* button. A local folder has no
-Sync.
+The `F` screen offers **Sync** for a git folder: `s` on its row, or the *Sync* button. A local folder has no Sync.
 
 - Sync fetches the folder's repo, the same way and with the same safeguards as the first clone (no git hooks, no
   password prompt, a token only in git's environment), and then moves the checkout's branch forward. It only
@@ -416,7 +433,10 @@ Sync.
   uncommitted changes are in the way. Commit, move or drop them yourself, then sync again.
 - aisbx clones a git folder without its history. The first Sync fetches that history once, which takes longer and
   uses more disk for a big repo.
-- Sync runs only when you start it: not when the screen opens, not on a timer, not at create or rebuild.
+- Sync runs when you start it, and for a folder with an interval when that interval is due: while the dashboard or
+  the GUI is open, on any screen, a folder syncs once its last fetch is that many minutes ago. A timed sync reports
+  like Sync, but says nothing when the folder is already up to date. A failed one is tried again after its interval.
+  Nothing syncs while no dashboard runs, when the screen opens, at create or rebuild, or from a headless command.
 - A sandbox mounts the checkout folder itself, so a running sandbox sees the update at once, also an agent in the
   middle of a task. A folder that leads out of the checkout after a sync is left out with a note at the next create
   or rebuild.

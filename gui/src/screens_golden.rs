@@ -1387,6 +1387,59 @@ fn a_git_folder_has_sync_and_a_local_one_does_not() {
 }
 
 #[test]
+fn a_git_folder_being_edited_offers_sync_every_and_refuses_one_out_of_range() {
+    use aisbx_core::app::{Screen, TextInput};
+    use aisbx_core::folders::{self, Access, Entry, Source};
+    let nanos = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let state = std::env::temp_dir().join(format!("aisbx-tests-gui-git-every-{nanos}"));
+    let _ = std::fs::remove_dir_all(&state);
+    for (path, source) in [
+        (
+            state.join("lib"),
+            Source::git("file:///srv/no-repo", None).with_sync_minutes(Some(30)),
+        ),
+        ("/srv/kb".into(), Source::Local),
+    ] {
+        let entry = Entry {
+            path,
+            access: Access::Read,
+            purpose: String::new(),
+            enabled: true,
+            source,
+        };
+        folders::put(&state, entry).unwrap();
+    }
+    let file = folders::config_path(&state);
+    let before = std::fs::read(&file).unwrap();
+    let mut app = on_login();
+    app.mounts_state = state.clone();
+    let mut w = win(app);
+    w.type_text("F");
+    w.frame(Vec::new());
+    assert!(!w.drawn.iter().any(|t| t == "Sync every"), "not editing");
+    let edit = drawn_at(&mut w, "Edit");
+    click(&mut w, edit);
+    w.frame(Vec::new());
+    let drawn = w.drawn.join("\n");
+    assert!(w.drawn.iter().any(|t| t == "Sync every"), "{drawn}");
+    assert!(w.drawn.iter().any(|t| t == "30"), "{drawn}");
+    for typed in ["0", "1441"] {
+        if let Screen::Folders(form) = &mut w.app.screen {
+            form.sync_every = TextInput::new(typed);
+        }
+        w.frame(Vec::new());
+        let save = drawn_at(&mut w, "Save changes");
+        click(&mut w, save);
+        let (text, error, _) = w.app.status.clone().expect("a status line");
+        assert!(error && text.contains("sync interval"), "{typed}: {text}");
+        assert_eq!(std::fs::read(&file).unwrap(), before, "nothing saved");
+    }
+    std::fs::remove_dir_all(&state).unwrap();
+}
+
+#[test]
 fn the_folders_screen_draws_the_list_and_its_buttons_act_on_their_folder() {
     use aisbx_core::folders::{self, Access, Entry};
     let nanos = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))

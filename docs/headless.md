@@ -197,8 +197,15 @@ When the sandbox exists, `up` compares the `--kit` addons with the kits `sbx ins
 - `aisbx folders add DIR` adds a folder **off**: `aisbx folders on DIR` switches it on for all sandboxes, `aisbx
   folders off DIR` off again. Changing a listed folder with `add` keeps its switch. `on` and `off` exit 1 for a folder
   that is not in the list, and 2 for a folder that is not an absolute path.
+- `aisbx folders add DIR --git REPO [--subpath SUB] [--sync-every MINUTES]` clones the repo into `DIR` (missing or
+  empty) and lists it as a [git folder](sandboxes.md#git-folders): `--subpath` mounts only that folder of it, and
+  `--sync-every` (1 to 1440) fetches and fast-forwards it that often while the dashboard or the GUI is open. Only a
+  fast-forward happens; `s` on the folder in `F` syncs it at once. A refused repo or sub-path, a `--sync-every`
+  out of range, and `--subpath` or `--sync-every` without `--git` exit 2 before anything is cloned; a failed clone
+  exits 1. Either leaves the folder and the list as they were. No headless command syncs a git folder.
 - `aisbx folders ls` prints one line per folder: access, path, `on` or `off`, then the purpose. With `--json`, each
-  entry has `path`, `access`, `purpose` and `enabled`.
+  entry has `path`, `access`, `purpose` and `enabled`; a git folder also has `source` with `kind`, `repo`, and
+  `subpath` and `sync_minutes` where set.
 - `aisbx rm` drops the sandbox's own folder choices, as the dashboard's delete does.
 
 #### `up --litellm <name>`

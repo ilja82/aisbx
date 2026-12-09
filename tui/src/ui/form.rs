@@ -3094,6 +3094,21 @@ pub(super) fn render_folders(frame: &mut Frame, app: &App, area: Rect) -> Hits {
         row_index(FoldersRow::Purpose),
     );
     help(&mut out, FoldersRow::Purpose);
+    if form.editing_git().is_some() {
+        out.row(
+            conn_field_spans(
+                "sync every",
+                &form.sync_every,
+                focused == FoldersRow::SyncEvery,
+                false,
+                "(minutes, 1 to 1440; empty: off)",
+                out.width,
+            ),
+            focused == FoldersRow::SyncEvery,
+            row_index(FoldersRow::SyncEvery),
+        );
+        help(&mut out, FoldersRow::SyncEvery);
+    }
     help(&mut out, FoldersRow::Save);
     help(&mut out, FoldersRow::Close);
 

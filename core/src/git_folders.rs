@@ -1,34 +1,47 @@
-//! Host folders whose content is a git repo: the experimental switch, the first clone into the
-//! folder the user names, the folder a sandbox mounts (the checkout, or one folder in it), and the
-//! sync the user starts: fetch, then a fast-forward of the checkout's branch.
+//! Host folders whose content is a git repo: the first clone into the folder the user names, the
+//! folder a sandbox mounts (the checkout, or one folder in it), and the sync: fetch, then a
+//! fast-forward of the checkout's branch, started by the user or when its interval is due.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::folders::{Entry, Source};
 use crate::skill_repos::{self, Env, Method, Route};
 
-/// The variable that turns experimental features on, as a comma- or space-separated list.
-pub const EXPERIMENTAL_ENV: &str = "AISBX_EXPERIMENTAL";
-/// The name in [`EXPERIMENTAL_ENV`] that turns git folders on.
-pub const FEATURE: &str = "git-folders";
-
-/// Whether git folders are on for this run; always off under the test guard.
-pub fn enabled() -> bool {
-    if cfg!(any(test, feature = "test-support")) {
-        false
-    } else {
-        listed(std::env::var(EXPERIMENTAL_ENV).ok().as_deref())
-    }
+/// When the checkout at `checkout` last fetched: the time git last wrote its `FETCH_HEAD`;
+/// `None` where it never fetched or is no checkout.
+pub fn last_fetch(checkout: &Path) -> Option<SystemTime> {
+    let dot_git = checkout.join(".git");
+    let file = match fs::symlink_metadata(&dot_git).ok()?.is_dir() {
+        true => dot_git.join("FETCH_HEAD"),
+        false => {
+            let path = git_read(checkout, &["rev-parse", "--git-path", "FETCH_HEAD"]).ok()?;
+            checkout.join(path)
+        }
+    };
+    fs::metadata(file).ok()?.modified().ok()
 }
 
-/// Whether an [`EXPERIMENTAL_ENV`] value names [`FEATURE`].
-pub fn listed(value: Option<&str>) -> bool {
-    value.is_some_and(|v| {
-        v.split(|c: char| c == ',' || c.is_whitespace())
-            .any(|name| name == FEATURE)
-    })
+/// Whether a folder with the sync interval `every` (minutes) is due at `now`: its last fetch and
+/// this run's last timed try, whichever is later, are at least the interval ago. Off is never
+/// due; a folder with neither is.
+pub fn due(
+    every: Option<u16>,
+    last_fetch: Option<SystemTime>,
+    last_try: Option<SystemTime>,
+    now: SystemTime,
+) -> bool {
+    let Some(minutes) = every.filter(|m| *m > 0) else {
+        return false;
+    };
+    match last_fetch.max(last_try) {
+        None => true,
+        Some(last) => now
+            .duration_since(last)
+            .is_ok_and(|ago| ago >= Duration::from_secs(u64::from(minutes) * 60)),
+    }
 }
 
 /// The folder a sandbox mounts for `entry`: its path, or the sub-path inside a git checkout.
@@ -304,15 +317,42 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_is_on_only_where_the_variable_names_it() {
-        assert!(!listed(None));
-        assert!(!listed(Some("")));
-        assert!(!listed(Some("git-folder")));
-        assert!(!listed(Some("git-folders-x")));
-        assert!(listed(Some("git-folders")));
-        assert!(listed(Some("other,git-folders")));
-        assert!(listed(Some("other git-folders")));
-        assert!(!enabled(), "off under the test guard");
+    fn a_folder_is_due_when_its_interval_has_passed_since_the_later_of_fetch_and_try() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let ago = |min: u64| Some(now - Duration::from_secs(min * 60));
+        assert!(!due(None, None, None, now), "off is never due");
+        assert!(!due(None, ago(999), ago(999), now));
+        assert!(due(Some(10), None, None, now), "never fetched, never tried");
+        assert!(!due(Some(10), ago(5), None, now));
+        assert!(due(Some(10), ago(11), None, now));
+        assert!(due(Some(10), ago(10), None, now));
+        assert!(
+            !due(Some(10), ago(60), ago(2), now),
+            "a try overrides an old fetch"
+        );
+        assert!(!due(Some(10), None, ago(2), now));
+        assert!(due(Some(10), ago(60), ago(12), now));
+        assert!(!due(
+            Some(10),
+            Some(now + Duration::from_secs(60)),
+            None,
+            now
+        ));
+    }
+
+    #[test]
+    fn the_last_fetch_is_the_time_of_the_checkouts_fetch_head() {
+        let dir = crate::testkit::scratch("git-folders-last-fetch");
+        assert_eq!(last_fetch(&dir), None, "no checkout");
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        assert_eq!(last_fetch(&dir), None, "never fetched");
+        fs::write(dir.join(".git/FETCH_HEAD"), "").unwrap();
+        let written = fs::metadata(dir.join(".git/FETCH_HEAD"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(last_fetch(&dir), Some(written));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

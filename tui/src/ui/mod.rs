@@ -1647,6 +1647,50 @@ mod tests {
     }
 
     #[test]
+    fn a_git_folder_being_edited_offers_its_sync_interval_and_refuses_one_out_of_range() {
+        use crate::app::{FoldersRow, TextInput};
+        use crate::folders::{Access, Entry, Source};
+        let mut app = app_with(populated());
+        let entry = |path: &str, source: Source| Entry {
+            path: path.into(),
+            access: Access::Read,
+            purpose: String::new(),
+            enabled: true,
+            source,
+        };
+        let git = Source::git("https://github.com/team/lib", None).with_sync_minutes(Some(30));
+        let form = crate::app::FoldersForm {
+            folders: vec![entry("/srv/lib", git), entry("/srv/kb", Source::Local)],
+            editing: Some(1),
+            ..Default::default()
+        };
+        app.screen = Screen::Folders(form);
+        let screen = super::tests_support::render_at(&mut app, 110, 40);
+        assert!(!screen.contains("sync every"), "a local folder: {screen}");
+        for typed in ["0", "1441"] {
+            if let Screen::Folders(form) = &mut app.screen {
+                form.editing = Some(0);
+                form.path = TextInput::new("/srv/lib");
+                form.sync_every = TextInput::new(typed);
+                let rows = form.rows();
+                assert!(rows.contains(&FoldersRow::SyncEvery));
+                form.focus = rows.iter().position(|r| *r == FoldersRow::Save).unwrap();
+            }
+            let screen = super::tests_support::render_at(&mut app, 110, 40);
+            assert!(screen.contains("sync every"), "{screen}");
+            assert!(screen.contains(&format!("{typed} ")), "{screen}");
+            app.on_key(KeyEvent::from(KeyCode::Enter));
+            let screen = super::tests_support::render_at(&mut app, 110, 40);
+            assert!(
+                screen.contains("the sync interval must be off or whole minutes"),
+                "{typed}: {screen}"
+            );
+            assert!(matches!(app.screen, Screen::Folders(_)), "nothing saved");
+        }
+        render_all_sizes(&mut app);
+    }
+
+    #[test]
     fn the_sandbox_folders_screen_lists_its_folders_and_marks_the_new_ones() {
         let mut app = app_with(populated());
         let sandbox = app.sandboxes[0].name.clone();

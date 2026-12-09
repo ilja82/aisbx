@@ -132,3 +132,150 @@ fn opening_the_folders_screen_syncs_nothing() {
     assert_ne!(first, upstream);
     assert!(!lib.join("news.md").exists());
 }
+
+fn set_every(app: &App, path: &Path, minutes: Option<u16>) {
+    let file = folders::config_path(&app.mounts_state);
+    folders::update(&file, |config| {
+        for entry in &mut config.folders {
+            if entry.path == path {
+                entry.source = entry.source.clone().with_sync_minutes(minutes);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn settle(app: &mut App, path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while app.folder_syncing(path) {
+        assert!(Instant::now() < deadline, "the sync ends");
+        std::thread::sleep(Duration::from_millis(20));
+        app.tick();
+    }
+}
+
+#[test]
+fn a_git_folder_syncs_when_its_interval_is_due() {
+    use std::time::SystemTime;
+    let (mut app, lib, local, upstream) = listed("app-folder-sync-timer");
+    let first = git(&lib, &["rev-parse", "HEAD"]);
+    set_every(&app, &lib, Some(10));
+    std::fs::write(lib.join(".git/FETCH_HEAD"), "").unwrap();
+    let now = SystemTime::now();
+    let min = |n: u64| now + Duration::from_secs(n * 60);
+
+    app.timed_folder_syncs(now);
+    app.timed_folder_syncs(min(5));
+    assert!(app.folder_syncs.is_empty(), "fetched 5 minutes ago");
+    app.timed_folder_syncs(min(11));
+    assert!(app.folder_syncing(&lib));
+    assert!(!app.folder_syncing(&local), "a local folder never syncs");
+    assert!(app.status.is_none(), "a timed start says nothing");
+    settle(&mut app, &lib);
+    let (text, error) = status(&app);
+    assert!(!error, "{text}");
+    assert_eq!(
+        text,
+        format!(
+            "{} updated to {}",
+            model::tilde(&lib),
+            crate::git_folders::short(&upstream)
+        )
+    );
+    assert_ne!(first, upstream);
+    assert_eq!(git(&lib, &["rev-parse", "HEAD"]), upstream);
+
+    app.status = None;
+    app.timed_folder_syncs(min(15));
+    assert!(app.folder_syncs.is_empty(), "tried 4 minutes ago");
+    app.timed_folder_syncs(min(30));
+    assert!(app.folder_syncing(&lib));
+    settle(&mut app, &lib);
+    assert!(
+        app.status.is_none(),
+        "an up-to-date timed sync says nothing"
+    );
+
+    app.timed_folder_syncs(min(60));
+    assert!(app.folder_syncing(&lib));
+    app.open_folders(Some(&lib));
+    app.on_key(KeyEvent::from(KeyCode::Char('s')));
+    assert_eq!(
+        app.folder_syncs.len(),
+        1,
+        "a manual sync waits for the timed one"
+    );
+    let (text, error) = status(&app);
+    assert!(error && text.contains("syncing already"), "{text}");
+    settle(&mut app, &lib);
+}
+
+#[test]
+fn a_failing_timed_sync_names_the_folder_and_waits_for_its_interval() {
+    use std::time::SystemTime;
+    let (mut app, lib, _, _) = listed("app-folder-sync-timer-fail");
+    let gone = format!("file://{}", lib.with_file_name("no-repo").display());
+    let file = folders::config_path(&app.mounts_state);
+    folders::update(&file, |config| {
+        config.folders[0].source = folders::Source::git(gone, None).with_sync_minutes(Some(1));
+        Ok(())
+    })
+    .unwrap();
+    let now = SystemTime::now();
+    app.timed_folder_syncs(now);
+    settle(&mut app, &lib);
+    let (text, error) = status(&app);
+    assert!(error, "{text}");
+    assert!(text.starts_with(&model::tilde(&lib)), "{text}");
+    assert!(text.ends_with("the checkout is left as it is"), "{text}");
+    app.timed_folder_syncs(now + Duration::from_secs(40));
+    assert!(
+        app.folder_syncs.is_empty(),
+        "retried only after its interval"
+    );
+    app.timed_folder_syncs(now + Duration::from_secs(75));
+    assert!(app.folder_syncing(&lib));
+    settle(&mut app, &lib);
+}
+
+#[test]
+fn the_interval_field_is_offered_for_a_git_folder_and_checked() {
+    let (mut app, lib, local, _) = listed("app-folder-sync-field");
+    let key = |app: &mut App, code: KeyCode| app.on_key(KeyEvent::from(code));
+    let file = folders::config_path(&app.mounts_state);
+    app.open_folders(Some(&local));
+    key(&mut app, KeyCode::Enter);
+    let Screen::Folders(form) = &app.screen else {
+        panic!("the folders screen")
+    };
+    assert!(!form.rows().contains(&FoldersRow::SyncEvery), "a local row");
+
+    for (typed, saved) in [("0", None), ("1441", None), ("15", Some(15)), ("", None)] {
+        app.open_folders(Some(&lib));
+        key(&mut app, KeyCode::Enter);
+        let Screen::Folders(form) = &mut app.screen else {
+            panic!("the folders screen")
+        };
+        let rows = form.rows();
+        let at = rows.iter().position(|r| *r == FoldersRow::SyncEvery);
+        form.focus = at.expect("a git row offers the interval");
+        form.sync_every = TextInput::new(typed);
+        let before = std::fs::read(&file).unwrap();
+        app.submit_folder();
+        let (text, error) = status(&app);
+        let got = folders::load(&file).unwrap().folders[0]
+            .source
+            .sync_minutes();
+        match typed {
+            "0" | "1441" => {
+                assert!(error && text.contains("sync interval"), "{typed}: {text}");
+                assert_eq!(std::fs::read(&file).unwrap(), before, "nothing saved");
+            }
+            _ => {
+                assert!(!error, "{typed}: {text}");
+                assert_eq!(got, saved, "{typed}");
+            }
+        }
+    }
+}

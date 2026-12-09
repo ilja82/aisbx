@@ -180,7 +180,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
             }
         });
         let width = ui.available_width().min(FIELD);
-        for (row, label, input, placeholder) in [
+        let mut fields = vec![
             (
                 FoldersRow::Path,
                 "Folder",
@@ -193,7 +193,16 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
                 &folders.purpose,
                 "what the agent finds there",
             ),
-        ] {
+        ];
+        if folders.editing_git().is_some() {
+            fields.push((
+                FoldersRow::SyncEvery,
+                "Sync every",
+                &folders.sync_every,
+                "minutes, 1 to 1440; empty: off",
+            ));
+        }
+        for (row, label, input, placeholder) in fields {
             let gloss = folders.help(row).text;
             let response = controls::labelled(ui, label, &gloss, None, |ui| {
                 let field = Input {

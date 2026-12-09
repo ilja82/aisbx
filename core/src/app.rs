@@ -40,6 +40,8 @@ use crate::tokens;
 #[path = "app_companion_tests.rs"]
 #[cfg(test)]
 mod companion_tests;
+#[path = "app_folder_sync.rs"]
+mod folder_sync;
 #[path = "app_folder_sync_tests.rs"]
 #[cfg(test)]
 mod folder_sync_tests;
@@ -1647,6 +1649,8 @@ pub enum FoldersRow {
     /// Read-only or read-write; ←→ and space pick.
     Access,
     Purpose,
+    /// The sync interval in minutes, only while a git folder is edited.
+    SyncEvery,
     Save,
     Close,
 }
@@ -1654,7 +1658,10 @@ pub enum FoldersRow {
 impl FoldersRow {
     /// A row that takes typing.
     pub fn is_text(self) -> bool {
-        matches!(self, FoldersRow::Path | FoldersRow::Purpose)
+        matches!(
+            self,
+            FoldersRow::Path | FoldersRow::Purpose | FoldersRow::SyncEvery
+        )
     }
 }
 
@@ -1673,6 +1680,7 @@ pub struct FoldersForm {
     pub path: TextInput,
     pub access: folders::Access,
     pub purpose: TextInput,
+    pub sync_every: TextInput,
     pub focus: usize,
 }
 
@@ -1688,9 +1696,11 @@ impl FoldersForm {
             FoldersRow::Browse,
             FoldersRow::Access,
             FoldersRow::Purpose,
-            FoldersRow::Save,
-            FoldersRow::Close,
         ]);
+        if self.editing_git().is_some() {
+            rows.push(FoldersRow::SyncEvery);
+        }
+        rows.extend([FoldersRow::Save, FoldersRow::Close]);
         rows
     }
 
@@ -1726,7 +1736,8 @@ impl FoldersForm {
                             true => "",
                             false =>
                                 " A git folder: s syncs it (fetch, then fast-forward \
-                                       only), and running sandboxes see the update at once.",
+                                       only), and running sandboxes see the update at once; ↵ sets \
+                                       how often it syncs while the dashboard runs.",
                         }
                     ),
                 ),
@@ -1747,14 +1758,16 @@ impl FoldersForm {
                 "One line on what the folder holds. The agent reads it, so it knows where to \
                  look.",
             ),
+            FoldersRow::SyncEvery => Help::new(
+                "sync every",
+                "Minutes, 1 to 1440, or empty for off: while the dashboard runs, it fetches and \
+                 fast-forwards the folder that often.",
+            ),
             FoldersRow::Save => Help::new("Save", ""),
             FoldersRow::Close => Help::new("Close", ""),
         }
     }
 }
-
-/// The outcome of one git folder's sync, sent from its thread.
-type FolderSync = Result<crate::git_folders::Synced, String>;
 
 /// What the host folders screen says under its title.
 pub const FOLDERS_NOTE: &str = "Every sandbox mounts the folders switched on here, from its next \
@@ -3448,7 +3461,8 @@ pub struct App {
     /// thread; [`App::tick`] starts it.
     staging: Option<(PendingJob, Receiver<Mounts>)>,
     /// The git folders being synced off the UI thread, by path; [`App::tick`] reports each.
-    folder_syncs: Vec<(PathBuf, Receiver<FolderSync>)>,
+    folder_syncs: Vec<folder_sync::Running>,
+    folder_timer: folder_sync::Timer,
     /// The header's refresh mark: a refresh someone waits for, or a poll slower than
     /// [`SLOW_REFRESH`].
     pub loading: bool,
@@ -3606,6 +3620,7 @@ impl App {
             clipboard_shown: None,
             staging: None,
             folder_syncs: Vec::new(),
+            folder_timer: Default::default(),
             loading: true,
             quit: false,
             handoff: None,
@@ -3999,6 +4014,7 @@ impl App {
             }
         }
         self.poll_staging();
+        self.timed_folder_syncs(std::time::SystemTime::now());
         self.poll_folder_syncs();
         while let Ok(result) = self.rx.try_recv() {
             self.refreshing = false;
@@ -10577,6 +10593,7 @@ impl App {
         let field = match row {
             FoldersRow::Path => Some(&mut form.path),
             FoldersRow::Purpose => Some(&mut form.purpose),
+            FoldersRow::SyncEvery => Some(&mut form.sync_every),
             _ => None,
         };
         if let Some(field) = field {
@@ -10639,6 +10656,7 @@ impl App {
                 form.editing = None;
                 form.path = TextInput::default();
                 form.purpose = TextInput::default();
+                form.sync_every = TextInput::default();
                 form.access = folders::Access::Read;
                 form.focus = rows
                     .iter()
@@ -10651,6 +10669,8 @@ impl App {
                         form.editing = Some(i);
                         form.path = TextInput::new(f.path.display().to_string());
                         form.purpose = TextInput::new(&f.purpose);
+                        let every = f.source.sync_minutes().map(|n| n.to_string());
+                        form.sync_every = TextInput::new(every.unwrap_or_default());
                         form.access = f.access;
                         form.focus = rows
                             .iter()
@@ -10745,6 +10765,13 @@ impl App {
         }
         .map(|f| f.source.clone())
         .unwrap_or_default();
+        let source = match form.editing_git() {
+            Some(_) => match folders::parse_sync_minutes(&form.sync_every.value) {
+                Ok(every) => source.with_sync_minutes(every),
+                Err(why) => return self.set_error(why),
+            },
+            None => source,
+        };
         let entry = folders::Entry {
             enabled,
             source,
@@ -10813,70 +10840,6 @@ impl App {
                 path.display()
             ),
         });
-    }
-
-    /// Start a sync of the git folder at `i` on the host folders screen, off the UI thread.
-    pub fn sync_folder(&mut self, i: usize) {
-        let Screen::Folders(form) = &self.screen else {
-            return;
-        };
-        let Some(entry) = form.folders.get(i).cloned() else {
-            return;
-        };
-        let shown = model::tilde(&entry.path);
-        if entry.source.is_local() {
-            return self.set_info(format!(
-                "{shown} is a local folder; only a git folder syncs"
-            ));
-        }
-        if self.folder_syncs.iter().any(|(p, _)| *p == entry.path) {
-            return self.set_error(format!("{shown} is syncing already; wait until it ends"));
-        }
-        let (tx, rx) = channel();
-        let env = crate::skill_repos::Env::from_host();
-        let job = entry.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(crate::git_folders::sync(&job, &env));
-        });
-        self.folder_syncs.push((entry.path, rx));
-        self.set_info(format!("syncing {shown}…"));
-    }
-
-    /// Whether a sync of the folder at `path` is running.
-    pub fn folder_syncing(&self, path: &Path) -> bool {
-        self.folder_syncs.iter().any(|(p, _)| p == path)
-    }
-
-    fn poll_folder_syncs(&mut self) {
-        use std::sync::mpsc::TryRecvError;
-        let mut done = Vec::new();
-        self.folder_syncs.retain(|(path, rx)| match rx.try_recv() {
-            Ok(result) => {
-                done.push((path.clone(), result));
-                false
-            }
-            Err(TryRecvError::Disconnected) => {
-                done.push((path.clone(), Err("the sync stopped".into())));
-                false
-            }
-            Err(TryRecvError::Empty) => true,
-        });
-        for (path, result) in done {
-            let shown = model::tilde(&path);
-            match result {
-                Ok(crate::git_folders::Synced::Updated { to, .. }) => self.set_info(format!(
-                    "{shown} updated to {}",
-                    crate::git_folders::short(&to)
-                )),
-                Ok(crate::git_folders::Synced::UpToDate(at)) => self.set_info(format!(
-                    "{shown} is already up to date ({})",
-                    crate::git_folders::short(&at)
-                )),
-                Err(e) => self.set_error(format!(
-                    "{shown} did not sync: {e}; the checkout is left as it is"
-                )),
-            }
-        }
     }
 
     fn delete_folder(&mut self, i: usize) {
@@ -13131,6 +13094,7 @@ impl App {
             clipboard_shown: None,
             staging: None,
             folder_syncs: Vec::new(),
+            folder_timer: Default::default(),
             loading: false,
             quit: false,
             handoff: None,
