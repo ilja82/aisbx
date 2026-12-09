@@ -852,6 +852,7 @@ pub fn resolve(snapshot: &Snapshot, catalog: &Catalog, registry: &mut Registry) 
                 &inspect.dynamic_mounts(),
             )
         });
+        let clone = registry.is_clone(&name) || clone_mounted(&inspect.bind_mounts(), &workspace);
         out.push(Sandbox {
             label,
             agent: raw.ls.agent.clone(),
@@ -869,7 +870,7 @@ pub fn resolve(snapshot: &Snapshot, catalog: &Catalog, registry: &mut Registry) 
             addons,
             foreign_kits,
             drift,
-            clone: registry.is_clone(&name),
+            clone,
             skills,
             ports: raw.ls.ports.clone(),
             last_used: raw
@@ -944,6 +945,16 @@ pub struct BindMount {
     pub kind: MountKind,
     /// The host folder is gone. Checked on this host: sbx flags only the sandbox as a whole.
     pub missing: bool,
+}
+
+/// Whether sbx mounts `workspace` at its clone source ([`crate::folders::CLONE_SOURCE`]): the
+/// sandbox is in clone mode, also where the registry no longer says so.
+fn clone_mounted(mounts: &[sbx::HostMount], workspace: &Path) -> bool {
+    !workspace.as_os_str().is_empty()
+        && mounts.iter().any(|m| {
+            Path::new(&m.host_path) == workspace
+                && m.container_target == crate::folders::CLONE_SOURCE
+        })
 }
 
 /// Name each of sbx's bind mounts by what it is to the sandbox, and check its host folder.
@@ -2471,6 +2482,24 @@ mod tests {
             "sbx 0.51 sets the flag for an extra folder; the workspace is here"
         );
         assert_eq!(sb.host_mounts, None, "no inspect, no report");
+        assert!(!sb.clone);
+
+        let mount = |target: &str| serde_json::json!({"host_path": ws.display().to_string(), "container_target": target});
+        for (target, clone) in [
+            (ws.display().to_string().as_str(), false),
+            (crate::folders::CLONE_SOURCE, true),
+        ] {
+            snap.sandboxes[0].inspect = Some(sbx::InspectEntry {
+                host_mounts: vec![mount(target)],
+                ..Default::default()
+            });
+            let sb = resolve(&snap, &catalog, &mut Registry::empty()).remove(0);
+            assert_eq!(
+                sb.clone, clone,
+                "{target}: clone mode with no registry entry"
+            );
+        }
+        snap.sandboxes[0].inspect = None;
         let _ = std::fs::remove_dir_all(&ws);
 
         ls.workspaces[0] = "/no/such/aisbx-workspace".into();

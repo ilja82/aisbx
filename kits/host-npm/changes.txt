@@ -1,0 +1,2 @@
+npm no longer runs a security audit or prints funding notes on each install; rebuild to get it.
+Builds with a pinned version of Docker's build tool; nothing in the sandbox changes, so a rebuild is optional.

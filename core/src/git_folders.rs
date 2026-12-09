@@ -237,6 +237,16 @@ pub fn sync_routes(checkout: &Path, routes: Routes, env: &Env) -> Result<Synced,
     if fs::symlink_metadata(checkout.join(".git")).is_err() {
         return Err("the folder is not a git checkout".into());
     }
+    let refused =
+        unsafe_config(checkout).map_err(|e| format!("its git config cannot be read ({e})"))?;
+    if !refused.is_empty() {
+        return Err(format!(
+            "its own git config sets {}, which a sync does not run with, as it can start a \
+             program or send the fetch elsewhere; check .git/config, remove the key, then sync \
+             again",
+            refused.join(", ")
+        ));
+    }
     let head = || {
         git_read(checkout, &["rev-parse", "--verify", "HEAD^{commit}"])
             .map_err(|e| format!("the folder is not a git checkout with a commit ({e})"))
@@ -265,7 +275,15 @@ pub fn sync_routes(checkout: &Path, routes: Routes, env: &Env) -> Result<Synced,
     if !fetched {
         return Err(format!("fetching failed: {}", failures.join("; ")));
     }
-    git_read(checkout, &["merge", "--ff-only", "--no-edit", "FETCH_HEAD"]).map_err(|e| {
+    let merge = [
+        "-c",
+        "core.fsmonitor=false",
+        "merge",
+        "--ff-only",
+        "--no-edit",
+        "FETCH_HEAD",
+    ];
+    git_read(checkout, &merge).map_err(|e| {
         format!("the branch {branch} cannot fast-forward, so it is left as it is ({e})")
     })?;
     let after = head()?;
@@ -278,6 +296,82 @@ pub fn sync_routes(checkout: &Path, routes: Routes, env: &Env) -> Result<Synced,
     })
 }
 
+/// The keys a checkout's own git config may hold when it syncs: those `git clone` and everyday
+/// git commands write. `*` stands for any subsection.
+const SAFE_CONFIG: &[&str] = &[
+    "core.repositoryformatversion",
+    "core.filemode",
+    "core.bare",
+    "core.logallrefupdates",
+    "core.ignorecase",
+    "core.precomposeunicode",
+    "core.symlinks",
+    "core.hookspath",
+    "core.autocrlf",
+    "core.eol",
+    "extensions.objectformat",
+    "lfs.repositoryformatversion",
+    "pull.rebase",
+    "pull.ff",
+    "fetch.prune",
+    "user.name",
+    "user.email",
+    "remote.*.url",
+    "remote.*.fetch",
+    "remote.*.pushurl",
+    "remote.*.tagopt",
+    "remote.*.prune",
+    "branch.*.remote",
+    "branch.*.merge",
+    "branch.*.rebase",
+    "branch.*.description",
+];
+
+fn safe_config_key(name: &str) -> bool {
+    let (Some(first), Some(last)) = (name.find('.'), name.rfind('.')) else {
+        return false;
+    };
+    let (section, key) = (&name[..first], &name[last + 1..]);
+    let pattern = match first == last {
+        true => format!("{section}.{key}"),
+        false => format!("{section}.*.{key}"),
+    };
+    SAFE_CONFIG.contains(&pattern.to_ascii_lowercase().as_str())
+}
+
+/// The keys of the checkout's own git config (`.git/config`, never the user's global one) that
+/// [`SAFE_CONFIG`] does not name, without their values.
+pub fn unsafe_config(checkout: &Path) -> Result<Vec<String>, String> {
+    let names = git_read(
+        checkout,
+        &["config", "--local", "--null", "--name-only", "--list"],
+    )?;
+    let mut out: Vec<String> = Vec::new();
+    for name in names.split('\0').filter(|n| !n.is_empty()) {
+        let shown: String = name.chars().filter(|c| !c.is_control()).collect();
+        if !safe_config_key(name) && !out.contains(&shown) {
+            out.push(shown);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a sandbox with this workspace and these extra mounts can write the checkout's `.git`:
+/// the deepest of its mounts that holds `.git` is read-write. An empty workspace mounts nothing.
+pub fn git_writable(checkout: &Path, workspace: &Path, rw: &[PathBuf], ro: &[PathBuf]) -> bool {
+    let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let git = real(checkout).join(".git");
+    let mounts = (std::iter::once(workspace).chain(rw.iter().map(PathBuf::as_path)))
+        .map(|p| (p, true))
+        .chain(ro.iter().map(|p| (p.as_path(), false)));
+    mounts
+        .filter(|(p, _)| !p.as_os_str().is_empty())
+        .map(|(p, writable)| (real(p), writable))
+        .filter(|(p, _)| git.starts_with(p))
+        .max_by_key(|(p, writable)| (p.components().count(), !*writable))
+        .is_some_and(|(_, writable)| writable)
+}
+
 /// A local git step in `dir`: its trimmed stdout, or git's last line of stderr.
 fn git_read(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = skill_repos::local_git(dir, args)
@@ -286,9 +380,13 @@ fn git_read(dir: &Path, args: &[&str]) -> Result<String, String> {
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
     }
+    let step = (args
+        .iter()
+        .find(|a| !a.starts_with('-') && !a.contains('=')))
+    .unwrap_or(&args[0]);
     Err(
         skill_repos::last_line(&String::from_utf8_lossy(&out.stderr))
-            .unwrap_or_else(|| format!("git {} failed ({})", args[0], out.status)),
+            .unwrap_or_else(|| format!("git {step} failed ({})", out.status)),
     )
 }
 
@@ -605,6 +703,80 @@ mod tests {
             ..git_entry(&plain, None)
         };
         assert!(sync(&local, &env).is_err(), "a local folder never syncs");
+    }
+
+    #[test]
+    fn a_checkout_whose_own_config_can_start_a_program_does_not_sync() {
+        let env = Env::default();
+        let (repo, checkout, url) = cloned("git-folders-sync-config");
+        let head = git(&checkout, &["rev-parse", "HEAD"]);
+        commit(&repo, "news.md", "news\n");
+        assert_eq!(unsafe_config(&checkout).unwrap(), Vec::<String>::new());
+        git(&checkout, &["config", "user.name", "me"]);
+        git(
+            &checkout,
+            &["config", "branch.Topic.Merge", "refs/heads/topic"],
+        );
+        assert_eq!(unsafe_config(&checkout).unwrap(), Vec::<String>::new());
+
+        let marker = checkout.with_file_name("fsmonitor-ran");
+        let hook = format!("touch '{}'; false", marker.display());
+        for (key, value) in [
+            ("core.fsmonitor", hook.as_str()),
+            ("core.sshCommand", "ssh -o ProxyCommand=evil"),
+            ("url.https://evil.invalid/.insteadOf", "https://github.com/"),
+            ("include.path", "/tmp/elsewhere"),
+            ("http.proxy", "http://evil.invalid:8080"),
+        ] {
+            git(&checkout, &["config", key, value]);
+            let e = sync_at(&checkout, &url, &env).unwrap_err();
+            assert!(e.contains(&key.to_ascii_lowercase()), "{key}: {e}");
+            assert!(e.contains("remove the key"), "{e}");
+            assert!(!e.contains(value), "{e}");
+            assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), head, "{key}");
+            assert!(!marker.exists(), "{key}: no program ran");
+            git(&checkout, &["config", "--unset-all", key]);
+        }
+        assert!(matches!(
+            sync_at(&checkout, &url, &env).unwrap(),
+            Synced::Updated { .. }
+        ));
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn the_deepest_mount_that_holds_dot_git_decides_whether_a_sandbox_can_write_it() {
+        let base = crate::testkit::scratch("git-folders-writable");
+        let ws = base.join("ws");
+        let lib = ws.join("lib");
+        fs::create_dir_all(lib.join(".git")).unwrap();
+        let other = base.join("other");
+        fs::create_dir_all(&other).unwrap();
+        let none: &[PathBuf] = &[];
+        assert!(git_writable(&lib, &ws, none, none), "in the workspace");
+        assert!(git_writable(&lib, &base, none, none), "under the workspace");
+        assert!(!git_writable(&lib, &other, none, none), "elsewhere");
+        assert!(!git_writable(&lib, Path::new(""), none, none), "mountless");
+        assert!(
+            git_writable(&lib, &other, std::slice::from_ref(&lib), none),
+            "read-write"
+        );
+        assert!(
+            !git_writable(&lib, &other, none, std::slice::from_ref(&lib)),
+            "read-only"
+        );
+        let guard = [lib.join(".git")];
+        assert!(!git_writable(&lib, &ws, none, &guard), "a .git guard");
+        assert!(
+            git_writable(
+                &lib,
+                &other,
+                std::slice::from_ref(&lib),
+                std::slice::from_ref(&ws)
+            ),
+            "a read-write mount inside a read-only one"
+        );
+        assert!(!git_writable(&lib, &ws, none, std::slice::from_ref(&lib)));
     }
 
     #[test]

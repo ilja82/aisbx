@@ -63,10 +63,31 @@ impl App {
         let (tx, rx) = channel();
         let env = crate::skill_repos::Env::from_host();
         let path = entry.path.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(git_folders::sync(&entry, &env));
-        });
+        let writers = self.git_writers(&path);
+        if writers.is_empty() {
+            std::thread::spawn(move || {
+                let _ = tx.send(git_folders::sync(&entry, &env));
+            });
+        } else {
+            let _ = tx.send(Err(format!(
+                "the running sandbox {} can write its .git folder; stop it, or mount the folder \
+                 read-only, then sync again",
+                writers.join(", ")
+            )));
+        }
         self.folder_syncs.push(Running { path, timed, rx });
+    }
+
+    /// The running sandboxes, as the list last read them, that can write the `.git` of the
+    /// checkout at `checkout` ([`git_folders::git_writable`]).
+    fn git_writers(&self, checkout: &Path) -> Vec<String> {
+        (self.sandboxes.iter())
+            .filter(|sb| sb.running)
+            .filter(|sb| {
+                git_folders::git_writable(checkout, &sb.workspace, &sb.rw_mounts, &sb.ro_mounts)
+            })
+            .map(|sb| sb.name.clone())
+            .collect()
     }
 
     /// Whether a sync of the folder at `path` is running.

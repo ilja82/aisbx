@@ -1,1 +1,2 @@
+Builds with a pinned version of Docker's build tool; nothing in the sandbox changes, so a rebuild is optional.
 Adds a small helper command so token-asking Gradle plugins work offline, and finds a Windows host's Gradle caches.

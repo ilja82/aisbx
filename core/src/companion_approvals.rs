@@ -120,7 +120,7 @@ pub fn plan_in(
     workspace: &Path,
     host: &[crate::folders::Entry],
     home: Option<&Path>,
-    mounted: &[PathBuf],
+    mounted: &[(PathBuf, crate::folders::Access)],
 ) -> (crate::folders::Plan, Option<String>) {
     let file = path(state);
     let (approvals, problem) = match load(&file) {

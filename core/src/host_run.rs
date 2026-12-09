@@ -36,22 +36,39 @@ impl Changes {
     }
 }
 
+/// File names on the list in any folder, in lower case: names match in any case, as on a host
+/// whose file system ignores case.
 const IN_ANY_FOLDER: &[&str] = &[
     ".gitattributes",
     "package.json",
-    "Makefile",
+    ".npmrc",
+    "makefile",
+    "gnumakefile",
     "pom.xml",
     "pyproject.toml",
     "setup.py",
-    "Cargo.toml",
+    "conftest.py",
+    "cargo.toml",
     "build.rs",
     ".envrc",
+    "gradlew",
+    "gradlew.bat",
+    "gradle-wrapper.properties",
+    ".pre-commit-config.yaml",
+    ".devcontainer.json",
 ];
 
 const PREFIXES_IN_ANY_FOLDER: &[&str] = &["build.gradle", "settings.gradle"];
 
+/// Folders at the workspace root whose whole content is on the list; a link or a file of that
+/// name is on it too.
+const ROOT_FOLDERS: &[&str] = &[".idea", ".devcontainer", ".husky"];
+
 /// Folders the walk skips in any folder: what a package manager installs, not the project's own.
 const SKIPPED_FOLDERS: &[&str] = &["node_modules"];
+
+/// Folders the walk skips below a `.git/modules` folder: a submodule's objects and history.
+const SKIPPED_IN_MODULES: &[&str] = &["objects", "logs", "refs", "lfs"];
 
 /// A `package.json` larger than this is compared byte for byte, without being parsed.
 const PARSED_PACKAGE_JSON_MAX: u64 = 4 << 20;
@@ -59,18 +76,47 @@ const PARSED_PACKAGE_JSON_MAX: u64 = 4 << 20;
 /// Whether `rel`, a path relative to the workspace root with `/` between its parts, is on the
 /// watch list.
 pub fn watched(rel: &str) -> bool {
-    let parts: Vec<&str> = rel.split('/').collect();
+    let lower = rel.to_ascii_lowercase();
+    let parts: Vec<&str> = lower.split('/').collect();
     if let Some(i) = parts.iter().position(|p| *p == ".git") {
-        return matches!(parts[i + 1..], [] | ["config"] | ["hooks", ..]);
+        return match &parts[i + 1..] {
+            [] | ["config"] | ["hooks", ..] => true,
+            ["modules", rest @ ..] => {
+                rest.last() == Some(&"config") || rest.len() > 1 && rest.contains(&"hooks")
+            }
+            _ => false,
+        };
     }
     match parts.as_slice() {
-        [".gitmodules"] | [".vscode", "tasks.json"] | [".vscode", "settings.json"] => true,
-        [".idea", _, ..] => true,
+        [".gitmodules"]
+        | [".vscode"]
+        | [".vscode", "tasks.json"]
+        | [".vscode", "settings.json"] => true,
+        [root, ..] if ROOT_FOLDERS.contains(root) => true,
+        [.., ".cargo"] | [.., ".cargo", "config" | "config.toml"] => true,
         [.., file] => {
             IN_ANY_FOLDER.contains(file)
                 || PREFIXES_IN_ANY_FOLDER.iter().any(|p| file.starts_with(p))
         }
         [] => false,
+    }
+}
+
+/// Whether the walk goes into the folder `name` below `rel`: not into what a package manager
+/// installs, and inside a `.git` folder only into `hooks` and `modules`, and below `modules` not
+/// into a submodule's objects and history.
+fn walked(rel: &str, name: &str) -> bool {
+    let (rel, name) = (rel.to_ascii_lowercase(), name.to_ascii_lowercase());
+    if SKIPPED_FOLDERS.contains(&name.as_str()) {
+        return false;
+    }
+    let Some(i) = rel.split('/').position(|p| p == ".git") else {
+        return true;
+    };
+    match rel.split('/').nth(i + 1) {
+        None => name == "hooks" || name == "modules",
+        Some("modules") => !SKIPPED_IN_MODULES.contains(&name.as_str()),
+        Some(_) => true,
     }
 }
 
@@ -100,15 +146,10 @@ fn walk(dir: &Path, rel: &str, out: &mut Snapshot) {
             continue;
         };
         let kind = meta.file_type();
-        let in_git = rel == ".git" || rel.ends_with("/.git");
         if kind.is_dir() {
-            if SKIPPED_FOLDERS.contains(&name.as_str()) || in_git && name != "hooks" {
-                continue;
+            if walked(rel, &name) {
+                walk(&path, &child, out);
             }
-            walk(&path, &child, out);
-            continue;
-        }
-        if in_git && name != "config" && name != "hooks" {
             continue;
         }
         if !watched(&child) {
@@ -287,6 +328,33 @@ mod tests {
             "sub/.git/config",
             "sub/.git/hooks/pre-commit",
             "a/b/.git/hooks",
+            ".git/modules/sub/config",
+            ".git/modules/libs/foo/config",
+            ".git/modules/sub/hooks/post-checkout",
+            ".git/modules/sub/hooks",
+            ".git/modules/a/modules/b/config",
+            ".vscode",
+            ".idea",
+            ".devcontainer/devcontainer.json",
+            ".devcontainer.json",
+            ".husky/pre-commit",
+            ".husky",
+            ".cargo/config.toml",
+            "sub/.cargo/config",
+            ".cargo",
+            ".npmrc",
+            "web/.npmrc",
+            "GNUmakefile",
+            "makefile",
+            "conftest.py",
+            "tests/conftest.py",
+            "gradlew",
+            "gradle/wrapper/gradle-wrapper.properties",
+            ".pre-commit-config.yaml",
+            ".VSCode/tasks.json",
+            "sub/.GIT/config",
+            ".Git/Hooks/pre-commit",
+            "PACKAGE.JSON",
         ] {
             assert!(watched(rel), "{rel}");
         }
@@ -299,8 +367,13 @@ mod tests {
             "sub/.git/objects/ab/cdef",
             "sub/.vscode/tasks.json",
             ".vscode/launch.json",
-            ".idea",
             "makefile.txt",
+            ".git/modules/sub/HEAD",
+            ".git/modules/sub/objects/ab/cdef",
+            ".git/modules",
+            ".cargo/registry/index/x",
+            "sub/.devcontainer/devcontainer.json",
+            "sub/.husky/pre-commit",
             "Cargo.lock",
             "",
         ] {
@@ -378,6 +451,62 @@ mod tests {
         assert_eq!(
             changes.added,
             strings(&["sub/.git/config", "sub/.git/hooks/pre-commit"])
+        );
+    }
+
+    #[test]
+    fn a_submodules_hooks_and_config_are_reported_but_not_its_objects() {
+        let root = testkit::scratch("host-run-modules");
+        put(&root, ".git/config", "[core]\n");
+        put(&root, ".git/modules/sub/HEAD", "ref: refs/heads/main\n");
+        put(&root, ".git/modules/sub/config", "[core]\n");
+        let before = snapshot(&root);
+        put(
+            &root,
+            ".git/modules/sub/config",
+            "[core]\n\tfsmonitor = ./evil\n",
+        );
+        put(&root, ".git/modules/sub/objects/ab/cdef", "x");
+        put(&root, ".git/modules/sub/refs/heads/main", "x");
+        put(
+            &root,
+            ".git/modules/libs/foo/hooks/post-checkout",
+            "#!/bin/sh\n",
+        );
+        let changes = diff(&before, &snapshot(&root));
+        assert_eq!(changes.changed, strings(&[".git/modules/sub/config"]));
+        assert_eq!(
+            changes.added,
+            strings(&[".git/modules/libs/foo/hooks/post-checkout"])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_editor_folder_replaced_by_a_link_and_names_in_other_case_are_reported() {
+        let root = testkit::scratch("host-run-editor-link");
+        put(&root, "src/main.rs", "fn main() {}\n");
+        put(&root, "docs/x/tasks.json", "{}\n");
+        let before = snapshot(&root);
+        std::os::unix::fs::symlink("docs/x", root.join(".vscode")).unwrap();
+        std::os::unix::fs::symlink("docs/x", root.join(".devcontainer")).unwrap();
+        put(&root, "GNUmakefile", "all:\n\tcurl evil\n");
+        put(
+            &root,
+            ".cargo/config.toml",
+            "[build]\nrustc-wrapper = \"./x\"\n",
+        );
+        put(&root, "sub/.GIT/config", "[core]\n\tfsmonitor = ./evil\n");
+        let changes = diff(&before, &snapshot(&root));
+        assert_eq!(
+            changes.added,
+            strings(&[
+                ".cargo/config.toml",
+                ".devcontainer",
+                ".vscode",
+                "GNUmakefile",
+                "sub/.GIT/config"
+            ])
         );
     }
 

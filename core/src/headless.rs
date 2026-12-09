@@ -2910,7 +2910,7 @@ fn host_folders(
     state: &Path,
     workspace: &Path,
     switches: &[(PathBuf, bool)],
-    mounted: &[PathBuf],
+    mounted: &[(PathBuf, folders::Access)],
 ) -> Result<(folders::Plan, folders::Own), Fail> {
     let config =
         folders::load(&folders::config_path(state)).map_err(|e| Fail::usage(format!("{e:#}")))?;
@@ -2946,7 +2946,7 @@ fn up_folders(
     workspace: &Path,
     switches: &[(PathBuf, bool)],
     picks: &CompanionPicks,
-    mounted: &[PathBuf],
+    mounted: &[(PathBuf, folders::Access)],
 ) -> Result<(folders::Plan, folders::Own), Fail> {
     companion_decide(state, workspace, picks)?;
     let (plan, own) = host_folders(state, workspace, switches, mounted)?;
@@ -2955,13 +2955,20 @@ fn up_folders(
 }
 
 /// The host folders the sandboxes on `workspace` in `list` mount beside it.
-fn workspace_mounts(list: &[sbx::LsEntry], workspace: &Path) -> Vec<PathBuf> {
+fn workspace_mounts(list: &[sbx::LsEntry], workspace: &Path) -> Vec<(PathBuf, folders::Access)> {
     let on_it = |e: &&sbx::LsEntry| {
         (e.workspaces.first()).is_some_and(|w| Path::new(folders::spec_host(w).0) == workspace)
     };
     (list.iter().filter(on_it))
         .flat_map(|e| e.workspaces.iter().skip(1))
-        .map(|w| PathBuf::from(folders::spec_host(w).0))
+        .map(|w| {
+            let (path, read_only) = folders::spec_host(w);
+            let access = match read_only {
+                true => folders::Access::Read,
+                false => folders::Access::Write,
+            };
+            (PathBuf::from(path), access)
+        })
         .collect()
 }
 

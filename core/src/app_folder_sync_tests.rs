@@ -118,6 +118,36 @@ fn the_sync_key_runs_only_on_a_git_row_and_once_at_a_time() {
 }
 
 #[test]
+fn a_running_sandbox_that_can_write_the_checkout_stops_its_sync() {
+    let (mut app, lib, _, upstream) = listed("app-folder-sync-writer");
+    let first = git(&lib, &["rev-parse", "HEAD"]);
+    let mut sb = crate::model::sample("claude-anthropic-ws", Some("claude-anthropic"), &[]);
+    sb.workspace = lib.with_file_name("ws");
+    sb.rw_mounts = vec![lib.clone()];
+    sb.running = true;
+    app.sandboxes = vec![sb];
+    app.open_folders(Some(&lib));
+    app.on_key(KeyEvent::from(KeyCode::Char('s')));
+    settle(&mut app, &lib);
+    let (text, error) = status(&app);
+    assert!(error, "{text}");
+    assert!(text.contains("claude-anthropic-ws can write"), "{text}");
+    assert_eq!(git(&lib, &["rev-parse", "HEAD"]), first);
+
+    app.sandboxes[0].ro_mounts = vec![lib.join(".git")];
+    app.on_key(KeyEvent::from(KeyCode::Char('s')));
+    settle(&mut app, &lib);
+    assert!(!status(&app).1, "{:?}", status(&app));
+    assert_eq!(git(&lib, &["rev-parse", "HEAD"]), upstream, "a .git guard");
+
+    app.sandboxes[0].ro_mounts.clear();
+    app.sandboxes[0].running = false;
+    app.on_key(KeyEvent::from(KeyCode::Char('s')));
+    settle(&mut app, &lib);
+    assert!(!status(&app).1, "a stopped sandbox: {:?}", status(&app));
+}
+
+#[test]
 fn opening_the_folders_screen_syncs_nothing() {
     let (mut app, lib, _, upstream) = listed("app-folder-sync-idle");
     let first = git(&lib, &["rev-parse", "HEAD"]);

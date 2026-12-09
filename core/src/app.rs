@@ -3913,9 +3913,19 @@ impl App {
             Ok(config) => (config.mounted(&own(&config)), Vec::new()),
             Err(e) => (Vec::new(), vec![format!("{e:#}")]),
         };
-        let mounted: Vec<PathBuf> = (self.sandboxes.iter())
+        let mounted: Vec<(PathBuf, folders::Access)> = (self.sandboxes.iter())
             .filter(|s| s.workspace == workspace)
-            .flat_map(|s| s.ro_mounts.iter().chain(&s.rw_mounts).cloned())
+            .flat_map(|s| {
+                let ro = s
+                    .ro_mounts
+                    .iter()
+                    .map(|m| (m.clone(), folders::Access::Read));
+                ro.chain(
+                    s.rw_mounts
+                        .iter()
+                        .map(|m| (m.clone(), folders::Access::Write)),
+                )
+            })
             .collect();
         let home = model::home_dir();
         let (mut plan, warned) = crate::companion_approvals::plan_in(

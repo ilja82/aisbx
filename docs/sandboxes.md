@@ -25,7 +25,8 @@ Each sandbox has a name, a set of kits, and a container that sbx builds from tho
 
 Press `e` to add or remove kits. *Apply* asks first, then [rebuilds](#rebuilding-r) the sandbox with the new kits.
 sbx adds a kit only when it creates a sandbox: it deprecates `sbx kit add`, and has no "kit remove". The rebuild keeps
-the workspace files and the session history; what you installed in the sandbox is lost.
+the workspace files, and the session history where the backend keeps it in kit volumes (see [Rebuilding](#rebuilding-r));
+what you installed in the sandbox is lost.
 
 `pkg-cache`, `claude-acp` and `opencode-acp` are not offered: they are headless only, and the ACP kits are for
 [`aisbx step`](step-protocol.md#acp-kits) alone.
@@ -36,8 +37,10 @@ Press `R` to delete the sandbox and create it again with the same name, workspac
 change, to remove a kit, or to leave detached mode.
 
 A rebuild deletes the container and everything you installed in it. It keeps the workspace files, the `/login`, a
-named setup token, and the agent's session history: sbx keeps a sandbox's kit volumes under its name, and the new
-sandbox of the same name gets them back. It carries over
+named setup token, and the agent's session history where the backend keeps it in kit volumes, as the Claude Code
+backends do: sbx keeps a sandbox's kit volumes under its name, and the new sandbox of the same name gets them back.
+Codex, OpenCode, Pi and Antigravity keep the history in the container, and a sandbox with its volumes in memory keeps
+it there, so a rebuild loses it; the confirmation says so. It carries over
 published ports (a stopped sandbox's too), clone mode, the skills mode, the MCP servers the sandbox has loaded, the CPU
 and memory limits, the [page size](#memory-page-size), the sandbox's own folders
 ([`f`](#a-sandboxs-own-folders-f)), `sbx mount` folders, the sandbox's own network rules and detached mode. The
@@ -73,7 +76,8 @@ details quote the kit's newest lines from `kits/<kit>/changes.txt`.
 ### What aisbx remembers
 
 aisbx remembers only what sbx does not report: labels, clone mode, the skills mode, start folders, kit hashes and UI
-preferences. It also keeps the MCP servers chosen at creation, for a sandbox whose MCP gateway sbx does not report. It never stores a token. The registry is
+preferences. Clone mode it also reads back from sbx, which mounts the workspace of a clone-mode sandbox at
+`/run/sandbox/source`, so a rebuild keeps it also without the record. It also keeps the MCP servers chosen at creation, for a sandbox whose MCP gateway sbx does not report. It never stores a token. The registry is
 `${XDG_STATE_HOME:-~/.local/state}/aisbx/registry.json` (`%LOCALAPPDATA%\aisbx\state\` on Windows). The
 generated kits are next to it, in `tokens/` and `models/`. You can delete all of it: labels fall back to sbx names,
 and the next rebuild writes the generated kits again. Deleting `registry.json` also forgets which clipboard switches
@@ -390,8 +394,9 @@ same keeps its decision; a new folder, or one with another path or access, asks 
 another folder asks again. A `companion.json` that does not parse mounts none of its folders and blocks nothing. A
 mountless sandbox and `aisbx up --no-host-folders` mount none of them and need no decision.
 
-Folders that a sandbox of the workspace mounted before this approval existed count as approved
-([`companion-preapproval`](deprecations.md#companion-preapproval)).
+A folder without a decision that a sandbox of the workspace mounts already, with the access the folder asks for or
+more, counts as approved ([`companion-preapproval`](deprecations.md#companion-preapproval)). A folder that such a
+sandbox mounts read-only still asks when it asks for read-write.
 
 ### Switching host folders on and off
 
@@ -440,6 +445,14 @@ The `F` screen offers **Sync** for a git folder: `s` on its row, or the *Sync* b
 - Sync fetches the folder's repo, the same way and with the same safeguards as the first clone (no git hooks, no
   password prompt, a token only in git's environment), and then moves the checkout's branch forward. It only
   fast-forwards: no merge, rebase or reset.
+- Sync runs git on your computer in a checkout that a sandbox may have changed. So it refuses to run while a running
+  sandbox can write the checkout's `.git` folder: one that mounts the folder read-write without a sub-path, or that
+  holds it in its workspace or another read-write folder. Stop that sandbox, or mount the folder read-only, then
+  sync again. A sandbox with the `.git` folder mounted read-only does not count.
+- Sync also refuses a checkout whose own `.git/config` sets a key other than the ones `git clone` and everyday git
+  commands write (the remotes, the branches, `user.name`, `core.autocrlf`, …), because a key such as
+  `core.fsmonitor`, `core.sshCommand`, `url.<base>.insteadOf` or `include.path` can start a program on your computer
+  or send the fetch elsewhere. The error names each key; check `.git/config`, remove the key, then sync again.
 - When it ends, the status line says *updated to* the new short commit id, or *already up to date*. Sync runs in the
   background; the dashboard stays usable, and a second Sync of the same folder is refused until the first one ends.
 - The checkout stays as it is, with an error that names the folder and the reason, when the fetch fails, the folder
@@ -465,7 +478,7 @@ it was created, and the ones added here later. In the GUI this is *Sandbox folde
 - On a listed folder, `←` / `→` switches its access and `d` drops it. New folders are marked *(new)*.
 - *Apply* saves the list and asks to rebuild the sandbox. The confirmation names the folders it mounts and the ones it
   stops mounting. sbx sets a sandbox's mounts when it creates it, so a change needs a rebuild. The rebuild keeps the
-  workspace files and the session history. If you cancel, the list stays saved and the next rebuild mounts it.
+  workspace files, and the session history as [Rebuilding](#rebuilding-r) says. If you cancel, the list stays saved and the next rebuild mounts it.
 
 To mount a folder into a running sandbox without a rebuild, run `sbx mount <name> <host-path>` on the host. aisbx
 does not offer that itself, but a rebuild mounts these folders again.
@@ -523,17 +536,23 @@ An agent in the sandbox can write all of them.
 After [`aisbx step`](step-protocol.md#files-in-the-run-directory) and headless
 [`aisbx run`](headless.md#aisbx-run), aisbx lists which of these files the work added, changed or removed:
 
-- `.gitmodules`, `.vscode/tasks.json`, `.vscode/settings.json` and `.idea/**`, at the workspace root;
+- `.gitmodules`, `.vscode/tasks.json`, `.vscode/settings.json`, `.idea/**`, `.devcontainer/**` and `.husky/**`, at
+  the workspace root, and a `.vscode`, `.idea`, `.devcontainer` or `.husky` there that is a symlink or a file;
 - `.git/hooks/**` and `.git/config` of every repository in the workspace, also a nested one such as
-  `sub/.git/config`;
-- `.gitattributes`, `Makefile`, `build.gradle*`, `settings.gradle*`, `pom.xml`, `pyproject.toml`, `setup.py`,
-  `Cargo.toml`, `build.rs` and `.envrc`, in any folder;
+  `sub/.git/config`, and the hooks and config of each submodule under `.git/modules/`;
+- `.gitattributes`, `Makefile`, `makefile`, `GNUmakefile`, `build.gradle*`, `settings.gradle*`, `gradlew`,
+  `gradlew.bat`, `gradle-wrapper.properties`, `pom.xml`, `pyproject.toml`, `setup.py`, `conftest.py`, `Cargo.toml`,
+  `build.rs`, `.cargo/config.toml`, `.cargo/config`, `.npmrc`, `.envrc`, `.pre-commit-config.yaml` and
+  `.devcontainer.json`, in any folder;
+- each of these names in any case, such as `.VSCode/tasks.json`: a file system that ignores case, as on macOS and
+  Windows, opens it for `.vscode/tasks.json`;
 - a `.git` that is a file or a symlink, in any folder: it tells git where the repository is, so a changed `.git`
   can point git at another config with its own hooks and `core.fsmonitor`;
 - `package.json` in any folder, when its `scripts` changed (a file that is no valid JSON or larger than 4 MiB
   counts on any change).
 
-It skips every `node_modules` folder: what a package manager installed there is not checked.
+It skips every `node_modules` folder: what a package manager installed there is not checked. The list is not
+complete: a tool can read other files, so treat a short list as no proof.
 
 `aisbx step` writes the list to `host_run_files` in `report.json`. `aisbx run` prints it on stderr after the agent
 ended, one line per file below one header line, and nothing when no such file changed.

@@ -166,14 +166,15 @@ pub fn accounts_default_note(deny_sets: &[String], no_deny_sets: &[String]) -> O
 
 /// `companion-preapproval`: record *approved* for each undecided `companion.json` folder of `plan`
 /// that a sandbox on the same workspace mounts already (`mounted`, as `sbx ls` reports its
-/// folders), and return the warning to show once; `None` when there was none.
+/// folders) with at least the access the folder asks for, and return the warning to show once;
+/// `None` when there was none.
 pub fn companion_preapproval_record(
     file: &std::path::Path,
     plan: &crate::folders::Plan,
-    mounted: &[std::path::PathBuf],
+    mounted: &[(std::path::PathBuf, crate::folders::Access)],
 ) -> anyhow::Result<Option<String>> {
     let known: Vec<&crate::folders::CompanionFolder> = (plan.undecided.iter())
-        .filter(|f| mounted.contains(&f.path))
+        .filter(|f| (mounted.iter()).any(|(path, access)| *path == f.path && *access >= f.access))
         .collect();
     if known.is_empty() {
         return Ok(None);
@@ -210,7 +211,7 @@ mod tests {
         }
         std::fs::write(
             ws.join(folders::COMPANION_FILE),
-            r#"{"public": "../proj", "related": [{"path": "../kb"}]}"#,
+            r#"{"public": "../proj", "related": [{"path": "../kb", "access": "write"}]}"#,
         )
         .unwrap();
         let state = root.join("state");
@@ -224,8 +225,17 @@ mod tests {
         assert!(!file.exists());
         let before = folders::plan(&ws, &[], None, &approvals::load(&file).unwrap());
         let proj = before.undecided[0].path.clone();
+        let kb = before.undecided[1].path.clone();
+        let (read, write) = (folders::Access::Read, folders::Access::Write);
+        assert_eq!(before.undecided[0].access, write, "the public repo");
+        assert_eq!(
+            companion_preapproval_record(&file, &before, &[(proj.clone(), read)]).unwrap(),
+            None,
+            "a read-only mount does not approve a read-write folder"
+        );
+        assert!(!file.exists(), "nothing recorded");
         let warned =
-            companion_preapproval_record(&file, &before, std::slice::from_ref(&proj)).unwrap();
+            companion_preapproval_record(&file, &before, &[(proj.clone(), write)]).unwrap();
         let warned = warned.expect("one warning");
         assert!(warned.contains(&proj.display().to_string()), "{warned}");
         assert!(warned.contains("docs/deprecations.md#companion-preapproval"));
@@ -234,8 +244,10 @@ mod tests {
         assert_eq!(after.undecided.len(), 1);
         assert!(after.blocked().is_some());
         assert_eq!(
-            companion_preapproval_record(&file, &after, &[proj]).unwrap(),
-            None
+            companion_preapproval_record(&file, &after, &[(proj, write), (kb.clone(), read)])
+                .unwrap(),
+            None,
+            "the related repo asks for read-write: {kb:?}"
         );
         std::fs::remove_dir_all(&root).unwrap();
     }
