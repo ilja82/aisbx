@@ -1341,6 +1341,7 @@ fn the_folders_screen_draws_the_list_and_its_buttons_act_on_their_folder() {
         access: Access::Write,
         purpose: "the knowledge base".into(),
         enabled: true,
+        source: aisbx_core::folders::Source::Local,
     };
     folders::put(&state, entry).unwrap();
     let mut app = on_login();
@@ -1445,6 +1446,7 @@ fn the_sandbox_folders_page_switches_a_host_folder_for_this_sandbox() {
         access: Access::Read,
         purpose: String::new(),
         enabled: true,
+        source: aisbx_core::folders::Source::Local,
     };
     folders::put(&state, entry).unwrap();
     let mut app = on_login();

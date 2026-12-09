@@ -642,6 +642,7 @@ fn w7c_host_folders() {
             access: folders::Access::Read,
             purpose: String::new(),
             enabled,
+            source: folders::Source::Local,
         };
         folders::put(&state, entry).unwrap();
     }

@@ -10666,8 +10666,15 @@ impl App {
             Some(i) => form.folders.get(i).is_some_and(|f| f.enabled),
             None => (form.folders.iter()).any(|f| f.path == path && f.enabled),
         };
+        let source = match form.editing {
+            Some(i) => form.folders.get(i),
+            None => form.folders.iter().find(|f| f.path == path),
+        }
+        .map(|f| f.source.clone())
+        .unwrap_or_default();
         let entry = folders::Entry {
             enabled,
+            source,
             path: path.clone(),
             access: form.access,
             purpose: form
@@ -14324,6 +14331,7 @@ mod tests {
             access: folders::Access::Read,
             purpose: "the knowledge base".into(),
             enabled: true,
+            source: folders::Source::Local,
         };
         folders::put(&state, kb).unwrap();
         let mut app = App::for_test(Catalog::load().unwrap(), Vec::new());
@@ -14376,6 +14384,7 @@ mod tests {
                 access: folders::Access::Read,
                 purpose: String::new(),
                 enabled,
+                source: folders::Source::Local,
             };
             folders::put(&state, entry).unwrap();
         }
@@ -14478,6 +14487,7 @@ mod tests {
             access: folders::Access::Read,
             purpose: String::new(),
             enabled: true,
+            source: folders::Source::Local,
         };
         folders::put(&state, kb).unwrap();
         let mut app = App::for_test(Catalog::load().unwrap(), Vec::new());
@@ -14547,6 +14557,7 @@ mod tests {
                 access: folders::Access::Read,
                 purpose: String::new(),
                 enabled: true,
+                source: folders::Source::Local,
             }],
             ..Default::default()
         };
@@ -14566,6 +14577,48 @@ mod tests {
         let browse = form.help(FoldersRow::Browse).text;
         assert!(!browse.contains('↵') && !browse.contains("Use"), "{browse}");
         assert!(!FOLDERS_NOTE.contains("companion.json"), "{FOLDERS_NOTE}");
+    }
+
+    #[test]
+    fn an_edit_on_the_folders_screen_keeps_a_git_entrys_source() {
+        let state = std::env::temp_dir().join(format!(
+            "aisbx-tests-folders-screen-git-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
+        let source = folders::Source::git("https://example.com/lib.git", None);
+        let lib = folders::Entry {
+            path: PathBuf::from("/srv/lib"),
+            access: folders::Access::Write,
+            purpose: String::new(),
+            enabled: true,
+            source: source.clone(),
+        };
+        folders::put(&state, lib).unwrap();
+        let mut app = App::for_test(Catalog::load().unwrap(), Vec::new());
+        app.mounts_state = state.clone();
+        let key = |app: &mut App, code| app.on_key(KeyEvent::from(code));
+        app.open_folders(Some(Path::new("/srv/lib")));
+        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Char(' '));
+        let Screen::Folders(form) = &mut app.screen else {
+            panic!("the folders screen");
+        };
+        form.focus = form
+            .rows()
+            .iter()
+            .position(|r| *r == FoldersRow::Save)
+            .unwrap();
+        key(&mut app, KeyCode::Enter);
+        let saved = folders::load(&folders::config_path(&state))
+            .unwrap()
+            .folders;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].access, folders::Access::Read, "the edit is saved");
+        assert_eq!(saved[0].source, source, "an edit keeps the source");
+        std::fs::remove_dir_all(&state).unwrap();
     }
 
     #[test]
@@ -14606,6 +14659,7 @@ mod tests {
             access: folders::Access::Write,
             purpose: "the knowledge base".into(),
             enabled: false,
+            source: folders::Source::Local,
         };
         assert_eq!(saved, [kb], "a new folder starts off");
         let Screen::Folders(form) = &app.screen else {
@@ -17690,6 +17744,7 @@ mod tests {
             access: folders::Access::Write,
             purpose: String::new(),
             enabled: true,
+            source: folders::Source::Local,
         };
         folders::put(&app.mounts_state, kb).unwrap();
         let confirm = app
@@ -18153,6 +18208,7 @@ mod tests {
             access: folders::Access::Read,
             purpose: String::new(),
             enabled: true,
+            source: folders::Source::Local,
         };
         folders::put(&app.mounts_state, entry).unwrap();
         app.screen = Screen::List;
@@ -18202,6 +18258,7 @@ mod tests {
             access: folders::Access::Read,
             purpose: String::new(),
             enabled: true,
+            source: folders::Source::Local,
         };
         folders::put(&app.mounts_state, entry).unwrap();
         let broken = root.join("registry");
@@ -18246,6 +18303,7 @@ mod tests {
                 access: folders::Access::Read,
                 purpose: String::new(),
                 enabled: true,
+                source: folders::Source::Local,
             };
             folders::put(&app.mounts_state, entry).unwrap();
         }
