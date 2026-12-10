@@ -40,7 +40,7 @@ rebuilds the sandbox ([Adding and removing kits](sandboxes.md#adding-and-removin
 | `host-pip` | stackable mixin | the host's pip and uv caches, read-only, through sandbox-local overlays |
 | `host-skills` | stackable mixin, deprecated | the host's own skills (`~/.agents/skills`, `~/.claude/skills`), read-only and live; import them on `K` instead ([Deprecations](deprecations.md#host-skills)) |
 | `pkg-cache` | stackable mixin, headless only | installs npm/pip/uv/cargo dependencies offline from a cache the caller mounted read-only |
-| `claude-acp` | stackable mixin, headless only | the ACP adapter `claude-agent-acp` 0.115.0 on its own Node 22, for `aisbx step` on the Claude Code backends ([ACP adapters](addons.md#acp-adapters-claude-acp-opencode-acp--aisbx-step-only)) |
+| `claude-acp` | stackable mixin, headless only | the ACP adapter `claude-agent-acp` 0.115.1 on its own Node 22, for `aisbx step` on the Claude Code backends ([ACP adapters](addons.md#acp-adapters-claude-acp-opencode-acp--aisbx-step-only)) |
 | `opencode-acp` | stackable mixin, headless only | the launcher of `opencode acp`, OpenCode's own ACP server, for `aisbx step` on the OpenCode backends |
 | `web` | stackable mixin | full web egress for the agents' fetch and search tools |
 | `remote-dev` | stackable mixin | lets VS Code / Cursor / JetBrains install their server inside |

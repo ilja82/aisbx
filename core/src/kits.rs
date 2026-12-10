@@ -112,7 +112,7 @@ pub const CHANGES_FILE: &str = "changes.txt";
 pub const HARNESSES_FILE: &str = "harnesses.txt";
 
 /// The file that marks an ACP kit, beside its descriptor: one line, the adapter's name and pinned
-/// version (`@agentclientprotocol/claude-agent-acp 0.115.0`). `aisbx step` copies it to the report
+/// version (`@agentclientprotocol/claude-agent-acp 0.115.1`). `aisbx step` copies it to the report
 /// and reads nothing else from it. It describes the kit and is not part of its hash.
 pub const ACP_FILE: &str = "acp.txt";
 
