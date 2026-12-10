@@ -89,7 +89,9 @@ Install sbx, sign in to Docker, set the network policy, then install aisbx.
 
 ### 1. Install sbx
 
-Install the `sbx` CLI from Docker. Check it with `sbx version`: aisbx needs 0.56.0 or later.
+Install the `sbx` CLI from Docker. Check it with `sbx version`: aisbx needs 0.56.0 or later. After an sbx upgrade,
+run `sbx daemon restart`: the upgrade leaves a running sbx daemon on the old version, and aisbx does not start
+while the daemon is older than the CLI.
 
 | Platform      | Command                                                         |
 |---------------|-----------------------------------------------------------------|

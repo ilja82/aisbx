@@ -745,29 +745,33 @@ pub fn allowing_rule_source(rule: &str, rules: &[PolicyRule]) -> Option<String> 
 /// that is. Major, minor and patch are compared; a missing part counts as 0. An unrecognised
 /// version string is accepted rather than blocking on a format change.
 pub fn meets_required_version(version: &str) -> bool {
-    let parse = |s: &str| -> Option<(u32, u32, u32)> {
-        let s = s.trim_start_matches('v');
-        // `0.49.2-rc1` or `0.49.2+sha` → `0.49.2`.
-        let s = s.split(['-', '+']).next()?;
-        let mut parts = s.split('.');
-        Some((
-            parts.next()?.parse().ok()?,
-            parts.next().unwrap_or("0").parse().ok()?,
-            parts.next().unwrap_or("0").parse().ok()?,
-        ))
-    };
-    match (parse(version), parse(REQUIRED_VERSION)) {
+    match (parse_version(version), parse_version(REQUIRED_VERSION)) {
         (Some(have), Some(need)) => have >= need,
         _ => true,
     }
 }
 
-/// The `sbx version --json` payload. Only `client` is read: `server` is the daemon's half, and it
-/// says `unavailable` while the daemon is not running, the normal state at dashboard start.
+/// Major, minor and patch of `v0.49.2`, `0.49` or `0.49.2-rc1`; a missing part counts as 0.
+fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
+    let s = s.trim_start_matches('v');
+    // `0.49.2-rc1` or `0.49.2+sha` → `0.49.2`.
+    let s = s.split(['-', '+']).next()?;
+    let mut parts = s.split('.');
+    Some((
+        parts.next()?.parse().ok()?,
+        parts.next().unwrap_or("0").parse().ok()?,
+        parts.next().unwrap_or("0").parse().ok()?,
+    ))
+}
+
+/// The `sbx version --json` payload: the CLI's half, and the daemon's, which says `unavailable`
+/// while the daemon is not running, the normal state at dashboard start.
 #[derive(Debug, Clone, Default, Deserialize)]
 struct VersionOutput {
     #[serde(default)]
     client: VersionClient,
+    #[serde(default)]
+    server: VersionServer,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -776,30 +780,61 @@ struct VersionClient {
     version: String,
 }
 
-/// The CLI's own version, `v0.56.0`, from `sbx version --json`.
-pub fn version() -> Result<String> {
+#[derive(Debug, Clone, Default, Deserialize)]
+struct VersionServer {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    version: String,
+}
+
+/// `sbx version --json`, with a CLI version in it.
+fn version_output() -> Result<VersionOutput> {
     let out = crate::proc::command("sbx")
         .args(["version", "--json"])
         .output()
         .context("running `sbx version` — is the sbx CLI installed and on PATH?")?;
-    let version = parse_json::<VersionOutput>(&out.stdout)
+    let payload = parse_json::<VersionOutput>(&out.stdout)
         .ok()
         .filter(|_| out.status.success())
-        .map(|v| v.client.version)
-        .filter(|v| !v.is_empty());
-    version.ok_or_else(|| {
+        .filter(|v| !v.client.version.is_empty());
+    payload.ok_or_else(|| {
         anyhow!(
             "`sbx version --json` gave no version — aisbx needs sbx {REQUIRED_VERSION} or later"
         )
     })
 }
 
-/// The gate both frontends run at start: the sbx version, or why it is missing or too old.
+/// The CLI's own version, `v0.56.0`, from `sbx version --json`.
+pub fn version() -> Result<String> {
+    version_output().map(|v| v.client.version)
+}
+
+/// The gate both frontends run at start: the sbx version, or why it is missing or too old, or
+/// why the running daemon does not match it.
 pub fn checked_version() -> Result<String> {
-    let raw = version().context(
+    let out = version_output().context(
         "the sbx CLI is required — install Docker Sandboxes and make sure `sbx` is on PATH",
     )?;
-    gate(raw)
+    let version = gate(out.client.version)?;
+    daemon_gate(&version, &out.server)?;
+    Ok(version)
+}
+
+/// Refuses a running daemon older than the CLI `client`: an sbx upgrade replaces both programs
+/// but leaves a running daemon as it was, and the new CLI's commands then fail.
+fn daemon_gate(client: &str, server: &VersionServer) -> Result<()> {
+    let older = match (parse_version(&server.version), parse_version(client)) {
+        (Some(daemon), Some(cli)) => daemon < cli,
+        _ => false,
+    };
+    anyhow::ensure!(
+        server.state != "running" || !older,
+        "the sbx daemon still runs {}, but the sbx CLI is {client} — run `sbx daemon restart`, \
+         then start aisbx again",
+        server.version
+    );
+    Ok(())
 }
 
 fn gate(version: String) -> Result<String> {
@@ -5904,6 +5939,44 @@ mod tests {
         let raw = br#"{"client":{"version":"v0.42.1","revision":"cc6e400","build_tags":"cloud"},"server":{"state":"unavailable","error":"daemon not running"}}"#;
         let parsed: VersionOutput = parse_json(raw).unwrap();
         assert_eq!(parsed.client.version, "v0.42.1");
+        assert_eq!(parsed.server.state, "unavailable");
+        assert!(parsed.server.version.is_empty());
+    }
+
+    /// The payload sbx 0.56.0 printed with its daemon running (measured 2026-12-10).
+    #[test]
+    fn the_version_payload_reads_the_running_daemons_half() {
+        let raw = br#"{"client":{"version":"v0.56.0","revision":"2b95432","build_id":"48145090917.1"},"server":{"state":"running","version":"v0.56.0","revision":"2b95432","build_id":"48145090917.1","api_version":"0.61.0"}}"#;
+        let parsed: VersionOutput = parse_json(raw).unwrap();
+        assert_eq!(parsed.server.state, "running");
+        assert_eq!(parsed.server.version, "v0.56.0");
+        assert!(daemon_gate(&parsed.client.version, &parsed.server).is_ok());
+    }
+
+    #[test]
+    fn a_running_daemon_older_than_the_cli_is_refused_with_the_restart() {
+        let server = |state: &str, version: &str| VersionServer {
+            state: state.into(),
+            version: version.into(),
+        };
+        let err = daemon_gate("v0.56.0", &server("running", "v0.55.2"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("v0.55.2") && err.contains("v0.56.0"), "{err}");
+        assert!(err.contains("sbx daemon restart"), "{err}");
+        for (state, version) in [
+            ("running", "v0.56.0"),
+            ("running", "v0.57.0"),
+            ("running", ""),
+            ("running", "dev"),
+            ("unavailable", ""),
+            ("stopped", "v0.55.2"),
+        ] {
+            assert!(
+                daemon_gate("v0.56.0", &server(state, version)).is_ok(),
+                "{state} {version}"
+            );
+        }
     }
 
     #[test]

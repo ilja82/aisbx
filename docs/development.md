@@ -112,7 +112,9 @@ any kit change. Build one sandbox per changed backend before you merge it.
 
 ## sbx version
 
-The dashboard needs **sbx 0.56.0** or later and refuses an older sbx. The JSON it reads and every kit build are
+The dashboard needs **sbx 0.56.0** or later and refuses an older sbx. It also refuses to start while the sbx daemon
+runs an older version than the CLI, as after an sbx upgrade that left the running daemon as it was: run
+`sbx daemon restart`. `sbx version` shows both versions. The JSON it reads and every kit build are
 measured on sbx 0.56.0. The checks by hand in [On an upgrade](#on-an-upgrade) were last run on sbx 0.50, the
 setup-token swap on 0.55.0. aisbx uses these sbx features, which older releases lack:
 
