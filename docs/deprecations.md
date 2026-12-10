@@ -59,7 +59,7 @@ prints `2` on stdout, with one warning on stderr. `aisbx doctor --json` keeps `s
 | --- | --- |
 | Old way | `aisbx up --kit KIT` on an existing sandbox that lacks `KIT`: `up` adds it with `sbx kit add`, which sbx 0.56.0 deprecates. |
 | Replacement | Remove the sandbox and create it again with every kit: `aisbx rm NAME`, then `aisbx up --kit …`. The dashboard's kits editor (`e`) rebuilds. |
-| Your step | Where a script passes a new `--kit` to a sandbox it reuses, run `aisbx rm NAME` first. The new sandbox of the same name gets the session history back only where the backend keeps it in kit volumes, as the Claude Code backends do: sbx keeps them under the sandbox's name. Codex, OpenCode, Pi and Antigravity keep it in the container, and `--tmpfs-volumes` in memory, so it is lost. `aisbx rm` also forgets the sandbox's model pins, its skill selection and its own skill and folder switches: set them again. |
+| Your step | Where a script passes a new `--kit` to a sandbox it reuses, run `aisbx rm NAME` first. The new sandbox of the same name gets the session history back only where the backend keeps it in kit volumes, as the Claude Code backends do: sbx keeps them under the sandbox's name, but gives none to a sandbox that an sbx older than 0.56.0 created ([Sandboxes an older sbx created](sandboxes.md#sandboxes-an-older-sbx-created)). Codex, OpenCode, Pi and Antigravity keep it in the container, and `--tmpfs-volumes` in memory, so it is lost. `aisbx rm` also forgets the sandbox's model pins, its skill selection and its own skill and folder switches: set them again. |
 | Deprecated in | 0.56.0.0 |
 
 `up` still adds the missing kits and prints one warning on stderr; stdout and the exit codes do not change. The

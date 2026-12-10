@@ -131,6 +131,11 @@ bridge hosts below, minus those the backend needs. It prints one note on stderr 
 
 `aisbx step` passes `--no-deny-set accounts`: its `allow_hosts` and `deny_hosts` already decide its network.
 
+When sbx refuses the create because an sbx older than 0.56.0 kept storage under the name, `up` prints a note on stderr
+and creates the sandbox once more from copies of the kits that keep volumes. The sandbox keeps its name and starts
+with empty storage ([Sandboxes an older sbx created](sandboxes.md#sandboxes-an-older-sbx-created)). Both `sbx create`
+command lines go to stderr; stdout and the exit codes do not change.
+
 #### `up --kit` on an existing sandbox
 
 When the sandbox exists, `up` compares the `--kit` addons with the kits `sbx inspect` lists for it. Adding a missing

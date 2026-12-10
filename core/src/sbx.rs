@@ -2059,6 +2059,10 @@ pub fn read_models_cache(name: &str) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
+/// What `sbx create` prints on stderr (0.56.0) when it refuses a create because an older sbx kept
+/// storage under this sandbox name for one of the kit paths. A create from other kit paths works.
+pub const LEGACY_STORAGE: &str = "retained by an earlier sbx version";
+
 pub fn rm_argv(name: &str) -> Vec<String> {
     vec!["sbx".into(), "rm".into(), "--force".into(), name.into()]
 }
@@ -6361,6 +6365,21 @@ mod tests {
     }
 
     /// `sbx volume ls --json` on 0.56.0 (measured): one sandbox removed, one alive.
+    /// The line sbx 0.56.0 printed (measured) for a sandbox an sbx 0.55.0 had created, after
+    /// `sbx rm` and a `sbx create` under the same name and kit path.
+    #[test]
+    fn the_legacy_storage_refusal_is_found_in_what_sbx_prints() {
+        let line = "error: sandbox \"claude-litellm-proj\" has Kit storage at \
+                    \"/home/agent/.claude/projects\" retained by an earlier sbx version whose \
+                    ownership cannot be verified; it is kept unchanged. Create the sandbox under \
+                    another name to start with empty storage";
+        assert!(line.contains(LEGACY_STORAGE));
+        let other = "error: sandbox \"claude-litellm-proj\" has Kit storage at \
+                     \"/home/agent/.claude/projects\" whose daemon ownership cannot be verified; \
+                     it is kept unchanged.";
+        assert!(!other.contains(LEGACY_STORAGE));
+    }
+
     fn volumes_fixture() -> Vec<Volume> {
         parse_json(
             br#"[

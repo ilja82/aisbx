@@ -39,12 +39,38 @@ change, to remove a kit, or to leave detached mode.
 A rebuild deletes the container and everything you installed in it. It keeps the workspace files, the `/login`, a
 named setup token, and the agent's session history where the backend keeps it in kit volumes, as the Claude Code
 backends do: sbx keeps a sandbox's kit volumes under its name, and the new sandbox of the same name gets them back.
-Codex, OpenCode, Pi and Antigravity keep the history in the container, and a sandbox with its volumes in memory keeps
+A sandbox that an sbx older than 0.56.0 created loses it
+([Sandboxes an older sbx created](#sandboxes-an-older-sbx-created)). Codex, OpenCode, Pi and Antigravity keep the history in the container, and a sandbox with its volumes in memory keeps
 it there, so a rebuild loses it; the confirmation says so. It carries over
 published ports (a stopped sandbox's too), clone mode, the skills mode, the MCP servers the sandbox has loaded, the CPU
 and memory limits, the [page size](#memory-page-size), the sandbox's own folders
 ([`f`](#a-sandboxs-own-folders-f)), `sbx mount` folders, the sandbox's own network rules and detached mode. The
 confirmation names each one.
+
+#### Sandboxes an older sbx created
+
+sbx 0.56.0 keeps the kit volumes of a sandbox that an older sbx created, but it does not list them in `sbx volume ls`
+and gives them to no new sandbox. A rebuild of such a sandbox loses the agent's earlier sessions, and a deleted one
+does not get them back. The rebuild, delete and kits confirmations say so. sbx has no command that deletes this
+storage.
+
+sbx also refuses to create a sandbox again under the same name from the same kit folder:
+
+```console
+error: sandbox "<name>" has Kit storage at "/home/agent/.claude/projects" retained by an earlier sbx version whose
+ownership cannot be verified; it is kept unchanged. Create the sandbox under another name to start with empty storage
+```
+
+The dashboard and `aisbx up` then create it once more, from copies of the kits that keep volumes, in the `relocated/`
+folder of the aisbx state folder. The sandbox keeps its name and starts with empty storage, and later rebuilds use the
+copies again. The job window and stderr show both tries. A kit from another folder is a new kit source for sbx, so
+the refusal comes only where the kit folder has not moved: a checkout, `AISBX_HOME`, or an archive unpacked to the
+same folder. A Homebrew upgrade moves the kits to a folder of the new version. Without the dashboard, create the
+sandbox under another name, or from a copy of the kit folder:
+
+```console
+$ sbx create --name <name>-2 <kit folder> <workspace>
+```
 
 #### Limits
 
@@ -297,7 +323,8 @@ $ sbx settings set claude.remoteControl true
 Press `d` to delete the selected sandbox. Your workspace files stay. sbx keeps the sandbox's kit volumes, which hold
 the agent's session history, so a new sandbox of the same name and kit gets them back. To delete them too, tick
 *Also delete the agent's earlier sessions* with `o` or a click before you confirm. The box shows only where sbx lists
-volumes for the sandbox: sbx lists none for a sandbox that an sbx older than 0.56.0 created.
+volumes for the sandbox: sbx lists none for a sandbox that an sbx older than 0.56.0 created, and gives its volumes to
+no new sandbox ([Sandboxes an older sbx created](#sandboxes-an-older-sbx-created)).
 
 ```console
 $ sbx volume ls --sandbox <name>              # the volumes sbx keeps for it
