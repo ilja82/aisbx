@@ -371,7 +371,7 @@ The kits ship no settings of their own: no managed settings, no permission mode,
 
 | Kit | Harness | Adapter (`acp.txt`) | Notes |
 |---|---|---|---|
-| `claude-acp` | `claude` | `@agentclientprotocol/claude-agent-acp 0.115.0`, installed with `--omit=optional` (no bundled Claude Code), on its own Node 22 | The launcher sets `CLAUDE_CODE_EXECUTABLE` to the workload's `claude` (on `PATH`, else `~/.local/bin/claude`) and `CLAUDE_AGENT_ACP_PROTOCOL=v1`. About 120 MB for Node. Serves the `claude-*` backends but `claude-bare-local` |
+| `claude-acp` | `claude` | `@agentclientprotocol/claude-agent-acp 0.115.1`, installed with `--omit=optional` (no bundled Claude Code), on its own Node 22 | The launcher sets `CLAUDE_CODE_EXECUTABLE` to the workload's `claude` (on `PATH`, else `~/.local/bin/claude`) and `CLAUDE_AGENT_ACP_PROTOCOL=v1`. About 120 MB for Node. Serves the `claude-*` backends but `claude-bare-local` |
 | `opencode-acp` | `opencode` | `opencode acp`, built into the workload's OpenCode 2.x | The launcher only execs it. Serves `opencode-local` and `opencode-litellm` |
 
 An agent step needs exactly one ACP kit in `kits`, and its `harnesses.txt` must name the backend's harness. No ACP
@@ -563,7 +563,7 @@ many bytes it left out.
  "ms": {"create": 0, "prove": 0, "before": 0, "work": 0, "after": 0, "remove": 0, "total": 0},
  "proof_cached": false, "prewarm": false,
  "work": {"kind": "agent", "started": true, "exit": 0, "stopped": null,
-          "acp": {"kit": "claude-acp", "adapter": "@agentclientprotocol/claude-agent-acp 0.115.0",
+          "acp": {"kit": "claude-acp", "adapter": "@agentclientprotocol/claude-agent-acp 0.115.1",
                   "messages_in": 22, "messages_out": 3, "bytes_in": 32338, "bytes_out": 582, "closed_by": "caller"},
           "before": [], "after": [{"index": 0, "exit": 0, "…": "…"}]},
  "network": {"mode": "hosts", "blocked": ["host:port"], "foreign": ["host:port"],

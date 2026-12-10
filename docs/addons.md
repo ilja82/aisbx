@@ -305,7 +305,7 @@ An agent step of [`aisbx step`](step-protocol.md#an-agent-step-over-acp) talks t
 sandbox. The step names exactly one of these kits, the one for its backend's harness. The dashboard never offers them,
 and `e` never adds them; a sandbox without one is unchanged.
 
-- **`claude-acp`** installs `@agentclientprotocol/claude-agent-acp` 0.115.0 with its own Node 22 under
+- **`claude-acp`** installs `@agentclientprotocol/claude-agent-acp` 0.115.1 with its own Node 22 under
   `/usr/local/lib/aisbx/claude-acp`, without its optional packages (its own Claude Code). The launcher
   `/usr/local/bin/aisbx-acp` points it at the workload's Claude Code and speaks ACP v1. About 120 MB.
 - **`opencode-acp`** installs only the launcher: it runs `opencode acp`, the ACP server built into the workload's
