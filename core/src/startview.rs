@@ -378,7 +378,7 @@ fn kits_form(app: &App, sandbox: &str) -> KitsForm {
         model_pick: None,
         focus: 0,
         ram_volumes: sb.is_some_and(|s| s.tmpfs_volumes),
-        history_in_volumes: sb.is_some_and(|s| s.history_in_volumes),
+        history_in_volumes: sb.is_some_and(|s| s.history_in_volumes && !app.legacy_storage(s)),
         harness: sb.and_then(|s| crate::kits::agent_command(&s.agent).map(str::to_string)),
     }
 }

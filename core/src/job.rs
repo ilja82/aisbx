@@ -17,6 +17,21 @@ pub struct Step {
     pub stdin: Option<String>,
     /// One line under the status while this step runs, for a step whose *pauses* need explaining.
     pub note: Option<String>,
+    /// The command to run in this step's place when it fails with a known text in its output.
+    pub retry: Option<Box<Retry>>,
+}
+
+/// Work done just before a [`Retry`] runs; `Err` fails the step with that text.
+pub type Prepare = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// A second try of a step: when the step fails and a line of its output contains `when`, the job
+/// logs `note`, runs `prepare` and then `argv`, whose result is the step's.
+#[derive(Clone)]
+pub struct Retry {
+    pub when: &'static str,
+    pub note: String,
+    pub argv: Vec<String>,
+    pub prepare: Option<Prepare>,
 }
 
 /// Redacts [`Step::stdin`], so a stray `{:?}` of a `PendingJob` cannot print a token.
@@ -27,6 +42,7 @@ impl std::fmt::Debug for Step {
             .field("argv", &self.argv)
             .field("stdin", &self.stdin.as_ref().map(|_| "<redacted>"))
             .field("note", &self.note)
+            .field("retry", &self.retry.as_ref().map(|r| (r.when, &r.argv)))
             .finish()
     }
 }
@@ -38,6 +54,7 @@ impl Step {
             argv,
             stdin: None,
             note: None,
+            retry: None,
         }
     }
 
@@ -48,12 +65,19 @@ impl Step {
             argv,
             stdin: Some(secret),
             note: None,
+            retry: None,
         }
     }
 
     /// Say what this step is doing while it runs — see [`Step::note`].
     pub fn noting(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+
+    /// Give this step a second try - see [`Retry`].
+    pub fn retrying(mut self, retry: Retry) -> Self {
+        self.retry = Some(Box::new(retry));
         self
     }
 }
@@ -184,6 +208,9 @@ impl Job {
                 });
                 records.lock().unwrap()[i].started = Some(Instant::now());
                 let failure = match run_step(&step, &records, i) {
+                    Ok(exit) if !exit.success() && retries(&step, &records, i) => {
+                        run_retry(&step, &records, i)
+                    }
                     Ok(exit) if exit.success() => None,
                     Ok(exit) => Some(format!("{} failed ({})", step.label, exit_reason(exit))),
                     Err(e) => {
@@ -328,6 +355,43 @@ fn exit_reason(exit: ExitStatus) -> String {
         Some(code) => format!("exit code {code}"),
         // Only Unix has no code, for a process a signal ended.
         None => "stopped by a signal".to_string(),
+    }
+}
+
+/// Whether `step` has a [`Retry`] whose text is in what the step printed.
+fn retries(step: &Step, records: &Records, index: usize) -> bool {
+    let Some(retry) = &step.retry else {
+        return false;
+    };
+    records.lock().unwrap()[index]
+        .output
+        .iter()
+        .any(|line| line.contains(retry.when))
+}
+
+/// Runs a failed step's [`Retry`] into the step's record; `None` when it succeeded, else why not.
+fn run_retry(step: &Step, records: &Records, index: usize) -> Option<String> {
+    let retry = step.retry.as_ref()?;
+    push(records, index, format!("aisbx: {}", retry.note));
+    if let Some(prepare) = &retry.prepare {
+        if let Err(e) = prepare() {
+            push(records, index, format!("error: {e}"));
+            return Some(e);
+        }
+    }
+    push(records, index, format!("$ {}", retry.argv.join(" ")));
+    let again = Step {
+        argv: retry.argv.clone(),
+        retry: None,
+        ..step.clone()
+    };
+    match run_step(&again, records, index) {
+        Ok(exit) if exit.success() => None,
+        Ok(exit) => Some(format!("{} failed ({})", step.label, exit_reason(exit))),
+        Err(e) => {
+            push(records, index, format!("error: {e}"));
+            Some(e)
+        }
     }
 }
 
@@ -575,6 +639,99 @@ mod tests {
         printed.sort();
         assert_eq!(printed, ["one", "two"], "stdout and stderr both land");
         assert_eq!(&lines[4..], ["", "── second", "$ sh -c exit 1"]);
+    }
+
+    fn retry(when: &'static str, script: &str, prepare: Option<Prepare>) -> Retry {
+        Retry {
+            when,
+            note: "trying again".into(),
+            argv: vec!["sh".into(), "-c".into(), script.into()],
+            prepare,
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_step_that_fails_with_the_retry_text_runs_the_retry_in_its_place() {
+        let prepared = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&prepared);
+        let prepare: Prepare = Arc::new(move || {
+            flag.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        let job =
+            Job::spawn(
+                "Creating box",
+                vec![
+                    sh("sbx create box", "echo 'error: storage is old' >&2; exit 1")
+                        .retrying(retry("storage is old", "echo built", Some(prepare))),
+                    sh("write the label", "echo labelled"),
+                ],
+            );
+        finish(&job);
+        assert_eq!(job.status(), Status::Ok);
+        assert!(prepared.load(Ordering::SeqCst));
+        let steps = job.steps();
+        assert_eq!(steps[0].state, StepState::Done);
+        assert_eq!(
+            steps[0].output,
+            [
+                "error: storage is old",
+                "aisbx: trying again",
+                "$ sh -c echo built",
+                "built"
+            ]
+        );
+        assert_eq!(steps[1].output, ["labelled"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_retry_runs_only_after_a_failure_with_its_text() {
+        let job = Job::spawn(
+            "Creating box",
+            vec![
+                sh("ok", "echo 'storage is old'").retrying(retry("storage is old", "exit 9", None)),
+                sh("other", "echo 'another error'; exit 4").retrying(retry(
+                    "storage is old",
+                    "true",
+                    None,
+                )),
+            ],
+        );
+        finish(&job);
+        assert_eq!(
+            job.status(),
+            Status::Failed("other failed (exit code 4)".into())
+        );
+        let steps = job.steps();
+        assert_eq!(steps[0].output, ["storage is old"]);
+        assert_eq!(steps[1].output, ["another error"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_failed_retry_or_preparation_fails_the_step() {
+        let job = Job::spawn(
+            "Creating box",
+            vec![sh("create", "echo old; exit 1").retrying(retry("old", "exit 5", None))],
+        );
+        finish(&job);
+        assert_eq!(
+            job.status(),
+            Status::Failed("create failed (exit code 5)".into())
+        );
+        let refuse: Prepare = Arc::new(|| Err("no copy".into()));
+        let job = Job::spawn(
+            "Creating box",
+            vec![sh("create", "echo old; exit 1").retrying(retry("old", "true", Some(refuse)))],
+        );
+        finish(&job);
+        assert_eq!(job.status(), Status::Failed("no copy".into()));
+        assert_eq!(
+            job.steps()[0].output,
+            ["old", "aisbx: trying again", "error: no copy"]
+        );
     }
 
     #[test]

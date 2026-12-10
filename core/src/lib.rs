@@ -31,6 +31,7 @@ pub mod model_fetch;
 pub mod model_picks;
 pub mod models;
 pub mod proc;
+pub mod relocate;
 pub mod remote;
 pub mod repair;
 pub mod repo_skills_ui;

@@ -1372,6 +1372,11 @@ const VOLUMES_STAY: &str =
     "The agent's earlier sessions stay, and come back to a new sandbox of the \
      same name and kit.";
 
+/// What `sbx rm` leaves of a sandbox whose session history an sbx older than 0.56.0 put on disk
+/// ([`App::legacy_storage`]): sbx keeps it, but gives it to no new sandbox.
+const VOLUMES_STRANDED: &str = "The agent's earlier sessions stay on disk, but no new sandbox \
+                                gets them back: an sbx older than 0.56.0 created this one.";
+
 /// What `sbx rm` leaves of a sandbox whose kit volumes are in RAM (`aisbx up --tmpfs-volumes`,
 /// [`crate::tmpfs`]): nothing, since a tmpfs volume never was on disk.
 const VOLUMES_IN_RAM: &str = "The agent's earlier sessions go with it: its volumes are in RAM.";
@@ -10171,6 +10176,7 @@ impl App {
             String::new(),
             match sb.tmpfs_volumes {
                 true => VOLUMES_IN_RAM.into(),
+                false if self.legacy_storage(sb) => VOLUMES_STRANDED.into(),
                 false if sb.history_in_volumes => VOLUMES_STAY.into(),
                 false => "The agent's earlier sessions are deleted with it.".into(),
             },
@@ -10228,6 +10234,16 @@ impl App {
                 fallback_hint: None,
             },
         }));
+    }
+
+    /// Whether an sbx older than 0.56.0 created `sb` with its session history in kit volumes: sbx
+    /// lists none of them, and a new sandbox of its name gets none of them back. `false` while
+    /// `sbx volume ls` has not been read.
+    pub fn legacy_storage(&self, sb: &model::Sandbox) -> bool {
+        sb.history_in_volumes
+            && !sb.tmpfs_volumes
+            && (self.volumes.as_deref())
+                .is_some_and(|all| sbx::volumes_of(all, &sb.name).is_empty())
     }
 
     /// The delete confirmation's box that also deletes the kit volumes sbx keeps for `name`
@@ -11840,7 +11856,8 @@ impl App {
             model_pick: None,
             focus: 0,
             ram_volumes: sb.tmpfs_volumes,
-            history_in_volumes: sb.history_in_volumes,
+            // An older sbx's storage comes back to no new sandbox: as lost as in a container.
+            history_in_volumes: sb.history_in_volumes && !self.legacy_storage(sb),
             harness: crate::kits::agent_command(&sb.agent).map(str::to_string),
         });
     }
@@ -12079,23 +12096,29 @@ impl App {
             self.set_error("could not write a generated kit for this sandbox");
             return;
         };
-        let argv = sbx::create_argv(sbx::Create {
-            name: &name,
-            agent: &backend.agent,
-            agent_kit: backend.kit.is_workload.then_some(backend.kit.dir.as_path()),
-            kit_dirs: &kit_dirs.iter().map(|p| p.as_path()).collect::<Vec<_>>(),
-            workspace: &workspace,
-            mounts: &ro_mounts,
-            clone,
-            ports: &ports,
-            skills,
-            deny_network: &deny_network,
-            static_mcp: &static_mcp,
-            // None: `sbx::create_argv` passes the default limits.
-            cpus: None,
-            memory: None,
-            page_size,
-            template: None,
+        let create = |kit_dirs: &[PathBuf], agent_kit: &Path| {
+            sbx::create_argv(sbx::Create {
+                name: &name,
+                agent: &backend.agent,
+                agent_kit: backend.kit.is_workload.then_some(agent_kit),
+                kit_dirs: &kit_dirs.iter().map(|p| p.as_path()).collect::<Vec<_>>(),
+                workspace: &workspace,
+                mounts: &ro_mounts,
+                clone,
+                ports: &ports,
+                skills,
+                deny_network: &deny_network,
+                static_mcp: &static_mcp,
+                // None: `sbx::create_argv` passes the default limits.
+                cpus: None,
+                memory: None,
+                page_size,
+                template: None,
+            })
+        };
+        let argv = create(&kit_dirs, &backend.kit.dir);
+        let retry = crate::relocate::retry(&kit_dirs, |moved| {
+            create(moved, &crate::relocate::target(&backend.kit.dir))
         });
 
         // The token must be stored before `sbx create`, which builds the container around it.
@@ -12107,7 +12130,11 @@ impl App {
                 token,
             ));
         }
-        steps.push(Step::new(format!("sbx create {name}"), argv).noting(BUILD_NOTE));
+        let mut create_step = Step::new(format!("sbx create {name}"), argv).noting(BUILD_NOTE);
+        if let Some(retry) = retry {
+            create_step = create_step.retrying(retry);
+        }
+        steps.push(create_step);
         steps.extend(
             sbx::backend_deny_argvs(&backend.kit.name, &name)
                 .into_iter()
@@ -12703,19 +12730,23 @@ impl App {
         };
         let kit_dirs = self.kit_dirs(name, backend, addons, token, models, conn.as_ref())?;
         let kit_dirs = self.with_folder_kit(kit_dirs, name, &folder_plan, git_guard)?;
-        // Volumes in RAM stay in RAM: each kit goes in as its copy again, the backend first.
-        let (kit_dirs, agent_kit) = match sb.tmpfs_volumes {
-            false => (kit_dirs, agent_kit),
-            true => match crate::tmpfs::copies(&kit_dirs) {
-                Ok(copies) => {
-                    let agent_kit = agent_kit.map(|_| copies[0].clone());
-                    (copies, agent_kit)
-                }
-                Err(e) => {
-                    let _ = self.notice_tx.send((true, format!("{e:#}")));
-                    return None;
-                }
-            },
+        // Volumes in RAM stay in RAM, and a sandbox built from the relocated copies is built
+        // from them again: each kit goes in as its copy again, the backend first.
+        let copied = match (sb.tmpfs_volumes, sb.relocated_kits) {
+            (true, _) => Some(crate::tmpfs::copies(&kit_dirs)),
+            (false, true) => Some(crate::relocate::copies(&kit_dirs)),
+            (false, false) => None,
+        };
+        let (kit_dirs, agent_kit) = match copied {
+            None => (kit_dirs, agent_kit),
+            Some(Ok(copies)) => {
+                let agent_kit = agent_kit.map(|_| copies[0].clone());
+                (copies, agent_kit)
+            }
+            Some(Err(e)) => {
+                let _ = self.notice_tx.send((true, format!("{e:#}")));
+                return None;
+            }
         };
         // Repeat the ports and the skills mode; an unrecorded mode passes no `--skills`.
         let kept = match cfg!(any(test, feature = "test-support")) {
@@ -12746,28 +12777,36 @@ impl App {
             })
             .collect();
         let (static_mcp, mcp_loads) = self.rebuild_mcp(sb);
-        let argv = sbx::create_argv(sbx::Create {
-            name,
-            agent: &agent,
-            agent_kit: agent_kit.as_deref(),
-            kit_dirs: &kit_dirs.iter().map(|p| p.as_path()).collect::<Vec<_>>(),
-            workspace: &sb.workspace,
-            mounts: &ro_mounts,
-            clone: sb.clone,
-            ports: &ports,
-            skills,
-            deny_network: &deny_network,
-            static_mcp: &static_mcp,
-            cpus: sb.cpus,
-            memory: sb.memory_spec.as_deref(),
-            page_size,
-            template: None,
+        let create = |kit_dirs: &[PathBuf], agent_kit: Option<&Path>| {
+            sbx::create_argv(sbx::Create {
+                name,
+                agent: &agent,
+                agent_kit,
+                kit_dirs: &kit_dirs.iter().map(|p| p.as_path()).collect::<Vec<_>>(),
+                workspace: &sb.workspace,
+                mounts: &ro_mounts,
+                clone: sb.clone,
+                ports: &ports,
+                skills,
+                deny_network: &deny_network,
+                static_mcp: &static_mcp,
+                cpus: sb.cpus,
+                memory: sb.memory_spec.as_deref(),
+                page_size,
+                template: None,
+            })
+        };
+        let argv = create(&kit_dirs, agent_kit.as_deref());
+        let retry = crate::relocate::retry(&kit_dirs, |moved| {
+            let agent_kit = agent_kit.as_deref().map(crate::relocate::target);
+            create(moved, agent_kit.as_deref())
         });
         let keep = keep_running.unwrap_or(sb.keep_running);
-        let mut steps = vec![
-            Step::new("sbx rm --force", sbx::rm_argv(name)),
-            Step::new(format!("sbx create {name}"), argv).noting(BUILD_NOTE),
-        ];
+        let mut create_step = Step::new(format!("sbx create {name}"), argv).noting(BUILD_NOTE);
+        if let Some(retry) = retry {
+            create_step = create_step.retrying(retry);
+        }
+        let mut steps = vec![Step::new("sbx rm --force", sbx::rm_argv(name)), create_step];
         steps.extend(mcp_loads.iter().map(|server| {
             Step::new(
                 format!("sbx mcp load {server}"),
@@ -12926,6 +12965,12 @@ impl App {
             true => "The sandbox is rebuilt: what you installed in it and the agent's earlier \
                      sessions are lost. Its volumes are in RAM again."
                 .into(),
+            false if self.legacy_storage(sb) => {
+                "The sandbox is rebuilt: what you installed in it and the agent's earlier \
+                 sessions are lost. An sbx older than 0.56.0 created it, and sbx gives that \
+                 storage to no new sandbox."
+                    .into()
+            }
             false if sb.history_in_volumes => {
                 "The sandbox is rebuilt: what you installed in it is lost; the agent's earlier \
                  sessions stay."
@@ -14570,6 +14615,61 @@ mod tests {
         assert!(
             steps.iter().all(|a| a[..2] != ["sbx", "policy"]),
             "{steps:?}"
+        );
+    }
+
+    /// A create of a backend that keeps its sessions in kit volumes gets a second try from the
+    /// relocated copies, for the storage an older sbx kept under the name; one without volumes
+    /// gets none.
+    #[test]
+    fn a_create_tries_again_from_the_relocated_kits_when_sbx_refuses_an_older_storage() {
+        let mut app = App::for_test(Catalog::load().unwrap(), Vec::new());
+        let at = |app: &App, name: &str| {
+            (app.catalog.backends.iter())
+                .position(|b| b.kit.name == name)
+                .unwrap()
+        };
+        let claude = at(&app, "claude-anthropic");
+        app.open_create();
+        if let Screen::Create(form) = &mut app.screen {
+            form.harness.backend = claude;
+        }
+        press_create_only(&mut app);
+        let Some(Modal::Running(_, pending)) = app.modal.take() else {
+            panic!("a job was started: {:?}", app.status)
+        };
+        let create = (pending.steps.iter())
+            .find(|s| s.argv[..2] == ["sbx", "create"])
+            .expect("a create step");
+        let retry = create.retry.as_ref().expect("a second try");
+        assert_eq!(retry.when, sbx::LEGACY_STORAGE);
+        let here = app.catalog.kits_dir.join("claude-anthropic");
+        let moved = crate::relocate::kits_dir().join("claude-anthropic");
+        let (here, moved) = (here.display().to_string(), moved.display().to_string());
+        assert!(create.argv.contains(&here), "{:?}", create.argv);
+        assert!(retry.argv.contains(&moved), "{:?}", retry.argv);
+        assert!(!retry.argv.contains(&here), "{:?}", retry.argv);
+        let without = |argv: &[String], kit: &str| -> Vec<String> {
+            argv.iter().filter(|a| *a != kit).cloned().collect()
+        };
+        assert_eq!(
+            without(&create.argv, &here),
+            without(&retry.argv, &moved),
+            "only the kit path differs"
+        );
+
+        let agy = at(&app, "agy");
+        app.open_create();
+        if let Screen::Create(form) = &mut app.screen {
+            form.harness.backend = agy;
+        }
+        press_create_only(&mut app);
+        let Some(Modal::Running(_, pending)) = app.modal.take() else {
+            panic!("a job was started: {:?}", app.status)
+        };
+        assert!(
+            pending.steps.iter().all(|s| s.retry.is_none()),
+            "no kit keeps a volume on disk"
         );
     }
 
@@ -23210,7 +23310,7 @@ mod action_tests {
         );
     }
 
-    fn volume(name: &str, sandbox: &str, in_use: bool) -> sbx::Volume {
+    pub(super) fn volume(name: &str, sandbox: &str, in_use: bool) -> sbx::Volume {
         sbx::Volume {
             name: name.into(),
             sandbox_name: sandbox.into(),
@@ -23970,6 +24070,95 @@ mod form_decision_tests {
             kits.ends_with("The agent's earlier sessions are lost."),
             "{kits}"
         );
+    }
+
+    /// A sandbox an sbx older than 0.56.0 created keeps its sessions in storage sbx lists in no
+    /// `sbx volume ls` and gives to no new sandbox: every text says they are lost.
+    #[test]
+    fn the_session_history_of_a_sandbox_an_older_sbx_made_is_lost() {
+        let sb = model::sample("box", Some("claude-anthropic"), &[]);
+        let mut app = App::for_test(Catalog::load().unwrap(), vec![sb]);
+        let rebuild = |app: &App| {
+            app.recreate_confirm("box", &[], None, "Rebuild", Vec::new())
+                .expect("a plan")
+                .body
+                .join(" ")
+        };
+        assert!(!app.legacy_storage(&app.sandboxes[0]), "volumes not read");
+        assert!(rebuild(&app).contains("earlier sessions stay"));
+
+        app.volumes = Some(vec![super::action_tests::volume("v-other", "other", true)]);
+        assert!(app.legacy_storage(&app.sandboxes[0]));
+        let text = rebuild(&app);
+        assert!(
+            text.contains("and the agent's earlier sessions are lost"),
+            "{text}"
+        );
+        assert!(
+            text.contains("An sbx older than 0.56.0 created it"),
+            "{text}"
+        );
+        app.cursor = 0;
+        app.action_delete();
+        let Some(Modal::Confirm(delete)) = app.modal.take() else {
+            panic!("a delete confirmation")
+        };
+        assert!(delete.body.contains(&VOLUMES_STRANDED.to_string()));
+        assert!(delete.option.is_none(), "sbx lists nothing to delete");
+        app.cursor = 0;
+        app.action_edit_kits();
+        let Screen::Kits(form) = &app.screen else {
+            panic!("the kits editor")
+        };
+        assert_eq!(form.history(), History::Container);
+
+        app.screen = Screen::List;
+        app.volumes = Some(vec![super::action_tests::volume("v-box", "box", true)]);
+        assert!(!app.legacy_storage(&app.sandboxes[0]));
+        assert!(rebuild(&app).contains("earlier sessions stay"));
+        app.sandboxes[0].tmpfs_volumes = true;
+        app.volumes = Some(Vec::new());
+        assert!(!app.legacy_storage(&app.sandboxes[0]), "RAM keeps nothing");
+    }
+
+    /// A rebuild of a sandbox built from the relocated copies builds from them again, written
+    /// from the kits as they are now; any other rebuild tries them only when sbx refuses.
+    #[test]
+    fn a_rebuild_keeps_a_sandbox_on_the_relocated_kits() {
+        let catalog = Catalog::load().unwrap();
+        let here = catalog.kits_dir.clone();
+        let moved = crate::relocate::kits_dir();
+        let mut sb = model::sample("claude-anthropic-proj", Some("claude-anthropic"), &["rtk"]);
+        sb.relocated_kits = true;
+        let mut app = App::for_test(catalog, vec![sb]);
+        let create = |app: &mut App| {
+            let confirm = app
+                .recreate_confirm(
+                    "claude-anthropic-proj",
+                    &["rtk".into()],
+                    None,
+                    "Rebuild",
+                    Vec::new(),
+                )
+                .expect("a managed sandbox");
+            (confirm.job.steps.iter())
+                .find(|s| s.argv[..2] == ["sbx".to_string(), "create".to_string()])
+                .unwrap()
+                .clone()
+        };
+        let path = |dir: &Path, kit: &str| dir.join(kit).display().to_string();
+        let step = create(&mut app);
+        assert!(step.argv.contains(&path(&moved, "claude-anthropic")));
+        assert!(step.argv.contains(&path(&here, "rtk")));
+        assert!(!step.argv.contains(&path(&here, "claude-anthropic")));
+        assert!(step.retry.is_none(), "nothing left to move");
+        assert!(crate::kits::descriptor_path(&moved.join("claude-anthropic")).is_file());
+
+        app.sandboxes[0].relocated_kits = false;
+        let step = create(&mut app);
+        assert!(step.argv.contains(&path(&here, "claude-anthropic")));
+        let retry = step.retry.expect("a second try");
+        assert!(retry.argv.contains(&path(&moved, "claude-anthropic")));
     }
 
     #[test]

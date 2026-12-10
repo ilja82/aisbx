@@ -71,8 +71,13 @@ pub fn copy_of(dir: &Path) -> Result<PathBuf> {
         return Ok(dir.to_path_buf());
     }
     let descriptor = descriptor_in_ram(&text, kit)?;
-    let root = kits_dir();
-    fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
+    mirror(&kits_dir(), dir, kit, &descriptor)
+}
+
+/// Writes the kit in `dir` to `root/<kit>` with `descriptor` as its descriptor, under a lock on
+/// `root`, and returns the copy's folder.
+pub(crate) fn mirror(root: &Path, dir: &Path, kit: &str, descriptor: &str) -> Result<PathBuf> {
+    fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
     // Outside every copy: a file in a kit's folder is part of what sbx builds.
     let lock = File::options()
         .create(true)
@@ -83,8 +88,7 @@ pub fn copy_of(dir: &Path) -> Result<PathBuf> {
     lock.lock()
         .with_context(|| format!("locking {}", root.display()))?;
     let copy = root.join(kit);
-    sync(dir, &copy, &descriptor)
-        .with_context(|| format!("copying {kit} to {}", copy.display()))?;
+    sync(dir, &copy, descriptor).with_context(|| format!("copying {kit} to {}", copy.display()))?;
     Ok(copy)
 }
 

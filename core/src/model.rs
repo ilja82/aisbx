@@ -190,6 +190,9 @@ pub struct Sandbox {
     /// Built from aisbx's copies of its kits with every volume in RAM (`aisbx up --tmpfs-volumes`,
     /// [`crate::tmpfs`]); read off the kit list.
     pub tmpfs_volumes: bool,
+    /// Built from aisbx's copies of the kits that keep volumes on disk ([`crate::relocate`]),
+    /// since sbx refused to give it the storage an older sbx kept; read off the kit list.
+    pub relocated_kits: bool,
     /// Its backend kit keeps the agent's session history in volumes, so a rebuild keeps it
     /// ([`crate::kits::Kit::volumes`]).
     pub history_in_volumes: bool,
@@ -729,6 +732,7 @@ pub fn resolve(snapshot: &Snapshot, catalog: &Catalog, registry: &mut Registry) 
         let mut foreign_kits = Vec::new();
         let mut other_checkout = None;
         let mut tmpfs_volumes = false;
+        let mut relocated_kits = false;
         let mut token = None;
         let mut models = crate::models::Overrides::default();
         let mut litellm = None;
@@ -741,7 +745,11 @@ pub fn resolve(snapshot: &Snapshot, catalog: &Catalog, registry: &mut Registry) 
             // name, and no other checkout - see `crate::tmpfs`.
             let in_ram = crate::tmpfs::is_copy(Path::new(path));
             tmpfs_volumes |= in_ram;
-            let elsewhere = !in_ram && !catalog.is_own_path(Path::new(path));
+            // aisbx's copy of one of this checkout's kits that keeps a volume on disk - see
+            // `crate::relocate`.
+            let relocated = crate::relocate::is_copy(Path::new(path));
+            relocated_kits |= relocated;
+            let elsewhere = !in_ram && !relocated && !catalog.is_own_path(Path::new(path));
             // A named setup token's generated kit (`crate::tokens`), not an addon.
             if let Some(named) = crate::tokens::name_of_kit(&dir_name) {
                 token = Some(named.to_string());
@@ -865,6 +873,7 @@ pub fn resolve(snapshot: &Snapshot, catalog: &Catalog, registry: &mut Registry) 
             kits_unknown: kit_paths.is_empty(),
             other_checkout,
             tmpfs_volumes,
+            relocated_kits,
             history_in_volumes,
             backend,
             addons,
@@ -2212,6 +2221,7 @@ pub fn sample(name: &str, backend: Option<&str>, addons: &[&str]) -> Sandbox {
         kits_unknown: backend.is_none(),
         other_checkout: None,
         tmpfs_volumes: false,
+        relocated_kits: false,
         // As the shipped kits: only the Claude Code workloads declare volumes.
         history_in_volumes: backend.is_some_and(|b| b.starts_with("claude-")),
         drift: None,
@@ -4104,6 +4114,32 @@ mod checkout_tests {
             &mut registry,
         )[0];
         assert!(!sb.tmpfs_volumes && sb.other_checkout.is_none());
+        assert!(!sb.relocated_kits);
+    }
+
+    /// A create that sbx refused for an older sbx's storage builds from aisbx's copies of the kits
+    /// that keep volumes on disk ([`crate::relocate`]): such a sandbox is on the same backend and
+    /// addons, from no other checkout, with its volumes on disk.
+    #[test]
+    fn a_sandbox_built_from_the_relocated_copies_is_on_this_checkouts_kits() {
+        let catalog = Catalog::load().unwrap();
+        let (here, moved) = (catalog.kits_dir.clone(), crate::relocate::kits_dir());
+        let mut registry = Registry::empty();
+        let paths = [
+            moved.join("claude-anthropic").display().to_string(),
+            here.join("rtk").display().to_string(),
+            moved.join("host-npm").display().to_string(),
+        ];
+        let sb = &resolve(
+            &snapshot(&paths.iter().map(String::as_str).collect::<Vec<_>>()),
+            &catalog,
+            &mut registry,
+        )[0];
+        assert_eq!(sb.backend.as_deref(), Some("claude-anthropic"));
+        assert_eq!(sb.addons, vec!["host-npm".to_string(), "rtk".to_string()]);
+        assert!(sb.foreign_kits.is_empty() && sb.other_checkout.is_none());
+        assert!(sb.relocated_kits && !sb.tmpfs_volumes);
+        assert!(sb.history_in_volumes);
     }
 
     /// The generated model kit is read off the path `sbx inspect` reports, never out of the

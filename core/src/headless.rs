@@ -576,6 +576,50 @@ pub(crate) fn step(argv: &[String], ssh_agent: bool) -> std::io::Result<ExitStat
         .status()
 }
 
+/// Runs `cmd`, a `sbx create`, as [`step`] does, its stderr passed on line by line, and says
+/// whether sbx refused it for the storage an older sbx kept ([`sbx::LEGACY_STORAGE`]).
+pub(crate) fn create_step(mut cmd: Command) -> std::io::Result<(ExitStatus, bool)> {
+    use std::io::BufRead;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(stderr_stdio())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut refused = false;
+    if let Some(err) = child.stderr.take() {
+        let mut reader = std::io::BufReader::new(err);
+        let mut line = Vec::new();
+        while reader.read_until(b'\n', &mut line)? > 0 {
+            let _ = std::io::stderr().write_all(&line);
+            refused |= String::from_utf8_lossy(&line).contains(sbx::LEGACY_STORAGE);
+            line.clear();
+        }
+    }
+    Ok((child.wait()?, refused))
+}
+
+/// Creates with `argv` over `kit_dirs` through `run`; when sbx refuses for the storage an older
+/// sbx kept under the name, creates once more from the relocated copies ([`crate::relocate`]).
+/// Each argv is echoed on stderr first.
+pub(crate) fn create_trying_relocated(
+    kit_dirs: &[PathBuf],
+    argv: impl Fn(&[PathBuf]) -> Vec<String>,
+    mut run: impl FnMut(&[String]) -> std::io::Result<(ExitStatus, bool)>,
+) -> std::io::Result<ExitStatus> {
+    let first = argv(kit_dirs);
+    eprintln!("aisbx: {}", first.join(" "));
+    let (status, refused) = run(&first)?;
+    if status.success() || !refused || crate::relocate::targets(kit_dirs) == kit_dirs {
+        return Ok(status);
+    }
+    eprintln!("aisbx: {}", crate::relocate::NOTE);
+    let moved =
+        crate::relocate::copies(kit_dirs).map_err(|e| std::io::Error::other(format!("{e:#}")))?;
+    let again = argv(&moved);
+    eprintln!("aisbx: {}", again.join(" "));
+    run(&again).map(|(status, _)| status)
+}
+
 /// Run an sbx step quietly; `true` when it exited 0.
 pub(crate) fn quiet(argv: &[String]) -> bool {
     sbx_command(argv, false)
@@ -1076,7 +1120,6 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
     model::stage_host_files_in(&addons, home.as_deref(), &state::state_dir(), &beside)
         .map_err(stage_fail)?;
     approve_credentials(&kit_dirs);
-    let kit_refs: Vec<&Path> = kit_dirs.iter().map(PathBuf::as_path).collect();
     let static_mcp = static_mcp_for(&args);
     if !args.has("mcp") && !args.has("no-mcp") {
         eprintln!("{}", compat::mcp_default_warning());
@@ -1087,26 +1130,30 @@ pub(crate) fn up_inner(raw: &[String]) -> Result<String, Fail> {
         eprintln!("{line}");
     }
     let label_flag = args.one("label")?;
-    let argv = sbx::create_argv(sbx::Create {
-        name: &name,
-        agent: &backend.agent,
-        // The backend kit is the first of them.
-        agent_kit: backend.kit.is_workload.then_some(kit_dirs[0].as_path()),
-        kit_dirs: &kit_refs,
-        workspace: &workspace,
-        mounts: &mounts,
-        clone: args.has("clone"),
-        ports: &[],
-        skills,
-        deny_network: &deny_network,
-        static_mcp: &static_mcp,
-        cpus,
-        memory: memory.as_deref(),
-        page_size,
-        template: template.as_deref(),
-    });
-    eprintln!("aisbx: {}", argv.join(" "));
-    match step(&argv, ssh_agent) {
+    let create = |kit_dirs: &[PathBuf]| {
+        let kit_refs: Vec<&Path> = kit_dirs.iter().map(PathBuf::as_path).collect();
+        sbx::create_argv(sbx::Create {
+            name: &name,
+            agent: &backend.agent,
+            // The backend kit is the first of them.
+            agent_kit: backend.kit.is_workload.then_some(kit_dirs[0].as_path()),
+            kit_dirs: &kit_refs,
+            workspace: &workspace,
+            mounts: &mounts,
+            clone: args.has("clone"),
+            ports: &[],
+            skills,
+            deny_network: &deny_network,
+            static_mcp: &static_mcp,
+            cpus,
+            memory: memory.as_deref(),
+            page_size,
+            template: template.as_deref(),
+        })
+    };
+    match create_trying_relocated(&kit_dirs, create, |argv| {
+        create_step(sbx_command(argv, ssh_agent))
+    }) {
         Ok(status) if status.success() => {}
         Ok(status) => {
             return Err(Fail::sandbox(format!(
@@ -5357,6 +5404,65 @@ fn sync_args(raw: &[String]) -> Result<(String, bool), Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn a_create_step_sees_the_refusal_for_an_older_sbx_storage_on_stderr() {
+        let sh = |script: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            create_step(cmd).unwrap()
+        };
+        let (status, refused) = sh(&format!(
+            "echo building; echo 'error: sandbox \"b\" has Kit storage at \"/v\" {} whose \
+             ownership cannot be verified' >&2; exit 1",
+            sbx::LEGACY_STORAGE
+        ));
+        assert!(!status.success() && refused);
+        let (status, refused) = sh("echo 'error: something else' >&2; exit 1");
+        assert!(!status.success() && !refused);
+        let (status, refused) = sh(&format!("echo '{}'", sbx::LEGACY_STORAGE));
+        assert!(status.success() && !refused, "stdout is not read");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn up_creates_again_from_the_relocated_kits_only_when_sbx_refuses_an_older_storage() {
+        use std::os::unix::process::ExitStatusExt;
+        let kits = Catalog::load().unwrap().kits_dir;
+        let dirs = vec![kits.join("claude-anthropic"), kits.join("rtk")];
+        let argv = |dirs: &[PathBuf]| -> Vec<String> {
+            dirs.iter().map(|d| d.display().to_string()).collect()
+        };
+        let exit = |code: i32| ExitStatus::from_raw(code << 8);
+        let mut runs: Vec<Vec<String>> = Vec::new();
+        let status = create_trying_relocated(&dirs, argv, |a| {
+            runs.push(a.to_vec());
+            Ok((exit(runs.len() as i32 % 2), true))
+        })
+        .unwrap();
+        assert!(status.success(), "the second try's result");
+        let moved = crate::relocate::kits_dir().join("claude-anthropic");
+        assert_eq!(
+            runs,
+            [argv(&dirs), argv(&[moved.clone(), kits.join("rtk")])]
+        );
+        assert!(crate::kits::descriptor_path(&moved).is_file());
+
+        for (code, refused, dirs) in [
+            (0, true, dirs.clone()),
+            (1, false, dirs.clone()),
+            (1, true, vec![kits.join("rtk")]),
+        ] {
+            let mut runs = 0;
+            let status = create_trying_relocated(&dirs, argv, |_| {
+                runs += 1;
+                Ok((exit(code), refused))
+            })
+            .unwrap();
+            assert_eq!((runs, status.code()), (1, Some(code)), "{refused} {dirs:?}");
+        }
+    }
 
     #[test]
     fn up_read_only_host_is_repeatable_checked_and_listed() {
