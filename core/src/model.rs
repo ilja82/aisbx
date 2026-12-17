@@ -2169,6 +2169,23 @@ pub fn holds_home(folder: &Path, home: &Path) -> bool {
     !folder.as_os_str().is_empty() && real(home).starts_with(real(folder))
 }
 
+/// sbx's own folder below the home folder: its settings and its credential bindings.
+pub fn sbx_config_dir(home: &Path) -> PathBuf {
+    home.join(".config").join("sbx")
+}
+
+/// Is `folder` a workspace sbx refuses while `mounts.allowSensitiveState` is off: the home folder
+/// or one holding it ([`holds_home`]), or sbx's own folder ([`sbx_config_dir`]), a folder in it
+/// or one holding it?
+pub fn sensitive_workspace(folder: &Path, home: &Path) -> bool {
+    if folder.as_os_str().is_empty() {
+        return false;
+    }
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (folder, config) = (real(folder), real(&sbx_config_dir(home)));
+    holds_home(&folder, home) || config.starts_with(&folder) || folder.starts_with(&config)
+}
+
 pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -2962,6 +2979,19 @@ mod tests {
 
     /// sbx 0.55.0 refuses a workspace that is the home folder or holds it (measured on the home
     /// folder): the rebuild and create guards ask this.
+    #[test]
+    fn a_workspace_on_home_or_on_sbxs_own_folder_is_sensitive() {
+        let home = Path::new("/h/u");
+        assert!(sensitive_workspace(home, home));
+        assert!(sensitive_workspace(Path::new("/h"), home));
+        assert!(sensitive_workspace(Path::new("/h/u/.config"), home));
+        assert!(sensitive_workspace(Path::new("/h/u/.config/sbx"), home));
+        assert!(sensitive_workspace(Path::new("/h/u/.config/sbx/x"), home));
+        assert!(!sensitive_workspace(Path::new("/h/u/.config/nvim"), home));
+        assert!(!sensitive_workspace(Path::new("/h/u/proj"), home));
+        assert!(!sensitive_workspace(Path::new(""), home), "mountless");
+    }
+
     #[test]
     fn a_folder_holds_home_when_it_is_home_or_above_it() {
         let home = Path::new("/h/u");

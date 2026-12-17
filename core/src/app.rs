@@ -170,15 +170,18 @@ fn host_home() -> Option<PathBuf> {
 const WORKSPACE_GONE: &str = "its folder no longer exists on this computer, so it cannot be \
      rebuilt: restore the folder, or delete the sandbox with d";
 
-/// Why a sandbox on the home folder is not rebuilt — see [`App::rebuild_blocker`].
-const HOME_WORKSPACE: &str = "its folder is your home folder or holds it, and sbx no longer \
-     creates such a sandbox, so it is not rebuilt. It still runs as it is. Create a sandbox for a \
-     narrower folder, or let sbx mount it: sbx settings set mounts.allowSensitiveState true";
+/// Why a sandbox on the home folder or on sbx's own folder is not rebuilt — see
+/// [`App::rebuild_blocker`].
+const HOME_WORKSPACE: &str = "its folder is your home folder or sbx's own folder \
+     (~/.config/sbx), or holds one of them, and sbx no longer creates such a sandbox, so it is \
+     not rebuilt. It still runs as it is. Create a sandbox for a narrower folder, or let sbx \
+     mount it: sbx settings set mounts.allowSensitiveState true";
 
-/// Why no sandbox is created on the home folder — see [`App::sensitive_workspace`].
-const HOME_WORKSPACE_CREATE: &str = "sbx creates no sandbox on your home folder or a folder \
-     holding it. Start aisbx in a project folder, or let sbx mount it: sbx settings set \
-     mounts.allowSensitiveState true";
+/// Why no sandbox is created on the home folder or on sbx's own folder — see
+/// [`App::sensitive_workspace`].
+const HOME_WORKSPACE_CREATE: &str = "sbx creates no sandbox on your home folder, on its own \
+     folder (~/.config/sbx) or on a folder holding one of them. Start aisbx in a project folder, \
+     or let sbx mount it: sbx settings set mounts.allowSensitiveState true";
 
 /// Why a sandbox with a case twin is not rebuilt — see [`App::rebuild_blocker`].
 const CASE_TWIN: &str = "another sandbox has this name in other upper and lower case, so it \
@@ -4972,13 +4975,19 @@ impl App {
         self.status = None;
     }
 
-    /// Turn sbx's telemetry off where nobody chose a value ([`sbx::disable_telemetry_by_default`]),
-    /// and say so. Called once as a dashboard starts.
-    pub fn disable_telemetry_by_default(&mut self) {
-        match sbx::disable_telemetry_by_default() {
-            Ok(true) => self.set_info(TELEMETRY_TURNED_OFF),
-            Ok(false) => {}
+    /// Say what [`sbx::disable_telemetry_by_default`] did, which a dashboard runs before
+    /// [`App::new`] makes its first sbx call. Called once as a dashboard starts.
+    pub fn report_telemetry(&mut self, turned_off: Result<bool>) {
+        match turned_off {
             Err(e) => self.set_error(format!("could not turn sbx's telemetry off: {e:#}")),
+            Ok(turned) => {
+                let found = crate::compat::no_telemetry_env_found();
+                if let Some(text) = crate::compat::no_telemetry_env_status(found) {
+                    self.set_info(text);
+                } else if turned {
+                    self.set_info(TELEMETRY_TURNED_OFF);
+                }
+            }
         }
     }
 
@@ -12499,8 +12508,8 @@ impl App {
     }
 
     /// Why a rebuild of this sandbox must not start, if it must not: its workspace folder is gone
-    /// from the host (a mountless sandbox has no folder to lose), or is the home folder or holds
-    /// it, or another sandbox has its name in another case. `sbx create` refuses each after the
+    /// from the host (a mountless sandbox has no folder to lose), or sbx refuses to mount it
+    /// ([`App::sensitive_workspace`]), or another sandbox has its name in another case. `sbx create` refuses each after the
     /// rebuild's `sbx rm`.
     pub fn rebuild_blocker(&self, name: &str) -> Option<&'static str> {
         let sb = self.sandboxes.iter().find(|s| s.name == name)?;
@@ -12592,11 +12601,12 @@ impl App {
         ))
     }
 
-    /// Is `workspace` a folder sbx refuses to mount: the home folder or one holding it, while
+    /// Is `workspace` a folder sbx refuses to mount ([`model::sensitive_workspace`]), while
     /// `mounts.allowSensitiveState` is off? sbx refuses the create only after pulling the image.
     fn sensitive_workspace(&self, workspace: &Path) -> bool {
         !self.sensitive_mounts
-            && (self.host_home.as_deref()).is_some_and(|home| model::holds_home(workspace, home))
+            && (self.host_home.as_deref())
+                .is_some_and(|home| model::sensitive_workspace(workspace, home))
     }
 
     /// Every reason a rebuild is refused, worded for the status line: the folder is gone, or the
@@ -15331,9 +15341,11 @@ mod tests {
         below.workspace = home.join("proj");
         let mut mountless = model::sample("claude-anthropic-none", Some("claude-anthropic"), &[]);
         mountless.workspace = PathBuf::new();
+        let mut config = model::sample("claude-anthropic-config", Some("claude-anthropic"), &[]);
+        config.workspace = home.join(".config");
         let mut app = App::for_test(
             Catalog::load().unwrap(),
-            vec![on_home, above, below, mountless],
+            vec![on_home, above, below, mountless, config],
         );
         assert_eq!(
             app.rebuild_blocker("claude-anthropic-u"),
@@ -15351,6 +15363,11 @@ mod tests {
         );
         assert_eq!(app.rebuild_blocker("claude-anthropic-proj"), None);
         assert_eq!(app.rebuild_blocker("claude-anthropic-none"), None);
+        assert_eq!(
+            app.rebuild_blocker("claude-anthropic-config"),
+            Some(HOME_WORKSPACE),
+            "sbx's own folder"
+        );
         assert!(app.recreate_job("claude-anthropic-u", &[], None).is_none());
         assert!(
             HOME_WORKSPACE.contains("mounts.allowSensitiveState"),

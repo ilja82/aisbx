@@ -49,7 +49,7 @@
 
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 2
 fixtures=$root/tests/step
-export SBX_NO_TELEMETRY=1
+unset SBX_NO_TELEMETRY
 unset SSH_AUTH_SOCK
 
 failures=0

@@ -66,7 +66,7 @@ Set AISBX_HOME to point at the aisbx checkout if aisbx cannot find its kits/ dir
 ";
 
 fn main() -> ExitCode {
-    sbx::no_telemetry_env();
+    compat::no_telemetry_env_take();
     // Before any dashboard setup: its Ctrl-C handler would swallow the interrupt `aisbx run` needs.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| headless::is_subcommand(a)) {
@@ -111,13 +111,14 @@ fn run() -> Result<()> {
 
     let catalog = kits::Catalog::load()?;
     let version = sbx::checked_version()?;
+    let telemetry = sbx::disable_telemetry_by_default();
 
     // Ctrl-C must not end the dashboard during a session. Exec resets the handler for the child.
     let _ = ctrlc::set_handler(|| {});
     let stop = stop_signals();
 
     let mut app = App::new(catalog, show_other, version, mouse, auto_update)?;
-    app.disable_telemetry_by_default();
+    app.report_telemetry(telemetry);
     app.bind_legacy_secret_headers();
     app.enable_clipboard_by_default();
     let mut terminal = quiet::init();

@@ -3,7 +3,7 @@
 # in /usr/local/lib/aisbx/claude-acp, and the launcher /usr/local/bin/aisbx-acp that `aisbx step`
 # runs. Installed without the optional packages: they are the adapter's own Claude Code binaries,
 # and the launcher points the adapter at the workload's Claude Code instead.
-FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS build
+FROM docker.io/library/node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS build
 ARG ACP_VERSION=0.115.1
 RUN set -eu; \
     d=/out/usr/local/lib/aisbx/claude-acp; \

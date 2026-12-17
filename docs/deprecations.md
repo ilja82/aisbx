@@ -103,6 +103,20 @@ approved: the first create or rebuild that needs it records *approved* and print
 or a folder added to `companion.json` later, still asks. Change the recorded decision on `F` or with
 `aisbx folders companion decline`.
 
+### `no-telemetry-env`
+
+| | |
+| --- | --- |
+| Old way | `SBX_NO_TELEMETRY` in the environment of `aisbx` and `aisbx-ui`: `1` turned sbx's telemetry off, `0` left it to the setting. sbx 0.57.0 retires the variable and refuses most commands while it is `1` and `telemetry.disabled` is not `true`. |
+| Replacement | The setting `telemetry.disabled`: `T` in the dashboard, or `sbx settings set telemetry.disabled true` ([sbx's own telemetry](network.md#sbxs-own-telemetry-t)). |
+| Your step | Remove `SBX_NO_TELEMETRY` from your environment. To keep telemetry off, run `sbx settings set telemetry.disabled true` and `sbx daemon restart`. |
+| Deprecated in | 0.57.0.0 |
+
+aisbx takes the variable out of the environment of every `sbx` it starts, so sbx never refuses a command for it. Where
+it asks for telemetry off (any value but empty, `0` and `false`) and the setting is not `true`, aisbx saves
+`telemetry.disabled true`, as sbx's own upgrade step says. Each run that finds the variable warns once: the dashboard
+in its status line, `aisbx up`, `run`, `step`, `ls`, `status`, `stop` and `rm` on stderr. stdout does not change.
+
 ## Breaking changes
 
 A break comes from an sbx release that removed what aisbx needs, where no aisbx change can keep the old behavior, or
@@ -111,6 +125,8 @@ refuses an older sbx, and a row names that sbx release.
 
 | Break | sbx version | Your step |
 | --- | --- | --- |
+| aisbx 0.57.0.0 needs sbx 0.57.0 or later and refuses an older sbx. | 0.57.0 | Upgrade sbx to 0.57.0 or later, then check it with `sbx version`. |
+| sbx no longer creates a sandbox on its own folder `~/.config/sbx`, a folder in it or a folder that holds it, such as `~/.config`. The dashboard refuses such a create, and a rebuild of an older such sandbox, which would delete it first. The sandbox itself keeps running. Extra folders there were refused by aisbx before. | 0.57.0 | Create the sandbox for a narrower folder, such as `~/.config/nvim`. To keep the folder, let sbx mount it first: `sbx settings set mounts.allowSensitiveState true`. The agent can then read sbx's credential bindings. |
 | aisbx 0.56.0.0 needs sbx 0.56.0 or later and refuses an older sbx. | 0.56.0 | Upgrade sbx to 0.56.0 or later, then check it with `sbx version`. |
 | aisbx 0.56.0.0 creates or rebuilds no sandbox while a folder of its workspace's `companion.json` is neither approved nor declined. `aisbx up` then exits 2, prints nothing on stdout and names each folder and the command that decides it on stderr. Folders that a sandbox of the workspace mounts already count as approved ([`companion-preapproval`](#companion-preapproval)). This is a decision of aisbx, not of sbx. | none (aisbx) | Run `aisbx folders companion approve\|decline --workspace DIR FOLDER` once per folder, or pass `--companion-approve DIR`, `--companion-decline DIR`, `--companion-approve-all` or `--companion-decline-all` to `aisbx up`. `--no-host-folders` needs no decision. |
 | aisbx 0.56.0.0 adds a folder **off** with `aisbx folders add DIR` and the dashboard's `F`: a new or rebuilt sandbox mounts it only where it is switched on ([Switching host folders on and off](sandboxes.md#switching-host-folders-on-and-off)). Folders listed before stay on. `aisbx folders ls` prints a tab and `on` or `off` after the path, then the purpose. This is a decision of aisbx, not of sbx. | none (aisbx) | Run `aisbx folders on DIR` after `aisbx folders add DIR` for a folder every sandbox mounts, or pass `aisbx up --folder-on DIR` for one sandbox. A script that reads `folders ls` reads `folders ls --json` instead. |

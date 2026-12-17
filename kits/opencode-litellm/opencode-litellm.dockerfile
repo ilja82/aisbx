@@ -22,7 +22,7 @@ ENV SBX_KIT_OPENCODE_LITELLM=1
 ENV OPENCODE_LITELLM_VERSION=2
 
 # The build's exact version, within that range: scripts/pin_images.py refreshes it.
-ARG OPENCODE_BUILD_VERSION=2.4.5
+ARG OPENCODE_BUILD_VERSION=2.5.1
 RUN npm install -g "@opencode/cli@${OPENCODE_BUILD_VERSION}" \
  && npm cache clean --force \
  && opencode --version \
