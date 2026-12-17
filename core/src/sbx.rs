@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::state::Registry;
 
 /// The oldest sbx release the dashboard accepts. docs/development.md, *sbx version*, says why.
-pub const REQUIRED_VERSION: &str = "0.56.0";
+pub const REQUIRED_VERSION: &str = "0.57.0";
 
 /// How a sandbox mounts the host's shared agent-skills store (`--skills`). sbx reports the mode
 /// nowhere, so a rebuild repeats it from the registry; see [`crate::state::Entry`].
@@ -805,7 +805,7 @@ fn version_output() -> Result<VersionOutput> {
     })
 }
 
-/// The CLI's own version, `v0.56.0`, from `sbx version --json`.
+/// The CLI's own version, `v0.57.0`, from `sbx version --json`.
 pub fn version() -> Result<String> {
     version_output().map(|v| v.client.version)
 }
@@ -3024,37 +3024,25 @@ pub fn setting(key: &str) -> Result<Setting> {
     parse_json(&out.stdout).with_context(|| format!("parsing `sbx settings get {key} --json`"))
 }
 
-/// The environment variable that turns sbx's telemetry off for the CLI it is set for.
-pub const NO_TELEMETRY_ENV: &str = "SBX_NO_TELEMETRY";
-
-/// What [`no_telemetry_env`] sets `SBX_NO_TELEMETRY` to: `1`, unless it already has a value.
-pub fn no_telemetry_value(current: Option<&std::ffi::OsStr>) -> Option<&'static str> {
-    current.is_none().then_some("1")
-}
-
-/// Set `SBX_NO_TELEMETRY=1` for this process, so every `sbx` it starts inherits it; a value
-/// already set stays. Call first in `main`, before any thread starts.
-pub fn no_telemetry_env() {
-    if let Some(value) = no_telemetry_value(std::env::var_os(NO_TELEMETRY_ENV).as_deref()) {
-        std::env::set_var(NO_TELEMETRY_ENV, value);
-    }
-}
-
 /// Does `telemetry` still stand at sbx's default, telemetry on, which aisbx turns off? A value
-/// someone stored, or set through `SBX_NO_TELEMETRY`, is theirs and stays.
+/// someone stored, or one the daemon's environment sets, is theirs and stays.
 pub fn telemetry_left_on(telemetry: &Setting) -> bool {
     telemetry.key == TELEMETRY_DISABLED
         && telemetry.source == "default"
         && telemetry.value == serde_json::Value::Bool(false)
 }
 
-/// Turn sbx's telemetry off where nobody chose a value ([`telemetry_left_on`]). `Ok(true)`: it
-/// was turned off now. Never under the test guard.
+/// Turn sbx's telemetry off where nobody chose a value ([`telemetry_left_on`]), or where the
+/// user's `SBX_NO_TELEMETRY` asked for it ([`crate::compat::no_telemetry_env_turns_off`]).
+/// `Ok(true)`: it was turned off now. Never under the test guard.
 pub fn disable_telemetry_by_default() -> Result<bool> {
     if cfg!(any(test, feature = "test-support")) {
         return Ok(false);
     }
-    if !telemetry_left_on(&setting(TELEMETRY_DISABLED)?) {
+    let telemetry = setting(TELEMETRY_DISABLED)?;
+    let env = crate::compat::no_telemetry_env_found();
+    if !telemetry_left_on(&telemetry) && !crate::compat::no_telemetry_env_turns_off(env, &telemetry)
+    {
         return Ok(false);
     }
     let argv = setting_set_argv(TELEMETRY_DISABLED, "true");
@@ -4450,13 +4438,6 @@ mod tests {
     }
 
     #[test]
-    fn every_sbx_call_gets_no_telemetry_unless_a_value_is_set() {
-        assert_eq!(NO_TELEMETRY_ENV, "SBX_NO_TELEMETRY");
-        assert_eq!(no_telemetry_value(None), Some("1"));
-        assert_eq!(no_telemetry_value(Some(std::ffi::OsStr::new("0"))), None);
-    }
-
-    #[test]
     fn telemetry_is_turned_off_only_where_nobody_chose() {
         let at = |value: bool, source: &str| Setting {
             key: TELEMETRY_DISABLED.into(),
@@ -4890,11 +4871,11 @@ mod tests {
 
     #[test]
     fn the_gate_names_the_version_it_refuses() {
-        assert_eq!(gate("v0.56.0".into()).unwrap(), "v0.56.0");
-        assert!(gate("v0.55.2".into()).is_err());
-        let err = gate("v0.55.2".into()).unwrap_err().to_string();
+        assert_eq!(gate("v0.57.0".into()).unwrap(), "v0.57.0");
+        assert!(gate("v0.56.0".into()).is_err());
+        let err = gate("v0.56.0".into()).unwrap_err().to_string();
         assert!(
-            err.starts_with("this sbx is v0.55.2, but this dashboard needs 0.56.0+ — "),
+            err.starts_with("this sbx is v0.56.0, but this dashboard needs 0.57.0+ — "),
             "{err}"
         );
     }
@@ -4910,13 +4891,17 @@ mod tests {
     }
 
     #[test]
-    fn version_gate_accepts_0560_and_newer() {
-        assert!(meets_required_version("v0.56.0"));
-        assert!(meets_required_version("0.56.0"));
-        assert!(meets_required_version("v0.56.0-rc3"));
-        assert!(meets_required_version("v0.56.1"));
+    fn version_gate_accepts_0570_and_newer() {
         assert!(meets_required_version("v0.57.0"));
+        assert!(meets_required_version("0.57.0"));
+        assert!(meets_required_version("v0.57.0-rc3"));
+        assert!(meets_required_version("v0.57.1"));
+        assert!(meets_required_version("v0.58.0"));
         assert!(meets_required_version("v1.0.0"));
+        assert!(!meets_required_version("v0.56.9"));
+        assert!(!meets_required_version("v0.56.0"));
+        assert!(!meets_required_version("0.56.0"));
+        assert!(!meets_required_version("v0.56.0-rc3"));
         assert!(!meets_required_version("v0.55.9"));
         assert!(!meets_required_version("v0.55.2"));
         assert!(!meets_required_version("0.55.2"));
@@ -5864,7 +5849,7 @@ mod tests {
     #[test]
     fn a_setting_reads_as_sbx_prints_it_and_is_set_without_a_question() {
         let raw = br#"{"default": false,
-          "description": "Disable telemetry. SBX_NO_TELEMETRY=1 also disables telemetry.",
+          "description": "Disable product telemetry. Restart the daemon after changing this setting.",
           "key": "telemetry.disabled", "requires_restart": true, "source": "override",
           "type": "bool", "value": true}"#;
         let setting: Setting = parse_json(raw).unwrap();

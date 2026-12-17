@@ -1,2 +1,3 @@
+Built on the newest Node 22 image; the ACP adapter is unchanged, so a rebuild is optional.
 Updates the ACP adapter claude-agent-acp to 0.115.1.
 First release: claude-agent-acp 0.113.0 on Node 22, against the workload's Claude Code, launched as aisbx-acp.

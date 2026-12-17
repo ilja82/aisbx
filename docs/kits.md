@@ -125,6 +125,8 @@ the kit works only with some agents. A kit with network rules or volumes joins o
 aisbx skips these folders and gives the reason in `aisbx kits`. They never stop the dashboard from loading.
 
 - A folder without `<name>/<name>.yaml`. Folders whose names start with `.`, such as `.git`, are skipped silently.
+- A kit-spec v1 or v2 kit, which keeps its descriptor in `spec.yaml`. sbx deprecates both versions: migrate the kit
+  to v3, with the descriptor `<name>/<name>.yaml`.
 - A `kind: workload`. Your kits are addons, and the backends stay the ones aisbx knows how to start.
 - A kit with the name of a shipped kit, or of an earlier user kit. The first one found wins. A new aisbx release can
   ship a kit with the name of one of yours: `aisbx kits` then skips yours, and `aisbx doctor` lists it as a problem.

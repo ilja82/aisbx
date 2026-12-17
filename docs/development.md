@@ -112,11 +112,15 @@ any kit change. Build one sandbox per changed backend before you merge it.
 
 ## sbx version
 
-The dashboard needs **sbx 0.56.0** or later and refuses an older sbx. It also refuses to start while the sbx daemon
+The dashboard needs **sbx 0.57.0** or later and refuses an older sbx. It also refuses to start while the sbx daemon
 runs an older version than the CLI, as after an sbx upgrade that left the running daemon as it was: run
 `sbx daemon restart`. `sbx version` shows both versions. The JSON it reads and every kit build are
-measured on sbx 0.56.0. The checks by hand in [On an upgrade](#on-an-upgrade) were last run on sbx 0.50, the
+measured on sbx 0.57.0. The checks by hand in [On an upgrade](#on-an-upgrade) were last run on sbx 0.50, the
 setup-token swap on 0.55.0. aisbx uses these sbx features, which older releases lack:
+
+- sbx retires `SBX_NO_TELEMETRY`: it refuses most commands while the variable asks for telemetry off and the setting
+  `telemetry.disabled` is not `true`. aisbx takes the variable out of the environment of every `sbx` it starts and
+  saves the setting instead ([`no-telemetry-env`](deprecations.md#no-telemetry-env)).
 
 - `sbx volume ls` and `sbx volume rm` list and delete the kit volumes that sbx keeps under a sandbox's name. The
   delete and prune confirmations, `aisbx rm --volumes` and `aisbx prune-volumes` use them.
@@ -154,6 +158,10 @@ setup-token swap on 0.55.0. aisbx uses these sbx features, which older releases 
 - `sbx policy ls` lists the policy's fallback rule. The Network tab marks it `fallback`.
 - `sbx inspect` names the sbx release that created a sandbox. The details pane shows it.
 
+sbx 0.57.0 refuses a mount that overlaps its own folder `~/.config/sbx`, also a read-only one and one of a folder
+that holds it, such as `~/.config` ([Breaking changes](deprecations.md#breaking-changes)). It deprecates the
+kit-spec versions 1 and 2; `aisbx kits` names such a user kit when it skips it.
+
 sbx 0.55.0 puts a stored key only into HTTPS requests, so a local engine that needs a key refuses a sandbox. It
 refuses a key shorter than 8 characters, and a sandbox on the home folder or a folder that holds it
 ([Breaking changes](deprecations.md#breaking-changes)). Its `sbx rm` refuses a running sandbox without `--force`, which
@@ -179,11 +187,11 @@ check that the daemon socket belongs to the same user.
 
 ### aisbx version
 
-The aisbx version is the sbx version it needs plus a counter: aisbx **0.56.0.0** needs sbx 0.56.0. Count the last
+The aisbx version is the sbx version it needs plus a counter: aisbx **0.57.0.0** needs sbx 0.57.0. Count the last
 number up for each aisbx release on the same sbx version. Set it back to 0 when aisbx moves to a newer sbx.
 
-Cargo accepts only three numbers, so the root `Cargo.toml` writes 0.56.0.0 as `version = "0.56.0+0"`.
-`aisbx --version` and `aisbx-ui --version` print 0.56.0.0. A test in `core/src/lib.rs` fails when the first three
+Cargo accepts only three numbers, so the root `Cargo.toml` writes 0.57.0.0 as `version = "0.57.0+0"`.
+`aisbx --version` and `aisbx-ui --version` print 0.57.0.0. A test in `core/src/lib.rs` fails when the first three
 numbers differ from `sbx::REQUIRED_VERSION`.
 
 ### Rules for sbx calls
@@ -194,7 +202,8 @@ numbers differ from `sbx::REQUIRED_VERSION`.
   exception is the start in `terminal.rs` that opens the terminal the user asked for.
 - Pass `--force` / `-f` on every removal. Without a terminal, a confirmation prompt exits 1.
 - Do not rebuild a sandbox whose workspace folder is gone. sbx refuses to create it without a terminal.
-- Do not create or rebuild a sandbox on the home folder or a folder that holds it, unless the setting
+- Do not create or rebuild a sandbox on the home folder, on sbx's own folder `~/.config/sbx`, or on a folder that
+  holds one of them, unless the setting
   `mounts.allowSensitiveState` is on. sbx refuses the create only after the rebuild's `sbx rm`.
 - Give a new sandbox a name that no sandbox has in other upper and lower case, as `model::unique_sandbox_name` does.
   `sbx create` refuses such a name, and every other command needs the exact name.
@@ -247,9 +256,9 @@ platform on the GitHub release page.
 
    ```console
    $ python3 scripts/package.py version
-   0.56.0.0
-   $ git tag v0.56.0.0
-   $ git push origin v0.56.0.0
+   0.57.0.0
+   $ git tag v0.57.0.0
+   $ git push origin v0.57.0.0
    ```
 
 3. The workflow stops when the tag is not `v` plus the `Cargo.toml` version. Otherwise it makes a draft

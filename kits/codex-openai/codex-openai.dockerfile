@@ -15,7 +15,7 @@ RUN npm install -g "npm@${NPM_VERSION}" \
 
 # Into the agent-owned prefix NPM_CONFIG_PREFIX names, so `codex update` can replace it. The build's
 # version: scripts/pin_images.py refreshes it.
-ARG CODEX_VERSION=0.174.0
+ARG CODEX_VERSION=0.177.4
 RUN npm install -g "@openai/codex@${CODEX_VERSION}" \
  && npm cache clean --force \
  && codex --version

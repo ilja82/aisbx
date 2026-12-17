@@ -861,6 +861,16 @@ impl Catalog {
 
     fn add_user_kit(&mut self, dir: &Path) -> Result<(), String> {
         if !descriptor_path(dir).is_file() {
+            if let Some(version) = old_spec_version(dir) {
+                return Err(format!(
+                    "a kit-spec {version} kit (spec.yaml), which sbx deprecates: migrate it to v3, \
+                     with the descriptor {}",
+                    descriptor_path(dir)
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                ));
+            }
             return Err(format!(
                 "no descriptor {}",
                 descriptor_path(dir)
@@ -1091,6 +1101,25 @@ fn is_generated_name(name: &str) -> bool {
 pub fn descriptor_path(dir: &Path) -> PathBuf {
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
     dir.join(format!("{name}.yaml"))
+}
+
+/// The kit-spec version of a v1 or v2 kit in `dir`, which keeps its descriptor in `spec.yaml` (or
+/// `spec.yml`): `v1`, `v2`, or `v1 or v2` when its `schemaVersion` does not read.
+fn old_spec_version(dir: &Path) -> Option<String> {
+    let text = ["spec.yaml", "spec.yml"]
+        .iter()
+        .find_map(|f| fs::read_to_string(dir.join(f)).ok())?;
+    let version = load_descriptor(&text)
+        .ok()
+        .and_then(|doc| match &doc["schemaVersion"] {
+            Yaml::String(v) => Some(v.clone()),
+            Yaml::Integer(v) => Some(v.to_string()),
+            _ => None,
+        });
+    Some(match version.as_deref() {
+        Some(v @ ("1" | "2")) => format!("v{v}"),
+        _ => "v1 or v2".into(),
+    })
 }
 
 /// Parse a descriptor's text: the one YAML document it is.
@@ -1455,6 +1484,14 @@ mod tests {
         kit(generated.file_name().unwrap().to_str().unwrap(), mixin);
         fs::create_dir_all(root.join("no-descriptor")).unwrap();
         fs::create_dir_all(root.join(".git")).unwrap();
+        for (name, spec) in [
+            ("old-v2", "schemaVersion: \"2\"\nkind: mixin\n"),
+            ("old-v1", "schemaVersion: 1\n"),
+            ("old-bad", ": :\n"),
+        ] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join("spec.yaml"), spec).unwrap();
+        }
         let shipped_addons = catalog.addons.len();
 
         catalog.add_user_kits(&root);
@@ -1476,12 +1513,16 @@ mod tests {
             "a shipped kit keeps its name"
         );
         let problems = catalog.user_problems.join("\n");
-        assert_eq!(catalog.user_problems.len(), 4, "{problems}");
+        assert_eq!(catalog.user_problems.len(), 7, "{problems}");
         for why in [
             "already the kit in",
             "user kits must be mixins",
             "generated kits",
             "no descriptor",
+            "old-v2: a kit-spec v2 kit (spec.yaml), which sbx deprecates: migrate it to v3, with \
+             the descriptor old-v2.yaml",
+            "old-v1: a kit-spec v1 kit",
+            "old-bad: a kit-spec v1 or v2 kit",
         ] {
             assert!(problems.contains(why), "{why}: {problems}");
         }

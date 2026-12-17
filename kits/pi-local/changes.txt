@@ -1,2 +1,3 @@
+Built with Pi 1.10.0; the start still updates Pi, so a rebuild is optional.
 npm 10 replaces Ubuntu's npm 9.2.0, which broke off large installs such as mermaid-cli with ECONNRESET.
 The shared skills you switched off stay out of the agent, also at a plain sbx run start.

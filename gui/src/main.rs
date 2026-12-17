@@ -45,7 +45,7 @@ mod wizard;
 use args::Parsed;
 
 fn main() -> anyhow::Result<()> {
-    aisbx_core::sbx::no_telemetry_env();
+    aisbx_core::compat::no_telemetry_env_take();
     let mut args = match args::parse(std::env::args().skip(1)) {
         Ok(Parsed::Run(args)) => args,
         Ok(Parsed::Help) => {

@@ -21,7 +21,7 @@ RUN apt-get update \
 USER agent
 
 # The build's exact version: scripts/pin_images.py refreshes it. The install hook updates to the latest.
-ARG PI_VERSION=1.8.0
+ARG PI_VERSION=1.10.0
 RUN sh /usr/local/lib/aisbx/pi/update.sh build "${PI_VERSION}"
 
 # Marker: tells a process INSIDE the sandbox that this kit is on it (sbx exposes the kit list to

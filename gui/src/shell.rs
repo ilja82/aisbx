@@ -86,9 +86,10 @@ fn open(args: &Args) -> State {
             return blocked(e, no_sbx);
         }
     };
+    let telemetry = sbx::disable_telemetry_by_default();
     match App::new(catalog, args.show_other, version, true, args.auto_update) {
         Ok(mut app) => {
-            app.disable_telemetry_by_default();
+            app.report_telemetry(telemetry);
             app.bind_legacy_secret_headers();
             app.enable_clipboard_by_default();
             State::Ready(Box::new(app))

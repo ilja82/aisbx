@@ -318,6 +318,9 @@ pub fn main(args: &[String]) -> u8 {
     let (cmd, rest) = args.split_first().expect("dispatched on a subcommand");
     if runs_sandboxes(cmd) {
         telemetry_off_by_default();
+        if let Some(line) = compat::no_telemetry_env_warning(compat::no_telemetry_env_found()) {
+            eprintln!("{line}");
+        }
         legacy_secret_headers();
     }
     if let Some(line) = skill_repos_note(cmd, rest) {

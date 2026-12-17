@@ -196,9 +196,148 @@ pub fn companion_preapproval_record(
     )))
 }
 
+/// `no-telemetry-env`: the environment variable sbx 0.57.0 retired. While it asks for telemetry
+/// off and `telemetry.disabled` is not `true`, sbx refuses most commands.
+const NO_TELEMETRY_ENV: &str = "SBX_NO_TELEMETRY";
+
+/// `no-telemetry-env`: what [`no_telemetry_env_take`] found: `None` while unset, else whether it
+/// asked for telemetry off.
+static NO_TELEMETRY_ENV_FOUND: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+
+/// `no-telemetry-env`: whether a value of `SBX_NO_TELEMETRY` asks for telemetry off, as sbx reads
+/// it: every value but an empty one, `0` and `false`.
+pub fn no_telemetry_env_asks_off(value: &std::ffi::OsStr) -> bool {
+    let value = value.to_string_lossy();
+    let value = value.trim();
+    !(value.is_empty() || value == "0" || value.eq_ignore_ascii_case("false"))
+}
+
+/// `no-telemetry-env`: take the user's `SBX_NO_TELEMETRY` out of this process's environment, so
+/// no `sbx` it starts sees it, and remember what it asked for. Call first in `main`, before any
+/// thread starts.
+pub fn no_telemetry_env_take() {
+    let found = std::env::var_os(NO_TELEMETRY_ENV).map(|v| no_telemetry_env_asks_off(&v));
+    if found.is_some() {
+        std::env::remove_var(NO_TELEMETRY_ENV);
+    }
+    let _ = NO_TELEMETRY_ENV_FOUND.set(found);
+}
+
+/// `no-telemetry-env`: what [`no_telemetry_env_take`] found in this run.
+pub fn no_telemetry_env_found() -> Option<bool> {
+    NO_TELEMETRY_ENV_FOUND.get().copied().flatten()
+}
+
+/// `no-telemetry-env`: whether aisbx saves `telemetry.disabled true` for the variable, sbx's own
+/// upgrade step: it asked for telemetry off (`found`) and the setting is not `true` yet.
+pub fn no_telemetry_env_turns_off(found: Option<bool>, telemetry: &crate::sbx::Setting) -> bool {
+    found == Some(true)
+        && telemetry.key == crate::sbx::TELEMETRY_DISABLED
+        && telemetry.value != serde_json::Value::Bool(true)
+}
+
+/// `no-telemetry-env`: the line a headless run prints on stderr, once per run; `None` without the
+/// variable.
+pub fn no_telemetry_env_warning(found: Option<bool>) -> Option<&'static str> {
+    match found? {
+        true => Some(
+            "aisbx: SBX_NO_TELEMETRY no longer works with sbx 0.57.0: aisbx keeps \
+             telemetry.disabled true instead; remove the variable; see \
+             docs/deprecations.md#no-telemetry-env",
+        ),
+        false => Some(
+            "aisbx: SBX_NO_TELEMETRY no longer works with sbx 0.57.0, and aisbx ignores it: \
+             telemetry.disabled decides; remove the variable; see \
+             docs/deprecations.md#no-telemetry-env",
+        ),
+    }
+}
+
+/// `no-telemetry-env`: the dashboard's status line for the variable; `None` without it.
+pub fn no_telemetry_env_status(found: Option<bool>) -> Option<&'static str> {
+    match found? {
+        true => {
+            Some("SBX_NO_TELEMETRY is retired: telemetry.disabled is true; remove the variable")
+        }
+        false => Some("SBX_NO_TELEMETRY is retired and ignored; remove the variable"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_telemetry_env_reads_its_values_as_sbx_does() {
+        use std::ffi::OsStr;
+        for off in ["1", "true", "yes", " 1 "] {
+            assert!(no_telemetry_env_asks_off(OsStr::new(off)), "{off:?}");
+        }
+        for on in ["", " ", "0", "false", "FALSE"] {
+            assert!(!no_telemetry_env_asks_off(OsStr::new(on)), "{on:?}");
+        }
+    }
+
+    #[test]
+    fn no_telemetry_env_leaves_the_environment_and_is_remembered() {
+        std::env::set_var(NO_TELEMETRY_ENV, "1");
+        no_telemetry_env_take();
+        assert_eq!(
+            std::env::var_os(NO_TELEMETRY_ENV),
+            None,
+            "no sbx child sees it"
+        );
+        assert_eq!(no_telemetry_env_found(), Some(true));
+    }
+
+    #[test]
+    fn no_telemetry_env_saves_the_setting_only_where_it_asked_for_off() {
+        use crate::sbx::{Setting, TELEMETRY_DISABLED};
+        let at = |value: bool, source: &str| Setting {
+            source: source.into(),
+            ..crate::testkit::bool_setting(TELEMETRY_DISABLED, value)
+        };
+        assert!(no_telemetry_env_turns_off(
+            Some(true),
+            &at(false, "default")
+        ));
+        assert!(
+            no_telemetry_env_turns_off(Some(true), &at(false, "override")),
+            "sbx refuses the variable beside a stored false"
+        );
+        assert!(!no_telemetry_env_turns_off(
+            Some(true),
+            &at(true, "override")
+        ));
+        assert!(!no_telemetry_env_turns_off(
+            Some(false),
+            &at(false, "default")
+        ));
+        assert!(!no_telemetry_env_turns_off(None, &at(false, "default")));
+        let other = Setting {
+            key: crate::sbx::CLIPBOARD_TEXT_COPY.into(),
+            ..at(false, "default")
+        };
+        assert!(!no_telemetry_env_turns_off(Some(true), &other));
+    }
+
+    #[test]
+    fn no_telemetry_env_warns_with_its_replacement() {
+        assert_eq!(no_telemetry_env_warning(None), None);
+        assert_eq!(no_telemetry_env_status(None), None);
+        for found in [true, false] {
+            let line = no_telemetry_env_warning(Some(found)).unwrap();
+            assert!(line.starts_with("aisbx: "), "{line}");
+            assert!(line.contains("telemetry.disabled"), "{line}");
+            assert!(
+                line.contains("docs/deprecations.md#no-telemetry-env"),
+                "{line}"
+            );
+            assert!(!line.contains("  "), "{line}");
+            let status = no_telemetry_env_status(Some(found)).unwrap();
+            assert!(status.chars().count() <= 77, "{status}");
+        }
+    }
 
     #[test]
     fn companion_preapproval_approves_only_what_a_sandbox_mounts_already() {

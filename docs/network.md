@@ -161,7 +161,7 @@ hosts may be open, and Anthropic metrics can go through `api.anthropic.com`.
 ### sbx's own telemetry (`T`)
 
 sbx's CLI and daemon send usage data to Docker unless you turn it off. The dashboard turns it off when it starts,
-and `aisbx up`, `run`, `status`, `stop` and `rm` before they run, while the setting still has sbx's default.
+and `aisbx up`, `run`, `step`, `ls`, `status`, `stop` and `rm` before they run, while the setting still has sbx's default.
 Each says so once (the dashboard in its status line, a headless run on stderr). A value you set yourself stays. Press `T`
 (or *Settings* in the window's header) and choose *telemetry*: `↵` turns it on or off again. A running daemon follows the change after
 `sbx daemon restart`. Without the dashboard:
@@ -171,9 +171,8 @@ $ sbx settings set telemetry.disabled true
 $ sbx daemon restart
 ```
 
-`SBX_NO_TELEMETRY=1` in sbx's environment turns it off too, but the setting does not show that. `aisbx` and
-`aisbx-ui` set it for every `sbx` they start, unless it already has a value; set `SBX_NO_TELEMETRY=0` before you
-start them to leave it to the setting.
+The setting is the only switch: sbx retired the variable `SBX_NO_TELEMETRY`. aisbx takes it out of the environment
+of every `sbx` it starts and warns ([`no-telemetry-env`](deprecations.md#no-telemetry-env)).
 
 ### The Claude kits' switches
 
