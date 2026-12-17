@@ -166,22 +166,31 @@ fn host_home() -> Option<PathBuf> {
     }
 }
 
+/// [`App::sbx_config`]: sbx's own folder, or under `cargo test` none.
+fn sbx_config() -> Option<PathBuf> {
+    if cfg!(any(test, feature = "test-support")) {
+        None
+    } else {
+        sbx::config_dir()
+    }
+}
+
 /// Why a sandbox whose folder is gone is not rebuilt — see [`App::rebuild_blocker`].
 const WORKSPACE_GONE: &str = "its folder no longer exists on this computer, so it cannot be \
      rebuilt: restore the folder, or delete the sandbox with d";
 
 /// Why a sandbox on the home folder or on sbx's own folder is not rebuilt — see
 /// [`App::rebuild_blocker`].
-const HOME_WORKSPACE: &str = "its folder is your home folder or sbx's own folder \
-     (~/.config/sbx), or holds one of them, and sbx no longer creates such a sandbox, so it is \
-     not rebuilt. It still runs as it is. Create a sandbox for a narrower folder, or let sbx \
-     mount it: sbx settings set mounts.allowSensitiveState true";
+const HOME_WORKSPACE: &str = "its folder is your home folder or sbx's own folder (such as \
+     ~/.config/sbx), or holds one of them, and sbx no longer creates such a sandbox, so it is not \
+     rebuilt. It still runs as it is. Create a sandbox for a narrower folder, or let sbx mount \
+     it: sbx settings set mounts.allowSensitiveState true";
 
 /// Why no sandbox is created on the home folder or on sbx's own folder — see
 /// [`App::sensitive_workspace`].
 const HOME_WORKSPACE_CREATE: &str = "sbx creates no sandbox on your home folder, on its own \
-     folder (~/.config/sbx) or on a folder holding one of them. Start aisbx in a project folder, \
-     or let sbx mount it: sbx settings set mounts.allowSensitiveState true";
+     folder (such as ~/.config/sbx) or on a folder holding one of them. Start aisbx in a project \
+     folder, or let sbx mount it: sbx settings set mounts.allowSensitiveState true";
 
 /// Why a sandbox with a case twin is not rebuilt — see [`App::rebuild_blocker`].
 const CASE_TWIN: &str = "another sandbox has this name in other upper and lower case, so it \
@@ -3582,6 +3591,9 @@ pub struct App {
     /// The home folder the create form looks for host caches in: [`model::home_dir`], or under
     /// `cargo test` a scratch folder that holds every cache.
     pub host_home: Option<PathBuf>,
+    /// sbx's own folder ([`sbx::config_dir`]), which no workspace may overlap
+    /// ([`App::sensitive_workspace`]); under `cargo test` none.
+    pub sbx_config: Option<PathBuf>,
     /// Where the host's list of folders for every sandbox is read from and written to
     /// ([`folders::config_path`]): the state folder, or under `cargo test` a scratch folder.
     pub mounts_state: PathBuf,
@@ -3736,6 +3748,7 @@ impl App {
             auto_update,
             litellm_root: litellm_root(),
             host_home: host_home(),
+            sbx_config: sbx_config(),
             mounts_state: mounts_state(),
             tab: Tab::Overview,
             detail_scroll: 0,
@@ -12509,8 +12522,8 @@ impl App {
 
     /// Why a rebuild of this sandbox must not start, if it must not: its workspace folder is gone
     /// from the host (a mountless sandbox has no folder to lose), or sbx refuses to mount it
-    /// ([`App::sensitive_workspace`]), or another sandbox has its name in another case. `sbx create` refuses each after the
-    /// rebuild's `sbx rm`.
+    /// ([`App::sensitive_workspace`]), or another sandbox has its name in another case. `sbx
+    /// create` refuses each after the rebuild's `sbx rm`.
     pub fn rebuild_blocker(&self, name: &str) -> Option<&'static str> {
         let sb = self.sandboxes.iter().find(|s| s.name == name)?;
         if sb.workspace_missing && !sb.mountless() {
@@ -12605,8 +12618,9 @@ impl App {
     /// `mounts.allowSensitiveState` is off? sbx refuses the create only after pulling the image.
     fn sensitive_workspace(&self, workspace: &Path) -> bool {
         !self.sensitive_mounts
-            && (self.host_home.as_deref())
-                .is_some_and(|home| model::sensitive_workspace(workspace, home))
+            && (self.host_home.as_deref()).is_some_and(|home| {
+                model::sensitive_workspace(workspace, home, self.sbx_config.as_deref())
+            })
     }
 
     /// Every reason a rebuild is refused, worded for the status line: the folder is gone, or the
@@ -13286,6 +13300,7 @@ impl App {
             // One connection, `acme`, in a scratch folder: never the user's.
             litellm_root: crate::testkit::litellm_root(),
             host_home: Some(crate::testkit::host_home()),
+            sbx_config: None,
             mounts_state: mounts_state(),
             tab: Tab::Overview,
             detail_scroll: 0,
@@ -15353,6 +15368,12 @@ mod tests {
             "no home under test"
         );
         app.host_home = Some(home.clone());
+        assert_eq!(
+            app.rebuild_blocker("claude-anthropic-config"),
+            None,
+            "no sbx folder under test"
+        );
+        app.sbx_config = Some(home.join(".config").join("sbx"));
         assert_eq!(
             app.rebuild_blocker("claude-anthropic-u"),
             Some(HOME_WORKSPACE)

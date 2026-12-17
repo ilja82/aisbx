@@ -118,10 +118,6 @@ runs an older version than the CLI, as after an sbx upgrade that left the runnin
 measured on sbx 0.57.0. The checks by hand in [On an upgrade](#on-an-upgrade) were last run on sbx 0.50, the
 setup-token swap on 0.55.0. aisbx uses these sbx features, which older releases lack:
 
-- sbx retires `SBX_NO_TELEMETRY`: it refuses most commands while the variable asks for telemetry off and the setting
-  `telemetry.disabled` is not `true`. aisbx takes the variable out of the environment of every `sbx` it starts and
-  saves the setting instead ([`no-telemetry-env`](deprecations.md#no-telemetry-env)).
-
 - `sbx volume ls` and `sbx volume rm` list and delete the kit volumes that sbx keeps under a sandbox's name. The
   delete and prune confirmations, `aisbx rm --volumes` and `aisbx prune-volumes` use them.
 - The setting `secret.allowPlaintextHTTP` lets sbx put stored keys into plain HTTP requests to this computer. The
@@ -158,9 +154,13 @@ setup-token swap on 0.55.0. aisbx uses these sbx features, which older releases 
 - `sbx policy ls` lists the policy's fallback rule. The Network tab marks it `fallback`.
 - `sbx inspect` names the sbx release that created a sandbox. The details pane shows it.
 
-sbx 0.57.0 refuses a mount that overlaps its own folder `~/.config/sbx`, also a read-only one and one of a folder
-that holds it, such as `~/.config` ([Breaking changes](deprecations.md#breaking-changes)). It deprecates the
-kit-spec versions 1 and 2; `aisbx kits` names such a user kit when it skips it.
+sbx 0.57.0 refuses a mount that overlaps its own folder, also a read-only one and one of a folder that holds it, such
+as `~/.config` ([Breaking changes](deprecations.md#breaking-changes)). Its own folder is `~/.config/sbx`, or
+`$XDG_CONFIG_HOME/sbx` where that variable is set, and `%APPDATA%\sbx` on Windows. sbx 0.57.0 deprecates the
+kit-spec versions 1 and 2; `aisbx kits` names such a user kit when it skips it. It retires `SBX_NO_TELEMETRY`: it
+refuses most commands while the variable asks for telemetry off and the setting `telemetry.disabled` is not `true`.
+aisbx takes the variable out of the environment of every `sbx` it starts and saves the setting instead
+([`no-telemetry-env`](deprecations.md#no-telemetry-env)).
 
 sbx 0.55.0 puts a stored key only into HTTPS requests, so a local engine that needs a key refuses a sandbox. It
 refuses a key shorter than 8 characters, and a sandbox on the home folder or a folder that holds it
@@ -202,9 +202,8 @@ numbers differ from `sbx::REQUIRED_VERSION`.
   exception is the start in `terminal.rs` that opens the terminal the user asked for.
 - Pass `--force` / `-f` on every removal. Without a terminal, a confirmation prompt exits 1.
 - Do not rebuild a sandbox whose workspace folder is gone. sbx refuses to create it without a terminal.
-- Do not create or rebuild a sandbox on the home folder, on sbx's own folder `~/.config/sbx`, or on a folder that
-  holds one of them, unless the setting
-  `mounts.allowSensitiveState` is on. sbx refuses the create only after the rebuild's `sbx rm`.
+- Do not create or rebuild a sandbox on the home folder, on sbx's own folder (`sbx::config_dir`), or on a folder
+  that holds one of them, unless the setting `mounts.allowSensitiveState` is on. sbx refuses the create only after the rebuild's `sbx rm`.
 - Give a new sandbox a name that no sandbox has in other upper and lower case, as `model::unique_sandbox_name` does.
   `sbx create` refuses such a name, and every other command needs the exact name.
 

@@ -3365,9 +3365,35 @@ fn registered_root_home() -> Option<std::path::PathBuf> {
     None
 }
 
+/// sbx's own folder, which holds its settings and its credential bindings: `%APPDATA%\sbx` on
+/// Windows, else `$XDG_CONFIG_HOME/sbx`, else `~/.config/sbx` under [`sbx_home`].
+pub fn config_dir() -> Option<std::path::PathBuf> {
+    config_dir_for(
+        cfg!(windows),
+        std::env::var_os("APPDATA"),
+        sbx_xdg("XDG_CONFIG_HOME"),
+        sbx_home(),
+    )
+}
+
+fn config_dir_for(
+    windows: bool,
+    appdata: Option<std::ffi::OsString>,
+    xdg: Option<std::path::PathBuf>,
+    home: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    let appdata = appdata.filter(|v| windows && !v.is_empty());
+    let config = match appdata {
+        Some(appdata) => std::path::PathBuf::from(appdata),
+        None => xdg
+            .filter(|_| !windows)
+            .or_else(|| Some(home?.join(".config")))?,
+    };
+    Some(config.join("sbx"))
+}
+
 /// An `XDG_*` folder as sbx reads it: the variable's value, unless it is empty or sbx ignores it
 /// because it runs as root.
-#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
 fn sbx_xdg(var: &str) -> Option<std::path::PathBuf> {
     xdg_for(running_as_root(), std::env::var_os(var))
 }
@@ -5828,6 +5854,33 @@ mod tests {
         assert_eq!(xdg_for(true, state), None, "sbx as root ignores it");
         assert_eq!(xdg_for(false, Some(std::ffi::OsString::new())), None);
         assert_eq!(xdg_for(false, None), None);
+    }
+
+    #[test]
+    fn sbxs_own_folder_is_where_its_docs_put_it() {
+        let os = |s: &str| Some(std::ffi::OsString::from(s));
+        let home = Some(PathBuf::from("/home/me"));
+        let xdg = Some(PathBuf::from("/xdg"));
+        assert_eq!(
+            config_dir_for(false, None, None, home.clone()),
+            Some(PathBuf::from("/home/me/.config/sbx"))
+        );
+        assert_eq!(
+            config_dir_for(false, os("/appdata"), xdg.clone(), home.clone()),
+            Some(PathBuf::from("/xdg/sbx")),
+            "XDG_CONFIG_HOME, and no APPDATA off Windows"
+        );
+        assert_eq!(
+            config_dir_for(true, os("/appdata"), xdg.clone(), home.clone()),
+            Some(PathBuf::from("/appdata/sbx")),
+            "APPDATA on Windows"
+        );
+        assert_eq!(
+            config_dir_for(true, os(""), xdg, home.clone()),
+            Some(PathBuf::from("/home/me/.config/sbx")),
+            "an empty APPDATA, and no XDG_CONFIG_HOME on Windows"
+        );
+        assert_eq!(config_dir_for(false, None, None, None), None);
     }
 
     #[test]

@@ -154,13 +154,7 @@ pub fn read_file() -> Option<String> {
 
 /// Where sbx keeps the bindings.
 pub fn credentials_path() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
-            return Some(PathBuf::from(appdata).join("sbx").join("credentials.yaml"));
-        }
-    }
-    crate::sbx::sbx_home().map(|h| h.join(".config").join("sbx").join("credentials.yaml"))
+    crate::sbx::config_dir().map(|dir| dir.join("credentials.yaml"))
 }
 
 /// Add what `wanted` lacks to the bindings file's text. `None` when nothing is missing, else the
