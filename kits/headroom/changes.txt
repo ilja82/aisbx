@@ -1,1 +1,2 @@
+Updates headroom-ai to 0.46.0; rebuild to get it.
 Updates headroom-ai to 0.45.0; rebuild to get it.
